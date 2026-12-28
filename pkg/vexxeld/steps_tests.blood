@@ -32,6 +32,10 @@ pub service Driver {
     fn expected_fingerprint() -> str fails { bdd.Failed }
     fn made_certificate() -> bool fails { bdd.Failed }
     fn guest(name: str) -> Vec<u8> fails { bdd.Failed }
+    /// The text of a file in the data folder.
+    fn data_text(file: str) -> str fails { bdd.Failed }
+    /// A statement's rows on a database in the data folder, cells joined by `,` and rows by `;`.
+    fn data_rows(file: str, statement: str) -> str fails { bdd.Failed }
     /// Whether the collector has, or (with `wait`) gets, a `log` or `span` of `app` with `text`.
     fn holds(span: bool, app: str, text: str, wait: bool) -> bool fails { bdd.Failed }
     /// The counter's value for `app`, waiting until it is `want` or time is up.
@@ -82,6 +86,12 @@ pub fn guest_bytes(name: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails
     try { std.sys.Fs.read("$dir/$name.wasm")? } catch {
         _ => { fail bdd.Failed { msg: "cannot read $dir/$name.wasm: run .github/scripts/build-guests.sh" } }
     }
+}
+
+pub fn all_guests() -> Map<str, Vec<u8>> needs { std.sys.Env, std.sys.Fs } fails { bdd.Failed } {
+    let out: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>()
+    for name in ["hello", "hog", "notes1", "notes2", "notes3", "notesbad"] { out.insert(name.clone(), guest_bytes(name)?) }
+    out
 }
 
 /// What the telemetry sender would post, kept.
@@ -254,7 +264,25 @@ priv fn read_key(data: str) -> str needs { std.sys.Fs } fails { bdd.Failed } {
 
 priv fn only_binary() fails { bdd.Failed } { fail bdd.Failed { msg: "needs the built program" } }
 
-pub layer InProcess(buf: log.Ring.Buffer, hello: Vec<u8>, hog: Vec<u8>): Driver needs { apps.Runner, apps.Gate, apps.Meter, Stats, Sink, Collected, Readings, std.Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+priv fn file_text(path: str) -> str needs { std.sys.Fs } fails { bdd.Failed } {
+    try { std.sys.Fs.read_text(path)? } catch { _ => { fail bdd.Failed { msg: "cannot read $path" } } }
+}
+
+priv fn rows_in(path: str, statement: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { bdd.Failed } {
+    try {
+        if !std.sys.Fs.exists(path)? { fail bdd.Failed { msg: "no database $path" } }
+        provide { sql.sqlite.Open(path, sql.sqlite.OpenOptions { trusted: true }) } {
+            let lines: Vec<str> = []
+            for row in apps.rows_of(statement, [])? { lines.push(std.text.join(row, ",")) }
+            std.text.join(lines, ";")
+        }
+    } catch {
+        bdd.Failed { msg } => { fail bdd.Failed { msg } },
+        _ => { fail bdd.Failed { msg: "cannot run $statement on $path" } },
+    }
+}
+
+pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver needs { apps.Runner, apps.Gate, apps.Meter, Stats, Sink, Collected, Readings, std.Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> = new_limits()
     let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
 
@@ -324,10 +352,13 @@ pub layer InProcess(buf: log.Ring.Buffer, hello: Vec<u8>, hog: Vec<u8>): Driver 
         false
     }
 
+    fn data_text(file: str) -> str fails { bdd.Failed } { file_text("$DATA/$file")? }
+
+    fn data_rows(file: str, statement: str) -> str fails { bdd.Failed } { rows_in("$DATA/$file", statement)? }
+
     fn guest(name: str) -> Vec<u8> fails { bdd.Failed } {
-        if name == "hello" { return hello.clone() }
-        if name == "hog" { return hog.clone() }
-        fail bdd.Failed { msg: "no guest $name" }
+        let .Some(module) = guests.lookup(name) else { fail bdd.Failed { msg: "no guest $name" } }
+        module.clone()
     }
 
     fn holds(span: bool, app: str, text: str, _wait: bool) -> bool fails { bdd.Failed } {
@@ -477,7 +508,7 @@ priv fn fetch(url: str, post: bool, name: str, value: str, move body: Vec<u8>) -
     }
 }
 
-pub layer Built(bin: str, devour: str, root: str, hello: Vec<u8>, hog: Vec<u8>, run: std.sync.Shared<std.sync.Mutex<Running>>): Driver needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Process, std.sys.Clock } {
+pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run: std.sync.Shared<std.sync.Mutex<Running>>): Driver needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Process, std.sys.Clock } {
     let limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> = new_limits()
     let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
 
@@ -611,10 +642,13 @@ pub layer Built(bin: str, devour: str, root: str, hello: Vec<u8>, hog: Vec<u8>, 
         }
     }
 
+    fn data_text(file: str) -> str fails { bdd.Failed } { file_text("${running(run).data}/$file")? }
+
+    fn data_rows(file: str, statement: str) -> str fails { bdd.Failed } { rows_in("${running(run).data}/$file", statement)? }
+
     fn guest(name: str) -> Vec<u8> fails { bdd.Failed } {
-        if name == "hello" { return hello.clone() }
-        if name == "hog" { return hog.clone() }
-        fail bdd.Failed { msg: "no guest $name" }
+        let .Some(module) = guests.lookup(name) else { fail bdd.Failed { msg: "no guest $name" } }
+        module.clone()
     }
 
     fn holds(span: bool, app: str, text: str, wait: bool) -> bool fails { bdd.Failed } {
@@ -665,8 +699,7 @@ priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, ro
 
 // @driver in-process
 // provide { std.sys.Host }
-// let hello: Vec<u8> = guest_bytes("hello")?
-// let hog: Vec<u8> = guest_bytes("hog")?
+// let guests: Map<str, Vec<u8>> = all_guests()?
 // let buf = log.Ring.Buffer.new(4096)
 // defer log.Ring.Buffer.close(move buf)
 // provide { std.Log.Null }
@@ -674,22 +707,21 @@ priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, ro
 // provide { log.Ring(buf) }
 // provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) }
 // provide { apps.WasmRunner }
-// provide { InProcess(buf, hello, hog) }
+// provide { InProcess(buf, guests) }
 // @end
 
 // @driver binary
 // provide { std.sys.Host, http.DnsLookup }
 // let bin: str = env_of("VEXXELD_BIN")?
 // let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
-// let hello: Vec<u8> = guest_bytes("hello")?
-// let hog: Vec<u8> = guest_bytes("hog")?
+// let guests: Map<str, Vec<u8>> = all_guests()?
 // let folder = std.r#test.TempDir.with_prefix("vexxel")?
 // let root: str = folder.path()
 // defer std.r#test.TempDir.close_quiet(move folder)
 // let run = new_running()
 // defer std.sync.Shared.release_mutex(move run)
 // defer stop_built(run)
-// provide { Built(bin, devour, root, hello, hog, run) }
+// provide { Built(bin, devour, root, guests, run) }
 // @end
 
 /// @step the app {string} may run {int} instructions a request and {int} a second
@@ -706,7 +738,8 @@ pub fn a_server_with_collector() needs { Driver } fails { bdd.Failed } { Driver.
 /// @step {string} is deployed to {string}
 pub fn deployed_to(guest: str, app: str) needs { Driver } fails { bdd.Failed } {
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", Driver.guest(guest)?)?
-    bdd.expect_eq("deploy status", got.status, 200)?
+    bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
+    Driver.keep("reply", got.body)
 }
 
 /// @step {string} answers {int} with {string}
@@ -738,7 +771,8 @@ pub fn has_deployments(app: str, count: u64) needs { Driver } fails { bdd.Failed
 /// @step {string} is rolled back
 pub fn rolled_back(app: str) needs { Driver } fails { bdd.Failed } {
     let got: Answer = Driver.send(true, true, "/control/apps/$app/rollback", Vec.new<u8>())?
-    bdd.expect_eq("rollback status", got.status, 200)?
+    bdd.expect_eq("rollback status (${got.body})", got.status, 200)?
+    Driver.keep("reply", got.body)
 }
 
 priv fn refused_with(got: Answer, status: u64, rule: str) fails { bdd.Failed } {
@@ -966,4 +1000,44 @@ pub fn page_lists(app: str) needs { Driver } fails { bdd.Failed } {
 /// @step the dashboard page says {string}
 pub fn page_says(text: str) needs { Driver } fails { bdd.Failed } {
     bdd.expect_contains("dashboard", page()?, text)?
+}
+
+priv fn last_reply() -> Deployed needs { Driver } fails { bdd.Failed } {
+    let body: str = Driver.kept("reply")
+    try { std.json.decode<Deployed>(body)? } catch { std.json.Bad { .. } => { fail bdd.Failed { msg: "not a reply: $body" } } }
+}
+
+/// @step the reply warns of {string}
+pub fn warns(text: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_contains("warning", last_reply()?.warning, text)?
+}
+
+/// @step the reply warns of nothing
+pub fn warns_of_nothing() needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("warning", last_reply()?.warning, "")?
+}
+
+/// @step the copy taken holds {string} for {string}
+pub fn copy_taken(rows: str, statement: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq(statement, Driver.data_rows(last_reply()?.copy, statement)?, rows)?
+}
+
+/// @step the copy offered holds {string} for {string}
+pub fn copy_offered(rows: str, statement: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq(statement, Driver.data_rows(last_reply()?.offered, statement)?, rows)?
+}
+
+/// @step the data of {string} holds {string} for {string}
+pub fn data_holds(app: str, rows: str, statement: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq(statement, Driver.data_rows("apps/$app/data.sqlite", statement)?, rows)?
+}
+
+/// @step the audit log of {string} says {string}
+pub fn audit_says(app: str, text: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_contains("audit log", Driver.data_text("apps/$app/audit.log")?, text)?
+}
+
+/// @step a deploy of {string} to {string} is refused with {int} {string}
+pub fn guest_refused(guest: str, app: str, status: u64, rule: str) needs { Driver } fails { bdd.Failed } {
+    refused_with(Driver.send(true, true, "/control/apps/$app/deploy", Driver.guest(guest)?)?, status, rule)?
 }

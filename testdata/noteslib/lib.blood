@@ -1,0 +1,44 @@
+/// What the notes guests share: the host calls and the routes `add/TEXT`, `list` and `__schema`.
+/// Each version differs only in the shape it declares and the column it keeps a note's text in.
+namespace noteslib
+
+pub extern service Http {
+    fn read(mut data: [u8]) -> u32 = "request_read"
+    fn respond(data: [u8]) -> u32 = "respond"
+}
+
+/// A request is `{"sql":…,"args":[…]}`, an answer `{"error":…,"changes":…,"rows":[[…]]}`; the
+/// call returns the answer's length, which is over the buffer's when the answer is cut off.
+pub extern service Db {
+    fn query(ask: [u8], mut into: [u8]) -> u32 = "db_query"
+    fn exec(ask: [u8], mut into: [u8]) -> u32 = "db_exec"
+}
+
+@derive(std.Json)
+struct Ask { sql: str, args: Vec<str> }
+
+priv fn reply(data: str) needs { Http } { let _ = Http.respond(std.bytes.of_str(data)) }
+
+priv fn ask(query: bool, sql: str, args: Vec<str>) -> u8 needs { Http, Db } {
+    let out: [u8; 4096] = [0; 4096]
+    let request: str = std.json.encode(Ask { sql: sql.clone(), args: args.clone() })
+    let n: u64 = if query { Db.query(std.bytes.of_str(request), mut out) } else { Db.exec(std.bytes.of_str(request), mut out) }.to_u64()
+    if n > 4096 { return 1 }
+    let _ = Http.respond(out[..n])
+    0
+}
+
+pub fn handle(schema: str, column: str) -> u8 needs { Http, Db } {
+    let buf: [u8; 256] = [0; 256]
+    let n: u64 = Http.read(mut buf).to_u64()
+    if n > 256 { return 1 }
+    let path: str = std.text.from_utf8_slice(buf[..n]) ?? return 1
+    if path == "__schema" {
+        reply(schema)
+        return 0
+    }
+    if path.starts_with("add/") { return ask(false, "INSERT INTO notes($column) VALUES(?)", [path[4..path.len()].clone()]) }
+    if path == "list" { return ask(true, "SELECT $column FROM notes ORDER BY id", []) }
+    reply("no such route")
+    0
+}

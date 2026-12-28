@@ -1,0 +1,7 @@
+Package {
+    name: "notes1"
+    entry: "notes1.main"
+    caps: []
+    deps: [Dep { name: "noteslib", source: .Path { path: "../noteslib" } }]
+    ffi: Ffi { symbols: ["request_read", "respond", "db_query", "db_exec"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

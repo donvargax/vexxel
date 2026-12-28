@@ -92,7 +92,7 @@ priv fn declared(data: str, app: str, module: [u8], id: str, limits: Limits) -> 
 priv fn told(data: str, app: str, want: Schema) -> Judged needs { std.sys.Fs, std.sys.Clock } {
     try { judge(data, app, want)? } catch {
         std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => unchecked(),
-        _ => unchecked(),
+        sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => unchecked(),
     }
 }
 

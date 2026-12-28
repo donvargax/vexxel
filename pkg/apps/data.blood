@@ -163,6 +163,21 @@ priv fn declares(table: Table, column: str) -> bool {
     false
 }
 
+/// Whether `column` is in the file and holds a value that is not its default.
+priv fn holds_values(table: str, column: str) -> bool needs { sql.Db } fails { sql.Error } {
+    for h in columns_of(table)? {
+        if h.column != column { continue }
+        let unset: str = if h.unset.is_empty() { "NULL" } else { h.unset.clone() }
+        return rows_of("SELECT count(*) FROM $table WHERE $column IS NOT $unset", [])?[0][0] != "0"
+    }
+    false
+}
+
+priv fn gather(table: str, column: str, mut out: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let name: str = "$table.$column"
+    if holds_values(table, column)? && !out.contains(name) { out.push(name) }
+}
+
 /// Columns across an applied rename from the one `want` declares that hold values: code declaring
 /// `want` runs, but does not show them.
 priv fn hidden(want: Schema, renames: Vec<Rename>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
@@ -170,14 +185,8 @@ priv fn hidden(want: Schema, renames: Vec<Rename>) -> Vec<str> needs { sql.Db } 
     for r in renames {
         for table in want.tables {
             if table.name != r.table || declares(table, r.from) == declares(table, r.to) { continue }
-            let other: str = if declares(table, r.from) { r.to.clone() } else { r.from.clone() }
-            for h in columns_of(table.name)? {
-                if h.column != other { continue }
-                let unset: str = if h.unset.is_empty() { "NULL" } else { h.unset.clone() }
-                let count: Vec<Vec<str>> = rows_of("SELECT count(*) FROM ${table.name} WHERE $other IS NOT $unset", [])?
-                let column: str = "${table.name}.$other"
-                if count[0][0] != "0" && !out.contains(column) { out.push(column) }
-            }
+            let old: bool = declares(table, r.from)
+            gather(table.name, if old { r.to } else { r.from }, mut out)?
         }
     }
     out

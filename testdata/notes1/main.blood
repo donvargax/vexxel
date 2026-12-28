@@ -1,0 +1,6 @@
+/// The first shape: a table of notes.
+namespace notes1
+
+const SCHEMA: str = "{\"tables\":[{\"name\":\"notes\",\"columns\":[{\"name\":\"id\",\"decl\":\"INTEGER PRIMARY KEY\"},{\"name\":\"body\",\"decl\":\"TEXT NOT NULL DEFAULT ''\"}]}]}"
+
+pub fn main() -> u8 { provide { noteslib.Http, noteslib.Db } { noteslib.handle(SCHEMA, "body") } }

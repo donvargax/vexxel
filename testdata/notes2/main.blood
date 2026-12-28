@@ -1,0 +1,6 @@
+/// Adds a column and a table.
+namespace notes2
+
+const SCHEMA: str = "{\"tables\":[{\"name\":\"notes\",\"columns\":[{\"name\":\"id\",\"decl\":\"INTEGER PRIMARY KEY\"},{\"name\":\"body\",\"decl\":\"TEXT NOT NULL DEFAULT ''\"},{\"name\":\"pinned\",\"decl\":\"INTEGER NOT NULL DEFAULT 0\"}]},{\"name\":\"tags\",\"columns\":[{\"name\":\"id\",\"decl\":\"INTEGER PRIMARY KEY\"},{\"name\":\"tag\",\"decl\":\"TEXT NOT NULL DEFAULT ''\"}]}]}"
+
+pub fn main() -> u8 { provide { noteslib.Http, noteslib.Db } { noteslib.handle(SCHEMA, "body") } }

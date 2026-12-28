@@ -10,9 +10,11 @@ pub fn refused(rule: str, message: str, fix: str, exit: u8) -> Refused {
     Refused { rule: rule.clone(), message: message.clone(), fix: fix.clone(), exit }
 }
 
-/// What a deploy or a rollback did: `id` is current now, `previous` was before it.
+/// What a deploy or a rollback did: `id` is current now, `previous` was before it. `warning` says
+/// what the code now served cannot read of the app's data, and `offered` is a copy it can, as a
+/// path in the server's data folder.
 @derive(std.Json)
-pub struct Moved { pub app: str, pub id: str, pub previous: str }
+pub struct Moved { pub app: str, pub id: str, pub previous: str, pub warning: Option<str>, pub offered: Option<str> }
 
 /// One deployed app. `history` is oldest first and ends with `current`.
 @derive(std.Json)
