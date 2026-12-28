@@ -2,12 +2,12 @@
 // removes it.
 Workspace {
     members: ["pkg/*"]
-    // What `http` needs below what a package declares for it.
+    // The compiler, for every machine and CI. After changing it, run `blood pkg update`.
+    toolchain: "0.0.25"
+    // What the server's HTTP library needs beyond what it is given.
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
-    // The compiler, for every machine and CI. After changing it, run `blood pkg update`.
-    toolchain: "0.0.25"
 }
