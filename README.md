@@ -109,7 +109,7 @@ pins and the release before it):
 
 | When | What runs |
 | --- | --- |
-| Pull request and push to `main`, `image` | Linux: the container image builds and runs the [quick start](#quick-start). |
+| Pull request and push to `main`, `image` | Linux: the container image builds and runs the [quick start](#quick-start). Skipped while `CI_RUNNER` is set. |
 | Pull request | Linux: type check, lint, audit, scenario tests' freshness, and the fake tests tagged `smoke` or reaching a changed `.blood` file. |
 | Push to `main`, `ci` | Linux: the same checks and every fake test, less what a pull request's run already passed on the same tree. |
 | Push to `main`, `cd` | Linux, macOS and Windows: every test, in process and against the built programs. |
@@ -119,7 +119,7 @@ A fake test starts no process; no test on a pull request builds or runs a progra
 request runs every fake test.
 
 macOS and Windows runners are GitHub's; set the repository variable `CI_RUNNER` to run the Linux
-jobs on your own.
+jobs on your own; `image` needs Docker and is then skipped.
 
 ## Licence
 
