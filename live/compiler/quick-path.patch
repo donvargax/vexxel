@@ -1,0 +1,369 @@
+diff --git a/compiler/drive/session/edit.blood b/compiler/drive/session/edit.blood
+index 6c9d019..1e2b703 100644
+--- a/compiler/drive/session/edit.blood
++++ b/compiler/drive/session/edit.blood
+@@ -210,6 +210,117 @@ priv fn qv2_born_fresh(
+     true
+ }
+ 
++/// What an unedited file must spell to look one born name up: `leaf`, and from outside the born
++/// namespace (`near` lists the files in or under it) the namespace's last segment `tail` too.
++priv struct BornNeedle {
++    leaf: str
++    tail: str
++    near: Set<str>
++}
++
++priv fn qv2_under(ns: str, space: str) -> bool {
++    ns == space || (ns.len > space.len && ns.starts_with(space) && ns.byte(space.len) == '.')
++}
++
++/// The needles for born names `qv2_born_fresh` refuses only because unedited files might look
++/// them up, so the driver can bind the files that spell them. `.None` needs a full stage: the
++/// born names clash, or a sealed name owns a born namespace (a born name would be a member of
++/// it, reached through a receiver without being spelled) or sits under a born name.
++priv fn qv2_born_reach(decls: Vec<V2Decl>, born: Vec<V2Decl>, pkgs: Vec<blood.PkgMeta>) -> Option<Vec<BornNeedle>> {
++    if !qv2_born_fresh([], born, pkgs) { return .None }
++    let claims = blood.ingest.Declarations {}
++    for d in decls {
++        if blood.ingest.claim_declaration(mut claims, blood.ingest.pkg_id_of_path(pkgs, d.path), d.path, d.store_name, .None) is .Some { return .None }
++    }
++    for b in born {
++        if blood.ingest.claim_declaration(mut claims, blood.ingest.pkg_id_of_path(pkgs, b.path), b.path, b.store_name, .None) is .Some { return .None }
++    }
++    let out: Vec<BornNeedle> = []
++    for b in born {
++        let space = b.name.ns
++        let label = blood.ingest.vis_label(b.name.label)
++        let full = blood.declared_join(space, label)
++        let near = Set.new<str>()
++        for d in decls {
++            if qv2_under(d.name.ns, full) || qv2_under(d.lexical, full) { return .None }
++            if qv2_under(d.name.ns, space) || qv2_under(d.lexical, space) {
++                let _ = near.insert(d.path.clone())
++            }
++            if (d.is_test && !qv2_ident_label(d.name.label)) || d.key is .Impl { continue }
++            if qv2_under(space, blood.declared_join(d.name.ns, blood.ingest.vis_label(d.name.label))) { return .None }
++        }
++        // A test title is free text: nothing can call it.
++        if b.is_test && !qv2_ident_label(label) { continue }
++        let tail = space
++        loop {
++            let dot = std.text.find_byte_in(tail, 0u64, tail.len, '.')
++            if dot >= tail.len { break }
++            tail = tail[dot + 1u64..tail.len]
++        }
++        out.push(BornNeedle { leaf: label.clone(), tail: tail.clone(), near: move near })
++    }
++    .Some(move out)
++}
++
++priv fn qv2_ident_byte(b: u8) -> bool {
++    (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_'
++}
++
++/// Whether `word` occurs in `raw` as a whole identifier, comments and strings included.
++priv fn qv2_mentions(raw: [u8], word: str) -> bool {
++    let needle = std.bytes.of_str(word)
++    let from = 0u64
++    loop {
++        let at = std.bytes.find(raw, from, raw.len(), needle)
++        if at == raw.len() { return false }
++        let end = at + needle.len()
++        if (at == 0u64 || !qv2_ident_byte(raw[at - 1u64])) && (end == raw.len() || !qv2_ident_byte(raw[end])) {
++            return true
++        }
++        from = at + 1u64
++    }
++}
++
++/// The unedited checkout files that spell a born name, as the units to bind beside the edit.
++/// `.None` when a born namespace holds sealed names from outside the checkout (a mounted library,
++/// whose files cannot be bound here), or a file cannot be read back with its captured digest.
++priv fn qv2_born_hits(
++    root: str, units: [CheckoutUnit], needles: [BornNeedle], edited: Set<str>,
++    files: Map<str, blood_core.ContentDigest>,
++) -> Option<Vec<blood.ingest.SourceUnit>> needs { std.sys.Fs } {
++    let out: Vec<blood.ingest.SourceUnit> = []
++    if needles.len() == 0u64 { return .Some(move out) }
++    let paths = Set.new<str>()
++    for unit in units { let _ = paths.insert(unit.path.clone()) }
++    for n in needles {
++        for path in n.near.items_view() {
++            if !paths.contains(path) { return .None }
++        }
++    }
++    for unit in units {
++        if edited.contains(unit.path) { continue }
++        let raw = (try std.sys.Fs.read("$root/${unit.path}")).ok() ?? return .None
++        let hit = false
++        for n in needles {
++            if qv2_mentions(raw.view_of(), n.leaf)
++                && (n.near.contains(unit.path) || qv2_mentions(raw.view_of(), n.tail))
++            {
++                hit = true
++                break
++            }
++        }
++        if !hit { continue }
++        let text = match qv2_text(raw, unit.path) {
++            .Ok(s) => s
++            .Err(_) => return .None
++        }
++        let want = files.get_cloned(unit.path) ?? return .None
++        if blood.query.as_digest(blood.ingest.source_digest(text)) != want { return .None }
++        out.push(blood.ingest.SourceUnit { path: unit.path.clone(), batch: unit.batch.clone(), text: move text })
++    }
++    .Some(move out)
++}
++
+ /// Whether a mounted library's package table can own checkout paths: a library with no mounted
+ /// paths or packages is unmounted; a mounted one must name its packages with non-empty roots.
+ priv fn qv2_mounted_layout_ok(lib: QueryStd) -> bool {
+@@ -530,6 +641,8 @@ priv struct CheckoutEditDraft {
+     edits: Vec<blood_core.EditOp>
+     born_decls: Vec<V2Decl>
+     priv removed_lins: Set<blood.ingest.Lineage>
++    /// Born names the draft holds only if no unedited file spells them.
++    priv reach: Vec<BornNeedle> = []
+ }
+ 
+ @derive(Copy, Eq)
+@@ -1307,7 +1420,7 @@ priv fn checkout_edit_build_draft(
+         let scoped = qv2_scoped(move form, d, private_paths) ?? return .None
+         let first = scoped.slot_form.canon.get_cloned(0) ?? return .None
+         let tag = blood.codec.def_tag_of(first)
+-        if !(tag is .Some(.Fn) || tag is .Some(.Test)) { return .None }
++        if !(tag is .Some(.Fn | .Test | .Struct | .Enum)) { return .None }
+         for target in scoped.targets {
+             let .Follow { lineage } = target else { continue }
+             if targets.contains(lineage) { continue }
+@@ -1344,14 +1457,17 @@ priv fn checkout_edit_build_draft(
+             edits.push(.DeleteDef(removed_ids[i]))
+         }
+     }
++    let reach: Vec<BornNeedle> = []
+     if born_decls.len() != 0 {
+         let edited_paths = qv2_edited_paths(delta_files)
+-        if !qv2_born_fresh(decls, born_decls, delta_files.pkgs, edited_paths) { return .None }
++        if !qv2_born_fresh(decls, born_decls, delta_files.pkgs, edited_paths) {
++            reach = qv2_born_reach(decls, born_decls, delta_files.pkgs) ?? return .None
++        }
+     }
+     edited.capture(move cand)
+     .Some(CheckoutEditDraft {
+         edited: move edited, edits: move edits,
+-        born_decls: move born_decls, removed_lins: move removed_lins,
++        born_decls: move born_decls, removed_lins: move removed_lins, reach: move reach,
+     })
+ }
+ 
+@@ -1641,6 +1757,21 @@ priv fn checkout_edit_finish(
+         fallback = saved_fallback
+         return .Fallback
+     }
++    // Files that could look a born name up are bound beside the edit, as a full stage binds them.
++    if draft_out is .Draft(d) && d.reach.len() != 0 {
++        let root = root_opt ?? return .Fallback
++        let hits = qv2_born_hits(root, units, d.reach.view_of(), qv2_edited_paths(delta_files), files)
++            ?? return .Fallback
++        if hits.len() != 0 {
++            for unit in move hits { delta_files.ops.push(.Upsert { unit: move unit }) }
++            fallback = saved_fallback
++            draft_out = checkout_edit_try_bind(
++                mut owner, cur_pin, delta_files, qv2_checkout_test_paths(units, delta_files.ops.view_of()),
++                added, rule, runtime.view_of(), catalog_policy, .Full, has_frozen, frozen_idx, decls,
++                catalog_frame_body(raw.view_of()), false, lazy_cat, .None, mut fallback,
++            )
++        }
++    }
+     let CheckoutEditDraft { edited, edits, born_decls, removed_lins } = match move draft_out {
+         .Draft(d) => move d
+         .NeedsFullDecls => return .Fallback
+@@ -2084,7 +2215,8 @@ fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, HostRefusal
+         else if stage_cold_target is .Some { blood.drive.admit.AdmitPolicy.stage(oracle) }
+         else { blood.drive.admit.AdmitPolicy.ephemeral(oracle) }
+     if policy.is_frozen() { lib.frozen = true }
+-    let reuse = policy.is_incremental()
++    // `BLOOD_CHECKOUT_FULL=1` skips the incremental edit, so its verdict can be compared.
++    let reuse = policy.is_incremental() && blood.drive_core.env_text("BLOOD_CHECKOUT_FULL") != "1"
+     let loaded_stats = admit_load_stats(mut disk, q.cache_dir, root, policy)
+     let reuse_stats = loaded_stats.reuse
+     let path = move loaded_stats.path
+diff --git a/compiler/drive/session/edit_tests.blood b/compiler/drive/session/edit_tests.blood
+index 125976e..baa9ac9 100644
+--- a/compiler/drive/session/edit_tests.blood
++++ b/compiler/drive/session/edit_tests.blood
+@@ -1316,15 +1316,17 @@ pub fn helper() -> u8 { 1u8 }
+         if warm { assert p_lib_bad.stats[fb_ord].calls == 1 }
+         qv2e_write(lib_path, "namespace lib\npub fn helper() -> u8 { 1u8 }\n")?
+ 
+-        // 5. Adding a non-plain `struct` still falls back with `PendingDecl`.
++        // 5. Adding a plain `struct` to an edited file stays on the edit path and matches cold.
+         let app_struct = "${app_v1}pub struct Extra { v: u8 }\n"
+         qv2e_write(app_path, app_struct)?
+         let p_st = qv2_test_profile()
+         assert qv2_run(inv, root, mut lib, id, mut p_st)?.code == 0u8
+         if warm {
+-            assert p_st.stats[fb_ord].calls == 1
+-            assert p_st.query is .Some(q) && (q.fallback is .PendingDecl)
++            assert p_st.stats[fb_ord].calls == 0
+         }
++        let c_st_db = "$dir/c-st"
++        assert qv2_run(qv2e_check_inv(c_st_db), root, mut lib, id, mut off)?.code == 0u8
++        assert_accepted_key_eq(db, c_st_db)?
+ 
+         // 6. Streaming path (no `checkout.index`) adds and removes plain `fn`s at 0 fallbacks.
+         let idx_path = "$db/k2-cache/checkout.index"
+@@ -1592,3 +1594,79 @@ test "checkout_edit updates const and struct forms in place without full restage
+         }
+     }
+ }
++
++/// Run the warm store and a cold one over the same files: same verdict and text, no full stage,
++/// and for a clean tree the same accepted catalog.
++priv fn qv2e_quick_matches_cold(
++    dir: str, root: str, db: str, id: blood.emit.BinaryIdentity, step: str, ok: bool,
++)
++needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.r#test.Asserts }
++fails { blood.drive_core.IoFailed, blood.drive_core.BackingRefused, std.sys.IoError, blood.store_v2.DiskFault } {
++    let lib = QueryStd {}
++    let off = blood.drive_core.RunProfile.off()
++    let prof = qv2_test_profile()
++    let warm = qv2_run(qv2e_check_inv(db), root, mut lib, id, mut prof)?
++    let cold_db = "$dir/cold-$step"
++    let cold = qv2_run(qv2e_check_inv(cold_db), root, mut lib, id, mut off)?
++    assert (warm.code == 0u8) == ok
++    assert warm.code == cold.code
++    assert warm.text == cold.text
++    if blood.drive_core.env_text("BLOOD_QUERY_V2_COLD") != "1" {
++        assert prof.stats[blood.drive_core.ProfileStage.FallbackFullStage.wire_ordinal()].calls == 0
++    }
++    if ok { assert_accepted_key_eq(db, cold_db)? }
++}
++
++test "checkout_edit admits names born in a shared namespace without full restage" {
++    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
++        let dir = std.os.temp_dir(sse_tmp(), "qv2-born-shared")?
++        defer { std.os.remove_all(dir) ?? () }
++        let root = "$dir/ws"
++        std.os.mkdir_all("$root/std")?
++        std.os.mkdir_all("$root/app/src")?
++        qv2e_write("$root/workspace.blood", "Workspace { members: [\"std\", \"app\"] }\n")?
++        qv2e_write("$root/std/package.blood", "Package { name: \"std\", trust: .Std }\n")?
++        qv2e_write("$root/std/probe.blood", blood.query.LIVE_DERIVER_STD_SRC)?
++        qv2e_write("$root/app/package.blood", "Package { name: \"app\", src: \"src\" }\n")?
++        let one = "$root/app/src/one.blood"
++        let two = "$root/app/src/two.blood"
++        let lib = "$root/app/src/lib.blood"
++        let caller = "$root/app/src/caller.blood"
++        let one_ok = "namespace app\npub fn one() -> u8 { 1u8 }\n"
++        qv2e_write(one, one_ok)?
++        qv2e_write(two, "namespace app\npriv fn two() -> u8 { 2u8 }\npub fn four() -> u8 { two() + two() }\n")?
++        qv2e_write(lib, "namespace lib\npub fn pick() -> u8 { 1u8 }\n")?
++        qv2e_write(caller, "namespace app\npub fn call() -> u8 { lib.pick() }\n")?
++
++        let db = "$dir/db"
++        let h = blood.Hash { a: 81, b: 82, c: 83, d: 84 }
++        let id = blood.emit.BinaryIdentity.from_hash(h, "")?
++        let off = blood.drive_core.RunProfile.off()
++        let seed = QueryStd {}
++        assert qv2_run(qv2e_check_inv(db), root, mut seed, id, mut off)?.code == 0u8
++
++        // A public and a private function and a test in a namespace two other files share.
++        let fns = "${one_ok}pub fn five() -> u8 { one() + four() }\npriv fn six() -> u8 { five() + 1u8 }\ntest \"five adds\" { let _ = six() }\n"
++        qv2e_write(one, fns)?
++        qv2e_quick_matches_cold(dir, root, db, id, "fns", true)?
++
++        // A struct, an enum and a function that uses both.
++        let types = "${fns}pub struct Pair { a: u8, b: u8 }\npub enum Side { Left, Right }\npub fn sum(p: Pair, s: Side) -> u8 { match s { .Left => p.a\n .Right => p.b } }\n"
++        qv2e_write(one, types)?
++        qv2e_quick_matches_cold(dir, root, db, id, "types", true)?
++
++        // An invalid addition is refused, and the tree before it is accepted again.
++        qv2e_write(one, "${types}pub fn bad() -> u8 { \"no\" }\n")?
++        qv2e_quick_matches_cold(dir, root, db, id, "bad", false)?
++        qv2e_write(one, types)?
++        qv2e_quick_matches_cold(dir, root, db, id, "restored", true)?
++
++        // `app.lib.pick` takes over `lib.pick()` in the unedited caller, which is bound again:
++        // a `u16` result no longer fits there, a `u8` one does and moves the call.
++        let shadow = "$root/app/src/shadow.blood"
++        qv2e_write(shadow, "namespace app.lib\npub fn pick() -> u16 { 9u16 }\n")?
++        qv2e_quick_matches_cold(dir, root, db, id, "shadow-bad", false)?
++        qv2e_write(shadow, "namespace app.lib\npub fn pick() -> u8 { 9u8 }\n")?
++        qv2e_quick_matches_cold(dir, root, db, id, "shadow-ok", true)?
++    }
++}
+diff --git a/compiler/drive/session/execute.blood b/compiler/drive/session/execute.blood
+index 6727ada..4396dc8 100644
+--- a/compiler/drive/session/execute.blood
++++ b/compiler/drive/session/execute.blood
+@@ -788,7 +788,8 @@ priv fn qv2_run_in_resident_body(mut daemon: Option<DaemonState>, raw_inv: CliIn
+     // incremental runs still save `sources.stat` whenever missed or newly settled files dirty it.
+     // Windows stays off `frozen_build` because `capture_file` already disables source-stat hits
+     // there (`target_os() != 2u8`) and `discovery_cache` lacks that guard on local manifests.
+-    let read_stats = !script_default_ns && (use_stats || (request.mode is .Incremental && (cmd is .Check { .. } || borrowed || stage_only || frozen_build)))
++    // `BLOOD_CHECKOUT_FULL=1` leaves no checkout index, so neither a seal nor an edit answers.
++    let read_stats = blood.drive_core.env_text("BLOOD_CHECKOUT_FULL") != "1" && !script_default_ns && (use_stats || (request.mode is .Incremental && (cmd is .Check { .. } || borrowed || stage_only || frozen_build)))
+     // Workspace defaults hold for `--frozen` (never `.Selection`); unfrozen runs finalize the
+     // `.Selection` route once after capture, when `staged_only_borrow` is resolved.
+     let store_dir = k2_store_dir(db)
+diff --git a/compiler/ingest/checkout.blood b/compiler/ingest/checkout.blood
+index 88558eb..8ceff9a 100644
+--- a/compiler/ingest/checkout.blood
++++ b/compiler/ingest/checkout.blood
+@@ -520,7 +520,8 @@ priv fn checkout_admit_added(
+                 if !b.pending.contains(d.store_name) { continue }
+                 let slot = d.item_idx.to_u64()
+                 if slot >= s.items.len() || !checkout_plain_item(s.items[slot])
+-                    || d.is_non_fn || d.type_owner || d.fold_companion || d.key is .Impl
++                    || ((d.is_non_fn || d.type_owner) && !checkout_plain_type(s.items[slot]))
++                    || d.fold_companion || d.key is .Impl
+                 {
+                     return .None
+                 }
+@@ -622,7 +623,7 @@ pub fn checkout_bind_admit_pending_indexed(
+     .Some(move res)
+ }
+ 
+-/// A function or test reaches other files only through its name: no intrinsic or extern
++/// A function, test or plain type reaches other files only through its name: no intrinsic or extern
+ /// binding, no attribute on functions (`test` and `prop` items may carry built-in attributes
+ /// accepted by `blood.test_attr_known`: `@skip`, `@timeout`, `@tag`, `@target`, and on `prop`,
+ /// `@trials` and `@seed`), and a plain (undotted) function or test name.
+@@ -634,10 +635,16 @@ priv fn checkout_plain_item(it: blood.SurfaceItem) -> bool {
+             !vis_is_private(it.name) && !it.name.contains(".")
+                 && !it.attrs.any({ a => !blood.test_attr_known(a.path) })
+         }
++        .Struct | .Enum => checkout_plain_type(it)
+         _ => false
+     }
+ }
+ 
++/// A struct or enum with no attribute (so no derive output) and no dotted name.
++priv fn checkout_plain_type(it: blood.SurfaceItem) -> bool {
++    (it.kind is .Struct | .Enum) && it.attrs.len() == 0 && !it.name.contains(".")
++}
++
+ /// Whether any declaration parsed in the edited files remains unmatched by the prior catalog.
+ pub fn CheckoutBind.has_pending(b: CheckoutBind) -> bool { b.pending.len() != 0 }
+ 
+diff --git a/compiler/ingest/stage_v3_tests.blood b/compiler/ingest/stage_v3_tests.blood
+index 643a034..e016cef 100644
+--- a/compiler/ingest/stage_v3_tests.blood
++++ b/compiler/ingest/stage_v3_tests.blood
+@@ -1000,8 +1000,11 @@ test "checkout_index: differential parity on admit_added, pending, removed decl,
+     let r_diff_ns = assert_checkout_parity(entries.clone(), diff_ns, added.clone(), .WhenClean)?
+     assert r_diff_ns.admitted_ok
+ 
+-    // Admitting a non-plain struct is rejected.
+-    let bad_delta = sv3_upsert_delta([sv3_unit("src/added.blood", "namespace ca;\npub struct NotPlain { x: u64 }\n")])
++    // A plain struct is admitted; one with an attribute is rejected.
++    let plain_delta = sv3_upsert_delta([sv3_unit("src/added.blood", "namespace ca;\npub struct Plain { x: u64 }\n")])
++    let r_plain = assert_checkout_parity(entries.clone(), plain_delta, added.clone(), .WhenClean)?
++    assert r_plain.admitted_ok
++    let bad_delta = sv3_upsert_delta([sv3_unit("src/added.blood", "namespace ca;\n@derive(Copy)\npub struct NotPlain { x: u64 }\n")])
+     let r_bad = assert_checkout_parity(entries.clone(), bad_delta, added, .WhenClean)?
+     assert !r_bad.admitted_ok
+ 

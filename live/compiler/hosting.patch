@@ -1,0 +1,107 @@
+diff --git a/compiler/drive/truth/serve.blood b/compiler/drive/truth/serve.blood
+index e32c320..a2320ad 100644
+--- a/compiler/drive/truth/serve.blood
++++ b/compiler/drive/truth/serve.blood
+@@ -75,6 +75,13 @@ priv fn TruthInput.take(mut input: TruthInput, n: u64) -> str needs { std.sys.St
+     text
+ }
+ 
++/// A Wasm build turns SIMD off for its own duration (the app server's guest interpreter has
++/// none), and native `test` refuses that flag, so it cannot be set for the whole process.
++priv extern service TruthCpu {
++    fn set(name: std.ffi.CStr, value: std.ffi.CStr, replace: i32) -> i32 = "setenv"
++    fn unset(name: std.ffi.CStr) -> i32 = "unsetenv"
++}
++
+ priv struct TruthServer {
+     priv store_dir: str
+     priv root: str
+@@ -85,6 +92,9 @@ priv struct TruthServer {
+     priv assets: Vec<str> = []
+     priv tree: Map<str, blood.drive_core.TreeFile> = []
+     priv compiler: DaemonServer
++    /// Set for a `try`: the edit is checked, `targets` are tested, and nothing is published.
++    priv trial: bool = false
++    priv targets: Vec<str> = []
+ }
+ 
+ priv fn truth_key(file: str, label: str) -> str { "$file\t$label" }
+@@ -435,6 +445,10 @@ priv fn TruthServer.edit(mut srv: TruthServer, base_id: str, mut ops: Vec<TruthO
+         let name = blood_core.DefName { pkg: TRUTH_PKG.clone(), ns: truth_ns(op.file), label: ops[i].label.clone() }
+         if op.kind == "create" {
+             let order = srv.order_after(op.file, op.after)
++            // Definitions created after one anchor in one edit keep the order they were given.
++            for j in 0..i {
++                if ops[j].kind == "create" && ops[j].file == op.file && ops[j].order == order { order += 1u64 }
++            }
+             ops[i].order = order
+             let body = blood_core.DefDraft { form: truth_form(order, op.text), slots: [] }
+             edits.push(.CreateDef { birth: .Fresh(blood_core.DraftId { index: draft }), name, body })
+@@ -464,6 +478,21 @@ priv fn TruthServer.edit(mut srv: TruthServer, base_id: str, mut ops: Vec<TruthO
+     let before = srv.apply(ops.view_of())?
+     let verdict = srv.run(["check"])
+     let t2 = blood.drive_core.clock_now_ns()
++    if srv.trial {
++        let ok = verdict.ok
++        let body = verdict.body.clone()
++        if ok && srv.targets.len() != 0u64 {
++            let words: Vec<str> = ["test"]
++            for t in srv.targets { words.push(t.clone()) }
++            let ran = srv.run(move words)
++            ok = ran.ok
++            body.push(ran.body)
++        }
++        let t3 = blood.drive_core.clock_now_ns()
++        srv.restore(move before)
++        srv.reopen()?
++        return TruthReply { ok, body: "tried check_ms=${(t2 - t1) / 1_000_000u64} test_ms=${(t3 - t2) / 1_000_000u64}\n$body" }
++    }
+     if !verdict.ok {
+         srv.restore(move before)
+         srv.reopen()?
+@@ -550,9 +579,13 @@ priv fn TruthServer.handle(mut srv: TruthServer, words: [str], mut input: TruthI
+     }
+     if verb == "head" { return TruthReply { ok: true, body: blood.store_v2.snapshot_text(srv.session.current()) } }
+     if verb == "check" { return srv.run(["check"]) }
+-    if verb == "test" {
++    if verb == "test" || verb == "build" {
+         let args: Vec<str> = [w.clone() for w in words]
+-        return srv.run(move args)
++        let wasm = verb == "build" && args.contains("wasm32-wasip1")
++        if wasm { provide { TruthCpu } { let _ = TruthCpu.set(c"BLOOD_CPU", c"-mno-simd128", 1i32) } }
++        let reply = srv.run(move args)
++        if wasm { provide { TruthCpu } { let _ = TruthCpu.unset(c"BLOOD_CPU") } }
++        return move reply
+     }
+     if verb == "callers" && words.len() == 2u64 { return srv.callers(words[1u64])? }
+     if verb == "stats" { return TruthReply { ok: true, body: truth_memory()? } }
+@@ -585,7 +618,7 @@ priv fn TruthServer.handle(mut srv: TruthServer, words: [str], mut input: TruthI
+         srv.write_assets(dir)?
+         return TruthReply { ok: true, body: "exported code=$count other=${srv.assets.len()}" }
+     }
+-    if verb == "edit" && words.len() == 3u64 {
++    if (verb == "edit" && words.len() == 3u64) || (verb == "try" && words.len() >= 3u64) {
+         let n = std.text.parse_u64(words[2u64])?
+         let ops: Vec<TruthOp> = []
+         for _ in 0..n {
+@@ -596,6 +629,8 @@ priv fn TruthServer.handle(mut srv: TruthServer, words: [str], mut input: TruthI
+             let text = input.take(size)?
+             ops.push(TruthOp { kind: parts[0u64].clone(), file: parts[1u64].clone(), label: parts[2u64].clone(), after: parts[3u64].clone(), text })
+         }
++        srv.trial = verb == "try"
++        srv.targets = [words[i].clone() for i in 3u64..words.len()]
+         return srv.edit(words[1u64], mut ops)?
+     }
+     TruthReply { ok: false, body: "unknown request" }
+diff --git a/package.blood b/package.blood
+index 41738ee..5068809 100644
+--- a/package.blood
++++ b/package.blood
+@@ -2,6 +2,7 @@
+ Package {
+     name: "blood"
+     entry: "blood.drive.main"
++    ffi: Ffi { symbols: ["setenv", "unsetenv"] }
+     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Db, .Scheduler]
+     test_caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Db, .Scheduler]
+ }

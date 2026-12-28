@@ -1,0 +1,62 @@
+/// Vexxel with the live way: `vexxeld-live serve --data DIR --compiler PATH [...]` is `vexxeld`
+/// (same doors, sign-in, limits, deploys, rollback and telemetry) that also keeps apps' code in a
+/// store, at DATA/live, and changes it through `source.blood`. See `live/README.md`; build and
+/// test it through `live/workspace.sh`, which puts it in one workspace with the server.
+namespace live
+
+/// The command line with `--compiler PATH` taken out: (the rest, PATH or "").
+priv fn split_args(args: Vec<str>) -> (Vec<str>, str, str) {
+    let rest: Vec<str> = []
+    let compiler: str = ""
+    let data: str = ""
+    let at: u64 = 0
+    while at < args.len() {
+        if args[at] == "--compiler" && at + 1 < args.len() {
+            compiler = args[at + 1].clone()
+            at += 2
+            continue
+        }
+        if args[at] == "--data" && at + 1 < args.len() { data = args[at + 1].clone() }
+        rest.push(args[at].clone())
+        at += 1
+    }
+    (rest, compiler, data)
+}
+
+/// Starts the compiler on DATA/live, before the server opens a socket it could inherit.
+priv fn start_compiler(compiler: str, run: str) -> bool needs { Pipe, std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.make_dir_all("$run/out")?
+        if Pipe.start(std.bytes.of_str("$compiler\0$run/store\0$run/root\0$run/db\0")) == 0u64 { return false }
+        let ready: Answer = reply()?
+        std.sys.Stdio.eprintln("vexxeld-live: the compiler is ready: ${ready.body}")
+        ready.ok
+    } catch {
+        Gone {} => false,
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn main() -> u8 {
+    let args: Vec<str> = provide { std.sys.Host } { std.os.args() }
+    let (rest, compiler, data) = split_args(args)
+    provide {
+        std.sys.Host,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.DnsLookup,
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        Pipe,
+    } {
+        if rest.is_empty() || rest[0] != "serve" { return provide { vexxeld.NoSource } { vexxeld.start(rest) } }
+        if compiler.is_empty() || data.is_empty() {
+            std.sys.Stdio.eprintln("vexxeld-live: serve needs --data DIR and --compiler PATH, then takes vexxeld's options")
+            return 80
+        }
+        let run: str = "$data/live"
+        if !start_compiler(compiler, run) {
+            std.sys.Stdio.eprintln("vexxeld-live: could not start the compiler $compiler")
+            return 1
+        }
+        provide { LiveSource(run.clone()) } { vexxeld.start(rest) }
+    }
+}

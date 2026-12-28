@@ -114,7 +114,7 @@ priv fn tell(ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>
 }
 
 /// The control door has no worker lane: its requests are answered on this task, one at a time.
-priv fn run_control(at: Address, site: Site, ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>>, stop: std.sync.WaitFlag) needs { apps.Runner, Stats, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+priv fn run_control(at: Address, site: Site, ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>>, stop: std.sync.WaitFlag) needs { Source, apps.Runner, Stats, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
     try {
         let (server, door) = http.BoundServer.bind(http.ServerConfig { addr: at.host, port: at.port })?
         defer door.release()
@@ -162,7 +162,7 @@ priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.Wai
     }
 }
 
-priv fn serve(o: Options, site: Site) needs { apps.Runner, apps.Meter, Stats, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+priv fn serve(o: Options, site: Site) needs { Source, apps.Runner, apps.Meter, Stats, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
     std.sys.Fs.make_dir_all("${site.data}/apps")?
     let stop = std.sync.WaitFlag.new()
     let ready = std.sync.WaitFlag.new()
@@ -180,7 +180,7 @@ priv fn serve(o: Options, site: Site) needs { apps.Runner, apps.Meter, Stats, st
 }
 
 /// With a collector, `std.Log` goes into a ring that a forked task sends to it every 200 ms.
-priv fn observe(o: Options, site: Site) needs { apps.Meter, Stats, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+priv fn observe(o: Options, site: Site) needs { Source, apps.Meter, Stats, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
     if o.devour.is_empty() {
         provide { std.Log.Null } {
             provide { apps.WasmRunner } { serve(o, site)? }
@@ -206,7 +206,7 @@ priv fn observe(o: Options, site: Site) needs { apps.Meter, Stats, http.Client, 
     }
 }
 
-pub fn start(args: Vec<str>) -> u8 needs { http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } {
+pub fn start(args: Vec<str>) -> u8 needs { Source, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         std.sys.Stdio.eprintln(USAGE)
         return 0
@@ -245,5 +245,6 @@ pub fn main() -> u8 {
         std.tasks.Tasks = std.tasks.PoolTasks,
         http.DnsLookup,
         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        NoSource,
     } { start(args) }
 }
