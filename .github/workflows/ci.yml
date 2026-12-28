@@ -8,9 +8,8 @@
 #     macOS and Windows.
 # With the repository variable CI_RUNNER set, every job runs on that runner, and cd on Linux only.
 # Nothing releases on its own: release.yml stays unused until a job here calls it.
-# Every job runs on two Blood versions: the one workspace.blood pins and the one named in the
-# matrices below, the release before it. A fake test is one that starts no process
-# (.github/scripts/fake-tests.sh); everything else waits for cd.
+# Every job runs on the Blood version workspace.blood pins. A fake test is one that starts no
+# process (.github/scripts/fake-tests.sh); everything else waits for cd.
 name: CI
 
 on:
@@ -37,11 +36,7 @@ env:
 
 jobs:
   ci:
-    name: ci (Blood ${{ matrix.blood || 'pinned' }})
-    strategy:
-      fail-fast: false
-      matrix:
-        blood: ["", "0.0.24"] # "" is workspace.blood's pin
+    name: ci (Blood pinned)
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     # Blood builds with Clang, which a self-hosted runner lacks and cannot install without root.
     container: mcr.microsoft.com/devcontainers/cpp:ubuntu-24.04@sha256:2c413470d822e147ef6f2f53f1c2001940fedbb35f39e040ec379ec9a160070f
@@ -63,8 +58,6 @@ jobs:
       # In a container the checkout belongs to another user than the job's.
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: ./.github/actions/blood-tools
-        with:
-          version: ${{ matrix.blood }}
       # A receipt is an artifact naming the fake tests a pull request's run passed, after its
       # checks passed too. It is named for the tree that run tested and its Blood, so it matches a
       # push only when the pushed files are exactly those. No receipt, or none that can be read:
@@ -87,14 +80,8 @@ jobs:
           else
             echo "No receipt for this tree: every check and fake test runs." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
-      # package.lock holds Blood's own `verify` at the pinned version, and another compiler
-      # refuses it.
       - name: Packages
-        env:
-          VERSION: ${{ matrix.blood }}
-        run: |
-          if [ -n "$VERSION" ]; then blood pkg update; fi
-          blood pkg fetch
+        run: blood pkg fetch
       - name: Tools
         if: steps.receipt.outputs.found != 'true'
         run: mise trust && mise install
@@ -103,7 +90,7 @@ jobs:
         run: mise run check && mise run lint && mise run scenarios
       # Once a change is enough: bandage reads the source and needs no compiler.
       - name: Audit
-        if: matrix.blood == '' && steps.receipt.outputs.found != 'true'
+        if: steps.receipt.outputs.found != 'true'
         run: mise run audit
       - name: Fake tests
         env:
@@ -119,13 +106,12 @@ jobs:
 
   # Every test against the built programs, on each system.
   cd:
-    name: cd (${{ matrix.os }}, Blood ${{ matrix.blood || 'pinned' }})
+    name: cd (${{ matrix.os }}, Blood pinned)
     if: github.event_name == 'push'
     strategy:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(vars.CI_RUNNER && '["linux"]' || inputs.os || '["linux","macos","windows"]') }}
-        blood: ["", "0.0.24"] # as ci's
     runs-on: ${{ matrix.os == 'linux' && (vars.CI_RUNNER || 'ubuntu-latest') || format('{0}-latest', matrix.os) }}
     # On Linux, as ci's; macOS and Windows run on the runner itself.
     container: ${{ matrix.os == 'linux' && 'mcr.microsoft.com/devcontainers/cpp:ubuntu-24.04@sha256:2c413470d822e147ef6f2f53f1c2001940fedbb35f39e040ec379ec9a160070f' || '' }}
@@ -144,14 +130,8 @@ jobs:
       - if: matrix.os == 'linux'
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: ./.github/actions/blood-tools
-        with:
-          version: ${{ matrix.blood }}
       - name: Packages
-        env:
-          VERSION: ${{ matrix.blood }}
-        run: |
-          if [ -n "$VERSION" ]; then blood pkg update; fi
-          blood pkg fetch
+        run: blood pkg fetch
       - name: Type check and scenario tests' freshness
         run: |
           blood check
