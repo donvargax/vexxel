@@ -8,34 +8,58 @@ program that holds the build, the tests and CI in place until it is.
 ## The vexxel command
 
 `vexxel` deploys a folder holding a Blood app to a running Vexxel, lists what is deployed and rolls
-an app back. Build it, then point it at the server's control door (`--server` or `VEXXEL_SERVER`;
-`http://127.0.0.1:8081` when neither is set):
+an app back. The folder is a Blood package with a `name` and an `entry`. `vexxel` builds it to Wasm
+with the `blood` on your `PATH`, and the app takes the package's name unless you pass `--app`. It
+talks to the server's control door: `--server`, or `VEXXEL_SERVER`, or `http://127.0.0.1:8081`.
+
+### Try it
+
+From the root of this repository, build both programs:
 
 ```sh
+blood pkg fetch
+blood build vexxeld.main -o vexxeld
 blood build vexxel.main -o vexxel
 ```
 
-The folder is a Blood package with a `name` and an `entry`. `vexxel` builds it to Wasm with the
-`blood` on your `PATH`, so deploying needs Blood installed, and the app takes the package's name
-unless you pass `--app`.
+Start a server with an empty data folder, and leave it running:
 
 ```sh
-vexxel deploy examples/hello   # deployed hello 3f1c9a0b4d2e
-vexxel list                    # hello 3f1c9a0b4d2e, before: 9a77e01c5b10
-vexxel rollback hello          # rolled back hello 9a77e01c5b10 (was 3f1c9a0b4d2e)
+./vexxeld serve --data "$(mktemp -d)"
 ```
 
-Scripts and agents add `--json` and read one object from stdout, with the full ids:
+In another terminal, at the same root, deploy the sample, which answers `hi`. Then deploy a second
+version of it, a copy changed to answer `yo`, and roll back:
 
 ```sh
-vexxel deploy examples/hello --json
-# {"schema":1,"ok":true,"app":"hello","id":"<sha256>","previous":"<sha256, or empty>"}
-vexxel list --json
-# {"schema":1,"ok":true,"apps":[{"app":"hello","current":"<id>","history":["<oldest>","<current>"]}]}
-vexxel rollback hello --json
-# {"schema":1,"ok":true,"app":"hello","id":"<now current>","previous":"<rolled away from>"}
-vexxel rollback ghost --json
-# {"schema":1,"ok":false,"problems":[{"rule":"app.unknown","message":"...","fix":"...","exit":1}]}
+./vexxel deploy examples/hello    # deployed hello <hi-id>
+second=$(mktemp -d)
+cp examples/hello/*.blood "$second"
+sed -i.bak 's/= 104$/= 121/; s/= 105$/= 111/' "$second/main.blood"    # "hi" becomes "yo"
+./vexxel deploy "$second"         # deployed hello <yo-id> (previous <hi-id>)
+./vexxel list                     # hello <yo-id>, before: <hi-id>
+curl http://127.0.0.1:8080/hello  # yo
+./vexxel rollback hello           # rolled back hello <hi-id> (was <yo-id>)
+curl http://127.0.0.1:8080/hello  # hi
+```
+
+Plain output shows the first 12 characters of an id. Rolling back needs an earlier, different
+version: after a single deployment, or the same build twice, it is refused (`rollback.nothing`).
+
+### For scripts and agents
+
+Add `--json` to read one object from stdout, with the full ids. These continue from the commands
+above, where `hello` answers `hi` again and `$second` still holds the other version:
+
+```sh
+./vexxel deploy "$second" --json
+# {"schema":1,"ok":true,"app":"hello","id":"<yo-id>","previous":"<hi-id>"}
+./vexxel list --json
+# {"schema":1,"ok":true,"apps":[{"app":"hello","current":"<yo-id>","history":["<hi-id>","<yo-id>"]}]}
+./vexxel rollback hello --json
+# {"schema":1,"ok":true,"app":"hello","id":"<hi-id>","previous":"<yo-id>"}
+./vexxel rollback ghost --json    # no such app: exit code 1
+# {"schema":1,"ok":false,"problems":[{"rule":"app.unknown","message":"no app named ghost","fix":"Run vexxel list to see what is deployed.","exit":1}]}
 ```
 
 | Exit code | Meaning |
