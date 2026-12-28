@@ -1,11 +1,12 @@
 /// The Vexxel server. `vexxeld serve --data DIR [...]` opens the two doors of `server.blood` and,
-/// with `--devour`, sends telemetry there. Scenarios in `features/` run it in this process and
-/// built; `steps_tests.blood` is their steps and drivers. They need the guests of
-/// `.github/scripts/build-guests.sh` in `GUESTS_DIR`, the program in `VEXXELD_BIN` and, for the
-/// telemetry ones, the Devour of `.github/scripts/fetch-devour.sh` in `DEVOUR_BIN`.
+/// with `--devour`, sends telemetry there; `vexxeld key --data DIR` replaces the shared key
+/// (`auth.blood`). Scenarios in `features/` run it in this process and built; `steps_tests.blood`
+/// is their steps and drivers. They need the guests of `.github/scripts/build-guests.sh` in
+/// `GUESTS_DIR`, the program in `VEXXELD_BIN` and, for the telemetry ones, the Devour of
+/// `.github/scripts/fetch-devour.sh` in `DEVOUR_BIN`.
 namespace vexxeld
 
-priv const USAGE: str = "usage: vexxeld serve --data DIR [options]\n\n  --data DIR           where apps and their storage are kept\n  --public HOST:PORT   the apps' door (127.0.0.1:8080)\n  --control HOST:PORT  deploys, rollbacks, listing and /metrics; asks for no key (127.0.0.1:8081)\n  --devour URL         send logs and traces to the OTLP/HTTP collector there\n  --limits FILE        JSON with each app's limits\n\nHOST is an IPv4 address. Port 0 takes a free one.\nExit codes: 0 stopped, 1 could not serve, 80 a bad command line.\n\nexample: vexxeld serve --data ./data --devour http://127.0.0.1:4318"
+priv const USAGE: str = "usage: vexxeld serve --data DIR [options]\n       vexxeld key --data DIR\n\n  --data DIR           where apps, their storage, the key and the certificate are kept\n  --public HOST:PORT   the apps' door (127.0.0.1:8080)\n  --control HOST:PORT  deploys and the dashboard, HTTPS with the key (127.0.0.1:8081)\n  --host NAME          the name or address the made certificate is for (the --control\n                       address, or 127.0.0.1 when that is 0.0.0.0)\n  --tls-cert FILE      your certificate chain, PEM, in place of the made one\n  --tls-key FILE       its private key, PEM and not encrypted\n  --devour URL         send logs, traces and counters to the OTLP/HTTP collector there\n  --devour-api URL     where `devour web` answers, for the dashboard's numbers\n  --limits FILE        JSON with each app's limits\n\nkey writes a new shared key to DIR/key; the old one stops working at once. The key is\nnever printed: read it from that file.\n\nHOST is an IPv4 address. Port 0 takes a free one.\nExit codes: 0 done, 1 could not serve or write, 80 a bad command line.\n\nexample: vexxeld serve --data ./data --devour http://127.0.0.1:4318"
 
 @derive(Copy)
 pub struct Address { pub host: u32, pub port: u16 }
@@ -15,7 +16,11 @@ pub struct Options {
     pub public_at: Address,
     pub control_at: Address,
     pub devour: str,
+    pub devour_api: str,
     pub limits: str,
+    pub host: str,
+    pub tls_cert: str,
+    pub tls_key: str,
 }
 
 priv struct Bad { why: str }
@@ -49,7 +54,11 @@ priv fn options(args: Vec<str>) -> Options fails { Bad } {
         public_at: Address { host: http.LOOPBACK, port: 8080 },
         control_at: Address { host: http.LOOPBACK, port: 8081 },
         devour: "",
+        devour_api: "",
         limits: "",
+        host: "",
+        tls_cert: "",
+        tls_key: "",
     }
     let at: u64 = 1
     while at < args.len() {
@@ -64,14 +73,24 @@ priv fn options(args: Vec<str>) -> Options fails { Bad } {
             o.control_at = address(value)?
         } else if flag == "--devour" {
             o.devour = value
+        } else if flag == "--devour-api" {
+            o.devour_api = value
         } else if flag == "--limits" {
             o.limits = value
+        } else if flag == "--host" {
+            o.host = value
+        } else if flag == "--tls-cert" {
+            o.tls_cert = value
+        } else if flag == "--tls-key" {
+            o.tls_key = value
         } else {
             fail Bad { why: "no option $flag" }
         }
         at += 2
     }
     if o.data.is_empty() { fail Bad { why: "--data is needed" } }
+    if o.tls_cert.is_empty() != o.tls_key.is_empty() { fail Bad { why: "--tls-cert and --tls-key go together" } }
+    if o.host.is_empty() { o.host = if o.control_at.host == 0 { dotted(http.LOOPBACK) } else { dotted(o.control_at.host) } }
     o
 }
 
@@ -113,22 +132,35 @@ priv fn tell(ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>
     ready.notify_all()
 }
 
-/// The control door has no worker lane: its requests are answered on this task, one at a time.
-priv fn run_control(at: Address, site: Site, ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>>, stop: std.sync.WaitFlag) needs { apps.Runner, Stats, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+/// The control door, HTTPS only. It has no worker lane: its requests are answered on this task,
+/// one at a time, so a Devour that is slow to answer the dashboard holds them up.
+priv fn run_control(o: Options, site: Site, ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>>, stop: std.sync.WaitFlag) needs { apps.Runner, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     try {
-        let (server, door) = http.BoundServer.bind(http.ServerConfig { addr: at.host, port: at.port })?
+        let files: CertFiles = CertFiles { cert: o.tls_cert.clone(), key: o.tls_key.clone(), host: o.host.clone() }
+        let secured: tls.TlsServer = control_tls(site.data, files)?
+        let (server, door) = try { http.BoundServer.bind(http.ServerConfig { addr: o.control_at.host, port: o.control_at.port })? } catch {
+            e => {
+                secured.close()
+                fail e
+            },
+        }
         defer door.release()
         let watched = door.share()
         defer watched.release()
+        std.sys.Stdio.eprintln("vexxeld: the shared key is in ${key_path(site.data)}")
         tell(ready, port, server.port().to_u64())
         provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, http.WorkerLane.None, Control(site) } {
             scope {
                 let shut = fork { shut_on(stop, watched) }
                 defer std.tasks.Task.cancel(move shut)
-                server.run()?
+                server.run_tls(move secured)?
             }
         }
-    } catch { _ => std.sys.Stdio.eprintln("vexxeld: the control door cannot serve") }
+    } catch {
+        std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("vexxeld: the control door cannot use $path"),
+        tls.ServerConfigError.KeyMismatch => std.sys.Stdio.eprintln("vexxeld: --tls-key is not the certificate's key"),
+        _ => std.sys.Stdio.eprintln("vexxeld: the control door cannot serve: check the certificate files, --host and --control"),
+    }
     tell(ready, port, 0)
     stop.notify_all()
 }
@@ -139,7 +171,7 @@ priv fn listen(o: Options, control_port: u64, stop: std.sync.WaitFlag) needs { h
     defer door.release()
     let watched = door.share()
     defer watched.release()
-    std.sys.Stdio.eprintln("vexxeld: public http://${dotted(o.public_at.host)}:${server.port()} control http://${dotted(o.control_at.host)}:$control_port")
+    std.sys.Stdio.eprintln("vexxeld: public http://${dotted(o.public_at.host)}:${server.port()} control https://${dotted(o.control_at.host)}:$control_port")
     scope {
         let shut = fork { shut_on(stop, watched) }
         defer std.tasks.Task.cancel(move shut)
@@ -162,14 +194,15 @@ priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.Wai
     }
 }
 
-priv fn serve(o: Options, site: Site) needs { apps.Runner, apps.Meter, Stats, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+priv fn serve(o: Options, site: Site) needs { apps.Runner, apps.Meter, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
     std.sys.Fs.make_dir_all("${site.data}/apps")?
+    first_key(site.data)?
     let stop = std.sync.WaitFlag.new()
     let ready = std.sync.WaitFlag.new()
     let port = std.sync.Shared.new_mutex<u64>(0)
     defer std.sync.Shared.release_mutex(move port)
     scope {
-        let control = fork { run_control(o.control_at, site.clone(), ready, port, stop) }
+        let control = fork { run_control(o.clone(), site.clone(), ready, port, stop) }
         defer std.tasks.Task.join(move control)
         defer stop.notify_all()
         while !ready.wait_timeout(100000000) {}
@@ -179,11 +212,20 @@ priv fn serve(o: Options, site: Site) needs { apps.Runner, apps.Meter, Stats, st
     }
 }
 
+/// The dashboard's numbers, from `--devour-api` when one is given.
+priv fn read_and_serve(o: Options, site: Site) needs { apps.Runner, apps.Meter, Stats, std.Log, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    if o.devour_api.is_empty() {
+        provide { NoReadings } { serve(o, site)? }
+    } else {
+        provide { HttpReadings(o.devour_api.clone()) } { serve(o, site)? }
+    }
+}
+
 /// With a collector, `std.Log` goes into a ring that a forked task sends to it every 200 ms.
-priv fn observe(o: Options, site: Site) needs { apps.Meter, Stats, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+priv fn observe(o: Options, site: Site) needs { apps.Meter, Stats, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
     if o.devour.is_empty() {
         provide { std.Log.Null } {
-            provide { apps.WasmRunner } { serve(o, site)? }
+            provide { apps.WasmRunner } { read_and_serve(o, site)? }
         }
         return
     }
@@ -199,18 +241,43 @@ priv fn observe(o: Options, site: Site) needs { apps.Meter, Stats, http.Client, 
             }
             provide { SeededIds } {
                 provide { log.Ring(buf) } {
-                    provide { apps.WasmRunner } { serve(o, site)? }
+                    provide { apps.WasmRunner } { read_and_serve(o, site)? }
                 }
             }
         }
     }
 }
 
-pub fn start(args: Vec<str>) -> u8 needs { http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } {
+/// `vexxeld key --data DIR`.
+priv fn replace_key(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    if args.len() != 3 || args[1] != "--data" {
+        std.sys.Stdio.eprintln("vexxeld: key takes --data DIR\n\n$USAGE")
+        return 80
+    }
+    let data: str = args[2].clone()
+    try {
+        // Only in a folder a server has used: a mistyped one must not look like a replaced key.
+        if !std.sys.Fs.exists(key_path(data))? {
+            std.sys.Stdio.eprintln("vexxeld: there is no key at ${key_path(data)}")
+            return 1
+        }
+        new_key(data)?
+        std.sys.Stdio.eprintln("vexxeld: a new key is in ${key_path(data)}; the old one no longer works")
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("vexxeld: cannot use $path")
+            1
+        },
+    }
+}
+
+pub fn start(args: Vec<str>) -> u8 needs { http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         std.sys.Stdio.eprintln(USAGE)
         return 0
     }
+    if !args.is_empty() && args[0] == "key" { return replace_key(args.view_of()) }
     try {
         let o: Options = options(args)?
         let limits: apps.LimitsFile = if o.limits.is_empty() { apps.no_limits_file() } else { apps.parse_limits(std.sys.Fs.read_text(o.limits)?)? }

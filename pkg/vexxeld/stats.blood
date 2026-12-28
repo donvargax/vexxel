@@ -1,5 +1,6 @@
-/// The counters `GET /metrics` serves, in Prometheus' text format. Devour scrapes them. They are
-/// held in memory and start at nothing when the server does.
+/// The counters `GET /metrics` serves, in Prometheus' text format, and pushes to Devour as OTLP
+/// metrics: its scraper cannot trust a self-made certificate and would need the shared key. They
+/// are held in memory and start at nothing when the server does.
 namespace vexxeld
 
 @derive(Copy)
@@ -23,6 +24,8 @@ pub shareable service Stats {
     fn retried()
     fn waiting(records: u64)
     fn render() -> str
+    /// Each app's counters as an OTLP/HTTP metrics request in JSON, or `""` with nothing to say.
+    fn otlp(began_ns: u64, at_ns: u64) -> str
 }
 
 struct Counts {
@@ -77,6 +80,44 @@ priv fn text_of(c: Counts) -> str {
     out
 }
 
+/// An app's name is `a-z`, `0-9` and `-`, so it needs no escaping.
+priv fn point(app: str, began_ns: u64, at_ns: u64, value: u64) -> str {
+    "{\"attributes\":[{\"key\":\"app\",\"value\":{\"stringValue\":\"$app\"}}],\"startTimeUnixNano\":\"$began_ns\",\"timeUnixNano\":\"$at_ns\",\"asInt\":\"$value\"}"
+}
+
+priv fn metric(c: Counts, names: [str], name: str, sum: bool, began_ns: u64, at_ns: u64, field: AppCount -> u64) -> str {
+    let points: str = ""
+    for app in names {
+        if !points.is_empty() { points.push(",") }
+        points.push(point(app, began_ns, at_ns, field(c.apps.lookup(app) ?? none_yet())))
+    }
+    if sum {
+        "{\"name\":\"$name\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[$points]}}"
+    } else {
+        "{\"name\":\"$name\",\"gauge\":{\"dataPoints\":[$points]}}"
+    }
+}
+
+priv fn otlp_of(c: Counts, began_ns: u64, at_ns: u64) -> str {
+    let names: Vec<str> = []
+    for key in c.apps.keys() { names.push(key.clone()) }
+    if names.is_empty() { return "" }
+    names.sort()
+    let all: Vec<str> = []
+    all.push(metric(c, names.view_of(), "vexxel_requests_total", true, began_ns, at_ns) { a => a.requests })
+    all.push(metric(c, names.view_of(), "vexxel_failed_total", true, began_ns, at_ns) { a => a.failed })
+    all.push(metric(c, names.view_of(), "vexxel_refused_total", true, began_ns, at_ns) { a => a.refused })
+    all.push(metric(c, names.view_of(), "vexxel_fuel_total", true, began_ns, at_ns) { a => a.fuel })
+    all.push(metric(c, names.view_of(), "vexxel_busy_ns_total", true, began_ns, at_ns) { a => a.busy_ns })
+    all.push(metric(c, names.view_of(), "vexxel_guest_memory_peak_bytes", false, began_ns, at_ns) { a => a.memory_peak })
+    let metrics: str = ""
+    for one in all {
+        if !metrics.is_empty() { metrics.push(",") }
+        metrics.push(one)
+    }
+    "{\"resourceMetrics\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"vexxel\"}}]},\"scopeMetrics\":[{\"metrics\":[$metrics]}]}]}"
+}
+
 pub layer Counters: Stats {
     let all: std.sync.Shared<std.sync.Mutex<Counts>> = std.sync.Shared.new_mutex<Counts>(Counts { apps: Map.new<str, AppCount>(), sent: 0, send_failed: 0, lost: 0, retries: 0, pending: 0 })
 
@@ -121,5 +162,9 @@ pub layer Counters: Stats {
 
     fn render() -> str {
         std.sync.Shared.with_mutex<Counts, str>(all, |mut c: Counts| -> str { text_of(c) })
+    }
+
+    fn otlp(began_ns: u64, at_ns: u64) -> str {
+        std.sync.Shared.with_mutex<Counts, str>(all, |mut c: Counts| -> str { otlp_of(c, began_ns, at_ns) })
     }
 }

@@ -2,7 +2,8 @@
 /// real one (`door_tests.blood`), and a builder of folders that exist only here.
 namespace vexxel
 
-pub const FAKE_SERVER: str = "http://127.0.0.1:8081"
+pub const FAKE_SERVER: str = "https://127.0.0.1:8081"
+pub const FAKE_KEY: str = "the-shared-key"
 
 /// What the steps read and change behind the ports.
 pub service World {
@@ -97,31 +98,37 @@ priv fn listed(state: std.sync.Shared<std.sync.Mutex<State>>) -> Apps {
     })
 }
 
-priv fn reach(server: str) fails { Refused } {
-    if server != FAKE_SERVER {
-        fail refused("server.unreachable", "cannot reach $server", "", bdd.exitcode.TEMPORARY)
+priv fn reach(to: Target) fails { Refused } {
+    if to.server.starts_with("http://") {
+        fail refused("server.insecure", "${to.server} is not HTTPS, so the key is not sent to it", "", bdd.exitcode.USAGE)
+    }
+    if to.server != FAKE_SERVER {
+        fail refused("server.unreachable", "cannot reach ${to.server}", "", bdd.exitcode.TEMPORARY)
+    }
+    if to.key != FAKE_KEY {
+        fail refused("key.refused", "the shared key is needed", "", bdd.exitcode.FAILED)
     }
 }
 
 pub layer FakeWorld: Door, Builder, World {
     let state: std.sync.Shared<std.sync.Mutex<State>> = new_state()
 
-    fn deploy(server: str, app: str, artifact: Vec<u8>) -> Moved fails { Refused } {
-        reach(server)?
+    fn deploy(to: Target, app: str, artifact: Vec<u8>) -> Moved fails { Refused } {
+        reach(to)?
         let answer: str = try { std.text.from_utf8_slice(artifact)? } catch {
             std.Malformed { .. } => { fail refused("module.invalid", "not a module", "", bdd.exitcode.FAILED) }
         }
         push(state, app, answer)
     }
-    fn rollback(server: str, app: str) -> Moved fails { Refused } {
-        reach(server)?
+    fn rollback(to: Target, app: str) -> Moved fails { Refused } {
+        reach(to)?
         match pop(state, app) {
             .Ok(moved) => moved,
             .Err(problem) => { fail problem },
         }
     }
-    fn apps(server: str) -> Apps fails { Refused } {
-        reach(server)?
+    fn apps(to: Target) -> Apps fails { Refused } {
+        reach(to)?
         listed(state)
     }
 

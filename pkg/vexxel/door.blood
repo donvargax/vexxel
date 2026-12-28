@@ -1,6 +1,6 @@
-/// The control door: the port the commands talk to, and its adapter over HTTP. The server owns
+/// The control door: the port the commands talk to, and its adapter over HTTPS. The server owns
 /// the routes and rules (`pkg/vexxeld`); this only reads them. `send` is the one place a request is
-/// made, so sign-in and HTTPS go there when they arrive.
+/// made: the shared key goes there as a header, and `--ca` replaces the system's trust roots.
 namespace vexxel
 
 /// Why a command could not be done: a stable `rule`, words for people and the exit code.
@@ -24,23 +24,36 @@ pub struct Apps { pub apps: Vec<App> }
 @derive(std.Json)
 priv struct Problem { error: str, message: str }
 
+/// A control door and what reaches it: `key` is the shared key, `ca` a PEM file that signed the
+/// door's certificate. Either may be empty: then no key is sent, and the system's roots are trusted.
+pub struct Target { pub server: str, pub key: str, pub ca: str }
+
 pub service Door {
-    fn deploy(server: str, app: str, artifact: Vec<u8>) -> Moved fails { Refused }
-    fn rollback(server: str, app: str) -> Moved fails { Refused }
-    fn apps(server: str) -> Apps fails { Refused }
+    fn deploy(to: Target, app: str, artifact: Vec<u8>) -> Moved fails { Refused }
+    fn rollback(to: Target, app: str) -> Moved fails { Refused }
+    fn apps(to: Target) -> Apps fails { Refused }
 }
 
-pub layer HttpDoor: Door needs { http.Client } {
-    fn deploy(server: str, app: str, artifact: Vec<u8>) -> Moved fails { Refused } {
-        let request: http.ClientRequest = http.ClientRequest.post("$server/control/apps/$app/deploy")
-        moved(server, send(server, request.with_bytes_body(artifact.clone()))?)?
+/// The certificates of one file in place of the system's.
+priv layer FileRoots(pem: Vec<u8>): std.sys.TlsRoots {
+    fn system_roots() -> std.sys.RootSource {
+        let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+        bytes.push_bytes(pem.view_of())
+        std.sys.RootSource.Pem { bytes }
     }
-    fn rollback(server: str, app: str) -> Moved fails { Refused } {
-        moved(server, send(server, http.ClientRequest.post("$server/control/apps/$app/rollback"))?)?
+}
+
+pub layer HttpDoor: Door needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Fs } {
+    fn deploy(to: Target, app: str, artifact: Vec<u8>) -> Moved fails { Refused } {
+        let request: http.ClientRequest = http.ClientRequest.post("${to.server}/control/apps/$app/deploy")
+        moved(to.server, send(to, request.with_bytes_body(artifact.clone()))?)?
     }
-    fn apps(server: str) -> Apps fails { Refused } {
-        let body: str = send(server, http.ClientRequest.get("$server/control/apps"))?
-        try { std.json.decode<Apps>(body)? } catch { std.json.Bad { .. } => { fail not_vexxel(server) } }
+    fn rollback(to: Target, app: str) -> Moved fails { Refused } {
+        moved(to.server, send(to, http.ClientRequest.post("${to.server}/control/apps/$app/rollback"))?)?
+    }
+    fn apps(to: Target) -> Apps fails { Refused } {
+        let body: str = send(to, http.ClientRequest.get("${to.server}/control/apps"))?
+        try { std.json.decode<Apps>(body)? } catch { std.json.Bad { .. } => { fail not_vexxel(to.server) } }
     }
 }
 
@@ -53,13 +66,46 @@ priv fn not_vexxel(server: str) -> Refused {
         "Check --server (or VEXXEL_SERVER): it takes the control door, not the public one.", bdd.exitcode.REQUIREMENT)
 }
 
+priv fn unreachable(server: str, why: str) -> Refused {
+    refused("server.unreachable", "cannot reach $server: $why",
+        "Start the server, or point --server (or VEXXEL_SERVER) at its control door.", bdd.exitcode.TEMPORARY)
+}
+
+priv fn not_sent(server: str, error: http.ClientError) -> Refused {
+    let why: str = http.ClientError.describe(error)
+    if error is .Request { kind: .Insecure, .. } {
+        return refused("server.insecure", "$server is not HTTPS, so the key is not sent to it",
+            "Use the https:// address of the control door.", bdd.exitcode.USAGE)
+    }
+    if error is .Request { kind: .Tls { .. }, .. } {
+        return refused("server.certificate", "cannot trust $server: $why",
+            "Pass --ca (or VEXXEL_CA) the file that signed the server's certificate (DATA/tls/ca.pem).", bdd.exitcode.REQUIREMENT)
+    }
+    unreachable(server, why)
+}
+
+priv fn exchange(server: str, move request: http.ClientRequest) -> http.ClientResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { Refused } {
+    // The door is often on the loopback or a private network.
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_private_ips: true }) } {
+        try { http.Client.execute(request)? } catch { e => { fail not_sent(server, e) } }
+    }
+}
+
 /// Sends one request and returns the body of a 2xx answer.
-priv fn send(server: str, move request: http.ClientRequest) -> str needs { http.Client } fails { Refused } {
-    let response: http.ClientResponse = try { http.Client.execute(request)? } catch {
-        e => {
-            fail refused("server.unreachable", "cannot reach $server: ${http.ClientError.describe(e)}",
-                "Start the server, or point --server (or VEXXEL_SERVER) at its control door.", bdd.exitcode.TEMPORARY)
+priv fn send(to: Target, move request: http.ClientRequest) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Fs } fails { Refused } {
+    let server: str = to.server.clone()
+    if !to.key.is_empty() {
+        request = try { request.with_bearer(to.key)? } catch {
+            _ => { fail refused("key.invalid", "the key file does not hold one key", "Point --key-file at the server's DATA/key.", bdd.exitcode.USAGE) }
         }
+    }
+    let response: http.ClientResponse = if to.ca.is_empty() {
+        exchange(server, move request)?
+    } else {
+        let pem: Vec<u8> = try { std.sys.Fs.read(to.ca)? } catch {
+            std.sys.IoError { .. } => { fail refused("ca.unreadable", "cannot read ${to.ca}", "Point --ca at the server's ca.pem.", bdd.exitcode.USAGE) }
+        }
+        provide { FileRoots(pem) } { exchange(server, move request)? }
     }
     let body: str = try { std.text.from_utf8_slice(response.body)? } catch {
         std.Malformed { .. } => { fail not_vexxel(server) }
@@ -75,6 +121,7 @@ priv fn send(server: str, move request: http.ClientRequest) -> str needs { http.
 priv fn fix_for(rule: str) -> str {
     match rule {
         "app.unknown" => "Run vexxel list to see what is deployed.",
+        "key.refused" => "Pass --key-file (or VEXXEL_KEY_FILE) a file holding the server's current key (DATA/key).",
         "rollback.nothing" => "Deploy a second version before rolling back.",
         "app.name-invalid" => "Pass --app with a name of a-z, 0-9 and '-'.",
         _ => "Read the server's message; its README lists the limits.",
