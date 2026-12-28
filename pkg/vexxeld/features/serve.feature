@@ -9,6 +9,33 @@ Feature: Apps served side by side, deployed and rolled back
     And "/beta" answers 200 with "hog here"
     And "/gamma" answers 404 with "app.unknown"
 
+  @ID-SERVE-02 @smoke
+  Scenario: A browser shows the text of an app that names no type
+    Given a running server
+    When "hello" is deployed to "web"
+    Then "/web/ana" answers 200 with "hi ana"
+    And "/web/ana" is sent as "text/plain; charset=utf-8"
+
+  @ID-SERVE-03
+  Scenario Outline: An app names what it returns
+    Given a running server
+    When "page" is deployed to "web"
+    Then "<path>" answers 200 with "<body>"
+    And "<path>" is sent as "<type>"
+
+    Examples:
+      | path          | body         | type                      |
+      | /web          | <h1>page</h1> | text/html; charset=utf-8  |
+      | /web/json     | [1]          | application/json          |
+      | /web/unusable | <h1>page</h1> | text/plain; charset=utf-8 |
+
+  @ID-SERVE-04
+  Scenario: Bytes that are not text are sent as they are
+    Given a running server
+    When "page" is deployed to "web"
+    Then "/web/bytes" answers with the bytes "0 255 254 128 65"
+    And "/web/bytes" is sent as "application/octet-stream"
+
   @ID-DEPLOY-01 @smoke
   Scenario: A rollback serves what was served before
     Given a running server

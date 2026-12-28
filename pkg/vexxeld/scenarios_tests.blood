@@ -943,22 +943,382 @@ test "ID-SERVE-01 Two apps in one server are told apart [binary]" {
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
-fn sc_id_deploy_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+fn sc_id_serve_02(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/vexxeld/features/serve.feature:14: a running server"
     a_server()?
     bdd_at = "pkg/vexxeld/features/serve.feature:15: \"hello\" is deployed to \"web\""
     deployed_to("hello", "web")?
-    bdd_at = "pkg/vexxeld/features/serve.feature:16: \"hog\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/serve.feature:16: \"/web/ana\" answers 200 with \"hi ana\""
+    answers("/web/ana", 200, "hi ana")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:17: \"/web/ana\" is sent as \"text/plain; charset=utf-8\""
+    sent_as("/web/ana", "text/plain; charset=utf-8")?
+}
+
+@tag("id-serve-02", "smoke", "in-process")
+test "ID-SERVE-02 A browser shows the text of an app that names no type [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { apps.WasmRunner } {
+                                provide { InProcess(buf, guests) } {
+                                    let bdd_at: str = ""
+                                    try { sc_id_serve_02(mut bdd_at)? } catch {
+                                        bdd.Failed { msg } => {
+                                            bdd_failure = "$bdd_at: $msg"
+                                            let _ = dbg(bdd_failure.clone())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-serve-02", "smoke", "binary")
+test "ID-SERVE-02 A browser shows the text of an app that names no type [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_serve_02(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_serve_03_r1(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/serve.feature:21: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/serve.feature:22: \"page\" is deployed to \"web\""
+    deployed_to("page", "web")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:23: \"/web\" answers 200 with \"<h1>page</h1>\""
+    answers("/web", 200, "<h1>page</h1>")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:24: \"/web\" is sent as \"text/html; charset=utf-8\""
+    sent_as("/web", "text/html; charset=utf-8")?
+}
+
+@tag("id-serve-03", "id-serve-03-r1", "in-process")
+test "ID-SERVE-03-r1 An app names what it returns [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { apps.WasmRunner } {
+                                provide { InProcess(buf, guests) } {
+                                    let bdd_at: str = ""
+                                    try { sc_id_serve_03_r1(mut bdd_at)? } catch {
+                                        bdd.Failed { msg } => {
+                                            bdd_failure = "$bdd_at: $msg"
+                                            let _ = dbg(bdd_failure.clone())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-serve-03", "id-serve-03-r1", "binary")
+test "ID-SERVE-03-r1 An app names what it returns [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_serve_03_r1(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_serve_03_r2(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/serve.feature:21: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/serve.feature:22: \"page\" is deployed to \"web\""
+    deployed_to("page", "web")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:23: \"/web/json\" answers 200 with \"[1]\""
+    answers("/web/json", 200, "[1]")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:24: \"/web/json\" is sent as \"application/json\""
+    sent_as("/web/json", "application/json")?
+}
+
+@tag("id-serve-03", "id-serve-03-r2", "in-process")
+test "ID-SERVE-03-r2 An app names what it returns [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { apps.WasmRunner } {
+                                provide { InProcess(buf, guests) } {
+                                    let bdd_at: str = ""
+                                    try { sc_id_serve_03_r2(mut bdd_at)? } catch {
+                                        bdd.Failed { msg } => {
+                                            bdd_failure = "$bdd_at: $msg"
+                                            let _ = dbg(bdd_failure.clone())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-serve-03", "id-serve-03-r2", "binary")
+test "ID-SERVE-03-r2 An app names what it returns [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_serve_03_r2(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_serve_03_r3(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/serve.feature:21: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/serve.feature:22: \"page\" is deployed to \"web\""
+    deployed_to("page", "web")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:23: \"/web/unusable\" answers 200 with \"<h1>page</h1>\""
+    answers("/web/unusable", 200, "<h1>page</h1>")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:24: \"/web/unusable\" is sent as \"text/plain; charset=utf-8\""
+    sent_as("/web/unusable", "text/plain; charset=utf-8")?
+}
+
+@tag("id-serve-03", "id-serve-03-r3", "in-process")
+test "ID-SERVE-03-r3 An app names what it returns [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { apps.WasmRunner } {
+                                provide { InProcess(buf, guests) } {
+                                    let bdd_at: str = ""
+                                    try { sc_id_serve_03_r3(mut bdd_at)? } catch {
+                                        bdd.Failed { msg } => {
+                                            bdd_failure = "$bdd_at: $msg"
+                                            let _ = dbg(bdd_failure.clone())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-serve-03", "id-serve-03-r3", "binary")
+test "ID-SERVE-03-r3 An app names what it returns [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_serve_03_r3(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_serve_04(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/serve.feature:34: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/serve.feature:35: \"page\" is deployed to \"web\""
+    deployed_to("page", "web")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:36: \"/web/bytes\" answers with the bytes \"0 255 254 128 65\""
+    answers_bytes("/web/bytes", "0 255 254 128 65")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:37: \"/web/bytes\" is sent as \"application/octet-stream\""
+    sent_as("/web/bytes", "application/octet-stream")?
+}
+
+@tag("id-serve-04", "in-process")
+test "ID-SERVE-04 Bytes that are not text are sent as they are [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { apps.WasmRunner } {
+                                provide { InProcess(buf, guests) } {
+                                    let bdd_at: str = ""
+                                    try { sc_id_serve_04(mut bdd_at)? } catch {
+                                        bdd.Failed { msg } => {
+                                            bdd_failure = "$bdd_at: $msg"
+                                            let _ = dbg(bdd_failure.clone())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-serve-04", "binary")
+test "ID-SERVE-04 Bytes that are not text are sent as they are [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_serve_04(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_deploy_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/serve.feature:41: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/serve.feature:42: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:43: \"hog\" is deployed to \"web\""
     deployed_to("hog", "web")?
-    bdd_at = "pkg/vexxeld/features/serve.feature:17: \"/web\" answers 200 with \"hog here\""
+    bdd_at = "pkg/vexxeld/features/serve.feature:44: \"/web\" answers 200 with \"hog here\""
     answers("/web", 200, "hog here")?
-    bdd_at = "pkg/vexxeld/features/serve.feature:18: \"web\" has 2 deployments and serves its latest"
+    bdd_at = "pkg/vexxeld/features/serve.feature:45: \"web\" has 2 deployments and serves its latest"
     has_deployments("web", 2)?
-    bdd_at = "pkg/vexxeld/features/serve.feature:19: \"web\" is rolled back"
+    bdd_at = "pkg/vexxeld/features/serve.feature:46: \"web\" is rolled back"
     rolled_back("web")?
-    bdd_at = "pkg/vexxeld/features/serve.feature:20: \"/web\" answers 200 with \"hi\""
+    bdd_at = "pkg/vexxeld/features/serve.feature:47: \"/web\" answers 200 with \"hi\""
     answers("/web", 200, "hi")?
-    bdd_at = "pkg/vexxeld/features/serve.feature:21: \"web\" has 1 deployments and serves its latest"
+    bdd_at = "pkg/vexxeld/features/serve.feature:48: \"web\" has 1 deployments and serves its latest"
     has_deployments("web", 1)?
 }
 
@@ -1024,13 +1384,13 @@ test "ID-DEPLOY-01 A rollback serves what was served before [binary]" {
 }
 
 fn sc_id_deploy_02_r1(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/serve.feature:25: a running server"
+    bdd_at = "pkg/vexxeld/features/serve.feature:52: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/serve.feature:26: \"hello\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/serve.feature:53: \"hello\" is deployed to \"web\""
     deployed_to("hello", "web")?
-    bdd_at = "pkg/vexxeld/features/serve.feature:27: a rollback of \"web\" is refused with 409 \"rollback.nothing\""
+    bdd_at = "pkg/vexxeld/features/serve.feature:54: a rollback of \"web\" is refused with 409 \"rollback.nothing\""
     rollback_refused("web", 409, "rollback.nothing")?
-    bdd_at = "pkg/vexxeld/features/serve.feature:28: \"/web\" answers 200 with \"hi\""
+    bdd_at = "pkg/vexxeld/features/serve.feature:55: \"/web\" answers 200 with \"hi\""
     answers("/web", 200, "hi")?
 }
 
@@ -1096,13 +1456,13 @@ test "ID-DEPLOY-02-r1 An act the server will not do says why [binary]" {
 }
 
 fn sc_id_deploy_02_r2(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/serve.feature:25: a running server"
+    bdd_at = "pkg/vexxeld/features/serve.feature:52: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/serve.feature:26: \"hello\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/serve.feature:53: \"hello\" is deployed to \"web\""
     deployed_to("hello", "web")?
-    bdd_at = "pkg/vexxeld/features/serve.feature:27: a rollback of \"missing\" is refused with 404 \"app.unknown\""
+    bdd_at = "pkg/vexxeld/features/serve.feature:54: a rollback of \"missing\" is refused with 404 \"app.unknown\""
     rollback_refused("missing", 404, "app.unknown")?
-    bdd_at = "pkg/vexxeld/features/serve.feature:28: \"/web\" answers 200 with \"hi\""
+    bdd_at = "pkg/vexxeld/features/serve.feature:55: \"/web\" answers 200 with \"hi\""
     answers("/web", 200, "hi")?
 }
 
@@ -1168,13 +1528,13 @@ test "ID-DEPLOY-02-r2 An act the server will not do says why [binary]" {
 }
 
 fn sc_id_deploy_02_r3(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/serve.feature:25: a running server"
+    bdd_at = "pkg/vexxeld/features/serve.feature:52: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/serve.feature:26: \"hello\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/serve.feature:53: \"hello\" is deployed to \"web\""
     deployed_to("hello", "web")?
-    bdd_at = "pkg/vexxeld/features/serve.feature:27: a deploy of no module of \"web\" is refused with 400 \"module.invalid\""
+    bdd_at = "pkg/vexxeld/features/serve.feature:54: a deploy of no module of \"web\" is refused with 400 \"module.invalid\""
     junk_refused("web", 400, "module.invalid")?
-    bdd_at = "pkg/vexxeld/features/serve.feature:28: \"/web\" answers 200 with \"hi\""
+    bdd_at = "pkg/vexxeld/features/serve.feature:55: \"/web\" answers 200 with \"hi\""
     answers("/web", 200, "hi")?
 }
 
@@ -1240,13 +1600,13 @@ test "ID-DEPLOY-02-r3 An act the server will not do says why [binary]" {
 }
 
 fn sc_id_deploy_02_r4(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/serve.feature:25: a running server"
+    bdd_at = "pkg/vexxeld/features/serve.feature:52: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/serve.feature:26: \"hello\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/serve.feature:53: \"hello\" is deployed to \"web\""
     deployed_to("hello", "web")?
-    bdd_at = "pkg/vexxeld/features/serve.feature:27: a deploy of \"Not_OK\" is refused with 400 \"app.name-invalid\""
+    bdd_at = "pkg/vexxeld/features/serve.feature:54: a deploy of \"Not_OK\" is refused with 400 \"app.name-invalid\""
     deploy_refused("Not_OK", 400, "app.name-invalid")?
-    bdd_at = "pkg/vexxeld/features/serve.feature:28: \"/web\" answers 200 with \"hi\""
+    bdd_at = "pkg/vexxeld/features/serve.feature:55: \"/web\" answers 200 with \"hi\""
     answers("/web", 200, "hi")?
 }
 
