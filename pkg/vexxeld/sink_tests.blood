@@ -26,9 +26,9 @@ test "the fake readings give back what was pushed, and nothing from a Devour tha
     provide { std.sys.Host } {
         provide { Counters, MemorySink(true) } {
             assert(pushed_and_read() == "hello 65536")
-            assert(Readings.services() is .Some(_))
+            assert(Readings.services("1h") is .Some(_))
         }
-        provide { MemorySink(false) } { assert(Readings.services() is .None) }
+        provide { MemorySink(false) } { assert(Readings.services("1h") is .None) }
     }
 }
 
@@ -40,7 +40,7 @@ test "devour web gives back what was pushed, and nothing when it is away" {
             defer std.r#test.TempDir.close_quiet(move folder)
             let ingest: u64 = free_port()?
             let api: u64 = free_port()?
-            provide { HttpReadings("http://127.0.0.1:$api") } { assert(Readings.services() is .None) }
+            provide { HttpReadings("http://127.0.0.1:$api") } { assert(Readings.services("1h") is .None) }
             let pid: u64 = start_devour(ingest, "${folder.path()}/devour")?
             defer { let _ = try std.sys.Process.kill(pid, 15) }
             assert(offered_until_taken(ingest) == (Delivery.Taken, Delivery.Taken))
@@ -50,7 +50,7 @@ test "devour web gives back what was pushed, and nothing when it is away" {
             defer { let _ = try std.sys.Process.kill(web_pid, 15) }
             provide { Counters, HttpSink("http://127.0.0.1:$ingest"), HttpReadings("http://127.0.0.1:$api") } {
                 assert(pushed_and_read() == "hello 65536")
-                assert(Readings.services() is .Some(_))
+                assert(Readings.services("1h") is .Some(_))
             }
         } catch {
             bdd.Failed { msg } => std.test.assert_msg(false, msg),

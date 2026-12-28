@@ -3,7 +3,7 @@
 A self-hosted platform for apps written in [Blood](https://github.com/anomalyco/blood).
 
 **Pre-alpha, for trying out and internal testing.** It hosts small apps, deploys them by hash, rolls
-them back, sends their logs, traces and counters to a collector and shows them on a dashboard page.
+them back, sends their logs, traces and counters to a collector and shows them on a dashboard.
 Deploys and the dashboard are behind one shared key over HTTPS ([Sign in](#sign-in)). Each app can
 keep [its own data](#an-apps-data) in SQLite. Do not run it where it matters: see [Limits](#limits).
 
@@ -180,8 +180,8 @@ This is an internal build, and much of what the platform is meant to be is not t
 - The server and Devour run in the container as user and group 10001, not root. Hosted apps run
   inside the server's process, as that same user, which can read the key and every app's data.
 - One machine and one server process: no replication, failover or backup.
-- The dashboard is one page, the list of apps. Logs and traces are read with the `devour` command
-  in the container. Devour keeps everything it stores until you remove it.
+- The dashboard only reads: deploys and rollbacks are made with the `vexxel` command
+  ([what it shows](#the-dashboard)). Devour keeps everything it stores until you remove it.
 - The image is built for x86-64 Linux only.
 - **The image's server always runs the live way**, so there the shared key can run native code in the
   container, not only in the sandbox ([who can do what](live/README.md#who-can-do-what)). The
@@ -306,8 +306,8 @@ version to go back to. [The command's example](#try-it) deploys two versions and
   the server stops it (instructions, a fault), 429 when the app is over its limits and 404 when
   no app has the name.
 - **Control** (`127.0.0.1:8081`, HTTPS): deploy (the module is the request's body), roll back,
-  list, `GET /metrics`, the dashboard page at `/` and its numbers at `/api/apps`. Everything but the
-  sign-in form needs the [shared key](#sign-in).
+  list, `GET /metrics`, [the dashboard](#the-dashboard) at `/`, `/apps/APP`, `/logs` and `/traces`,
+  and its numbers at `/api/apps`. Everything but the sign-in form needs the [shared key](#sign-in).
 
 A deploy names the module by the SHA-256 of its bytes and points the app at it; a rollback
 points it back at what it served before. An app's name is 1 to 64 of `a-z`, `0-9` and `-`, not
@@ -405,10 +405,30 @@ name as the service, and every second the counters that are on `/metrics` (reque
 refusals, instructions, time, peak memory, each labelled `app`). They are pushed rather than
 scraped, so the collector needs no key.
 
-The dashboard reads them back from `devour web`: give its address as
-`--devour-api http://127.0.0.1:4319`. Requests, failures and latency are Devour's over the last
-minute; fuel and request time are per second now; memory is the largest a request's guest has had.
-`no data` means Devour holds nothing, and 0 is a measured zero.
+### The dashboard
+
+It reads what was sent back from `devour web`: give its address as
+`--devour-api http://127.0.0.1:4319`. It has four pages, in three themes (light, dark and blood)
+that the header switches between and a cookie remembers. It fits a phone.
+
+- **Apps** (`/`): request rate, failures, latency and memory; a row for each app; and the deploys,
+  rollbacks and errors of the last 24 hours. It reloads every 3 seconds.
+- **One app** (`/apps/APP`): its version and limits, charts of requests, failures and latency over
+  15 minutes, 1 hour or 24 hours with its deploys marked, its guest memory, and the versions kept.
+- **Logs** (`/logs`): the last 24 hours, newest first, by app, text and level.
+- **Traces** (`/traces`): the newest requests of the last hour and the spans of the one picked.
+
+`no data` means Devour holds nothing, and 0 is a measured zero. Times are UTC. `/api/apps` is over
+the last minute: fuel and request time are per second now, and memory is the largest a request's
+guest has had.
+
+The memory chart covers only the last few minutes, since Devour keeps 240 points of a series, and
+the latency chart draws at most the newest 1,000 spans. The pages load nothing from any other
+server: the fonts are the reader's own, and the one script is the theme buttons'.
+
+The dashboard does not show CPU, the size of an app's data, or a state for an app that stopped
+after a fault: the server does not record them. It has no deploy or rollback button, since the
+browser's session can only read.
 
 ### Known limits
 
@@ -416,7 +436,7 @@ minute; fuel and request time are per second now; memory is the largest a reques
   compiler would write could stop the whole server.
 - Apps share 4 request threads: a few apps running long together delay the others.
 - The control door answers one request at a time, and a Devour that is slow to answer the dashboard
-  holds up deploys, up to about 8 seconds a page. A deploy's body (up to 16 MiB) is read before its
+  holds up deploys: a page asks up to about a dozen questions, each given up after 2 seconds. A deploy's body (up to 16 MiB) is read before its
   key is checked.
 - Telemetry waiting for a collector that is away is kept in memory **with no bound**, and is lost
   if the server is killed or stops while the collector is still away (it tries for 2 seconds).
