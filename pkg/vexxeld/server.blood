@@ -85,7 +85,7 @@ priv fn run_app(site: Site, app: str, path: str) -> http.Response needs { apps.R
         std.Log.log(.Error, app, "stopped: ${ran.fault}", [std.log.Field.Str("path", path.clone())])
         return http.Response.text(503, "${ran.fault}\n")
     }
-    http.Response.bytes(if ran.code == 0 { 200 } else { 500 }, ran.body.clone()).with_header("x-deployment", id.clone())
+    http.Response.bytes(if ran.code == 0 { 200 } else { 500 }, ran.body.clone()).with_header("x-deployment", id)
 }
 
 /// One public request inside its app's root span. A name that serves nothing leaves no trace.
@@ -94,7 +94,7 @@ pub fn serve_app(site: Site, app: str, path: str) -> http.Response needs { apps.
         if apps.history_of(site.data, app)?.ids.is_empty() { return problem(404, "app.unknown", "no app named $app") }
         let span = std.Log.span_at(.Info, app, .None, "GET /$app/$path")
         let res: http.Response = try { run_app(site, app, path)? } catch {
-            _ => {
+            std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => {
                 std.Log.log(.Error, app, "the server could not read the app", [])
                 problem(503, "server.io", "the server could not read the app")
             },
@@ -102,7 +102,7 @@ pub fn serve_app(site: Site, app: str, path: str) -> http.Response needs { apps.
         span.end_with(if res.status >= 500 { .Error } else { .Unset }, [std.log.Field.Str("path", path.clone()), std.log.Field.Uint("http.response.status_code", res.status.to_u64())])
         res
     } catch {
-        _ => problem(503, "server.io", "the server could not read the app"),
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => problem(503, "server.io", "the server could not read the app"),
     }
 }
 
@@ -113,7 +113,7 @@ priv fn control_act(site: Site, req_path: str, app: str, body: [u8]) -> http.Res
         if req_path.ends_with("/deploy") { return deploy(site, app, body)? }
         rollback(site, app)?
     } catch {
-        _ => problem(503, "server.io", "the server's storage failed"),
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => problem(503, "server.io", "the server's storage failed"),
     }
 }
 

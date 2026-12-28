@@ -102,11 +102,12 @@ priv fn end_span(move open: std.log.Span, b: Bounds, failed: bool) needs { std.L
 
 /// Ends the innermost span the guest opened, if there is one.
 priv fn end_top(mut open: Vec<std.log.Span>, b: Bounds, failed: bool) needs { std.Log } {
+    if open.len() == 0 { return }
     try {
         let top = open.pop()?
         end_span(move top, b, failed)
     } catch {
-        std.NotFound { .. } => {},
+        std.NotFound { .. } => std.Log.log(.Error, b.app, "a span was lost", []),
     }
 }
 

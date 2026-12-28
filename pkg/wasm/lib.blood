@@ -7,10 +7,12 @@ namespace wasm
 
 pub struct Fault { pub why: str }
 
+@derive(Copy)
 pub struct Sig { pub params: u32, pub results: u32 }
 pub struct Import { pub from: str, pub name: str, pub sig: u32 }
 @derive(Copy)
 struct Ins { op: u32, a: u32, b: u64 }
+@derive(Copy)
 struct Func { sig: u32, locals: u32, start: u32 }
 
 pub struct Module {
@@ -28,6 +30,7 @@ pub struct Module {
 
 struct Segment { offset: u64, bytes: Vec<u8> }
 
+@derive(Copy)
 struct Cursor { at: u64 }
 
 priv fn bad(why: str) -> Fault { Fault { why: why.clone() } }
@@ -319,7 +322,9 @@ pub fn load(src: [u8]) -> Module fails { Fault } {
     move m
 }
 
+@derive(Copy)
 struct Label { cont: u64, height: u64, arity: u64, repeats: bool }
+@derive(Copy)
 struct Frame { ret: u64, locals: u64, labels: u64, results: u64 }
 
 pub struct Instance {
@@ -338,6 +343,7 @@ pub struct Instance {
 /// Why `run` returned: the guest finished, or it wants import number `call` with `args`.
 pub struct Stop { pub done: bool, pub call: u32, pub args: Vec<u64> }
 
+@derive(Copy)
 pub struct Limits { pub fuel: u64, pub max_pages: u64 }
 
 priv fn pop(mut s: Vec<u64>) -> u64 fails { Fault } { s.pop() ?? fail bad("stack underflow") }

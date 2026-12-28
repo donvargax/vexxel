@@ -13,26 +13,32 @@ pub shareable service Sink {
     fn post(signal: str, body: [u8]) -> Delivery
 }
 
-/// Sends to the OTLP/HTTP collector at `url`. A send gives up after 5 s, so that a stop does not
+/// The status the collector at `url` answered. A send gives up after 5 s, so that a stop does not
 /// wait on a silent collector.
+priv fn status_of(url: str, signal: str, body: [u8]) -> u16 needs { http.Client } fails { http.InvalidHeader, http.ClientError } {
+    let limit: http.ClientTimeout = http.ClientTimeout { connect_ms: 5000, headers_ms: 5000, total_ms: 5000, idle_ms: 5000 }
+    let req = http.ClientRequest.post("$url/v1/$signal").with_header("Content-Type", "application/x-protobuf")?.with_bytes_body(body.to_vec()).with_timeout(limit)
+    let response = http.Client.open(req)?
+    let (status, _headers, handle) = http.OpenedResponse.into_parts(move response)
+    http.Client.close_body_quiet(move handle)
+    status
+}
+
+/// Sends to the OTLP/HTTP collector at `url`.
 pub layer HttpSink(url: str): Sink needs { http.Client } {
     fn post(signal: str, body: [u8]) -> Delivery {
-        try {
-            let limit: http.ClientTimeout = http.ClientTimeout { connect_ms: 5000, headers_ms: 5000, total_ms: 5000, idle_ms: 5000 }
-            let req = http.ClientRequest.post("$url/v1/$signal").with_header("Content-Type", "application/x-protobuf")?.with_bytes_body(body.to_vec()).with_timeout(limit)
-            let response = http.Client.open(req)?
-            let (status, _headers, handle) = http.OpenedResponse.into_parts(move response)
-            http.Client.close_body_quiet(move handle)
+        let answered: Option<u16> = try status_of(url, signal, body)
+        match answered {
             // The statuses OTLP says to send again on.
-            if status >= 200 && status < 300 {
+            .Some(status) => if status >= 200 && status < 300 {
                 Delivery.Taken
             } else if status == 429 || status == 502 || status == 503 || status == 504 {
                 Delivery.Later
             } else {
                 Delivery.Refused
-            }
-        } catch {
-            _ => Delivery.Later,
+            },
+            // Not reached or cut off: the collector may still take it.
+            .None => Delivery.Later,
         }
     }
 }

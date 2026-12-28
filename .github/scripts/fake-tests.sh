@@ -52,5 +52,9 @@ echo "$(wc -l < "$work/picked") of $(wc -l < "$work/fake") fake tests to run." |
   tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 args=()
 while IFS= read -r name; do args+=(-k "$name"); done < "$work/picked"
-if [ "${#args[@]}" -gt 0 ]; then blood test --exact "${args[@]}"; fi
+if [ "${#args[@]}" -gt 0 ]; then
+  # The server scenarios run real app modules, built but never run as programs.
+  bash "$(dirname "$0")/build-guests.sh" "$work/guests"
+  GUESTS_DIR=$work/guests blood test --exact "${args[@]}"
+fi
 if [ -n "${PASSED:-}" ]; then cp "$work/picked" "$PASSED"; fi

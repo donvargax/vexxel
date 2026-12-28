@@ -2,6 +2,7 @@
 /// held in memory and start at nothing when the server does.
 namespace vexxeld
 
+@derive(Copy)
 pub struct AppCount {
     pub requests: u64,
     pub failed: u64,
