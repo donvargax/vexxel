@@ -1,0 +1,10 @@
+Package {
+    name: "vexxel"
+    version: "0.1.0"
+    entry: "vexxel.main"
+    deps: [
+        Dep { name: "bdd.exitcode", source: .Git { url: "https://github.com/donvargax/blood-bdd.git", tag: "v0.5.1", path: "exitcode" } }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    test_deps: [Dep { name: "bdd", source: .Git { url: "https://github.com/donvargax/blood-bdd.git", tag: "v0.5.1", path: "bdd" }, caps: [.Fs, .Stdio] }]
+}

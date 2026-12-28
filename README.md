@@ -5,6 +5,51 @@ A self-hosted platform for apps written in [Blood](https://github.com/anomalyco/
 **Pre-alpha: none of the platform is built yet.** The packages here are a small reference
 program that holds the build, the tests and CI in place until it is.
 
+## The vexxel command
+
+`vexxel` deploys a folder holding a Blood app to a running Vexxel, lists what is deployed and rolls
+an app back. Build it, then point it at the server's control door (`--server` or `VEXXEL_SERVER`;
+`http://127.0.0.1:8081` when neither is set):
+
+```sh
+blood build vexxel.main -o vexxel
+```
+
+The folder is a Blood package with a `name` and an `entry`. `vexxel` builds it to Wasm with the
+`blood` on your `PATH`, so deploying needs Blood installed, and the app takes the package's name
+unless you pass `--app`.
+
+```sh
+vexxel deploy examples/hello   # deployed hello 3f1c9a0b4d2e
+vexxel list                    # hello 3f1c9a0b4d2e, before: 9a77e01c5b10
+vexxel rollback hello          # rolled back hello 9a77e01c5b10 (was 3f1c9a0b4d2e)
+```
+
+Scripts and agents add `--json` and read one object from stdout, with the full ids:
+
+```sh
+vexxel deploy examples/hello --json
+# {"schema":1,"ok":true,"app":"hello","id":"<sha256>","previous":"<sha256, or empty>"}
+vexxel list --json
+# {"schema":1,"ok":true,"apps":[{"app":"hello","current":"<id>","history":["<oldest>","<current>"]}]}
+vexxel rollback hello --json
+# {"schema":1,"ok":true,"app":"hello","id":"<now current>","previous":"<rolled away from>"}
+vexxel rollback ghost --json
+# {"schema":1,"ok":false,"problems":[{"rule":"app.unknown","message":"...","fix":"...","exit":1}]}
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Done. |
+| 1 | The server refused, or the build failed. |
+| 75 | The server cannot be reached or is busy: try again. |
+| 80 | A bad command line or folder. |
+| 81 | Unknown command. |
+| 82 | `blood` is missing, or the address is not a Vexxel control door. |
+| 100 | An internal error. |
+
+The control door has no sign-in yet and speaks plain HTTP: use it on the server's own machine.
+
 ## Set up
 
 You need [mise](https://mise.jdx.dev) and [Blood](https://github.com/anomalyco/blood);

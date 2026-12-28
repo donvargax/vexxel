@@ -1,0 +1,82 @@
+/// The control door: the port the commands talk to, and its adapter over HTTP. The server owns
+/// the routes and rules (`pkg/vexxeld`); this only reads them. `send` is the one place a request is
+/// made, so sign-in and HTTPS go there when they arrive.
+namespace vexxel
+
+/// Why a command could not be done: a stable `rule`, words for people and the exit code.
+pub struct Refused { pub rule: str, pub message: str, pub fix: str, pub exit: u8 }
+
+pub fn refused(rule: str, message: str, fix: str, exit: u8) -> Refused {
+    Refused { rule: rule.clone(), message: message.clone(), fix: fix.clone(), exit }
+}
+
+/// What a deploy or a rollback did: `id` is current now, `previous` was before it.
+@derive(std.Json)
+pub struct Moved { pub app: str, pub id: str, pub previous: str }
+
+/// One deployed app. `history` is oldest first and ends with `current`.
+@derive(std.Json)
+pub struct App { pub app: str, pub current: str, pub history: Vec<str> }
+
+@derive(std.Json)
+pub struct Apps { pub apps: Vec<App> }
+
+@derive(std.Json)
+priv struct Problem { error: str, message: str }
+
+pub service Door {
+    fn deploy(server: str, app: str, artifact: Vec<u8>) -> Moved fails { Refused }
+    fn rollback(server: str, app: str) -> Moved fails { Refused }
+    fn apps(server: str) -> Apps fails { Refused }
+}
+
+pub layer HttpDoor: Door needs { http.Client } {
+    fn deploy(server: str, app: str, artifact: Vec<u8>) -> Moved fails { Refused } {
+        let request: http.ClientRequest = http.ClientRequest.post("$server/control/apps/$app/deploy")
+        moved(server, send(server, request.with_bytes_body(artifact.clone()))?)?
+    }
+    fn rollback(server: str, app: str) -> Moved fails { Refused } {
+        moved(server, send(server, http.ClientRequest.post("$server/control/apps/$app/rollback"))?)?
+    }
+    fn apps(server: str) -> Apps fails { Refused } {
+        let body: str = send(server, http.ClientRequest.get("$server/control/apps"))?
+        try { std.json.decode<Apps>(body)? } catch { std.json.Bad { .. } => { fail not_vexxel(server) } }
+    }
+}
+
+priv fn moved(server: str, body: str) -> Moved fails { Refused } {
+    try { std.json.decode<Moved>(body)? } catch { std.json.Bad { .. } => { fail not_vexxel(server) } }
+}
+
+priv fn not_vexxel(server: str) -> Refused {
+    refused("server.reply-invalid", "$server did not answer as a Vexxel control door",
+        "Check --server (or VEXXEL_SERVER): it takes the control door, not the public one.", bdd.exitcode.REQUIREMENT)
+}
+
+/// Sends one request and returns the body of a 2xx answer.
+priv fn send(server: str, move request: http.ClientRequest) -> str needs { http.Client } fails { Refused } {
+    let response: http.ClientResponse = try { http.Client.execute(request)? } catch {
+        e => {
+            fail refused("server.unreachable", "cannot reach $server: ${http.ClientError.describe(e)}",
+                "Start the server, or point --server (or VEXXEL_SERVER) at its control door.", bdd.exitcode.TEMPORARY)
+        }
+    }
+    let body: str = try { std.text.from_utf8_slice(response.body)? } catch {
+        std.Malformed { .. } => { fail not_vexxel(server) }
+    }
+    if response.status >= 200 && response.status < 300 { return body }
+    let problem: Problem = try { std.json.decode<Problem>(body)? } catch {
+        std.json.Bad { .. } => { fail not_vexxel(server) }
+    }
+    let exit: u8 = if response.status == 503 { bdd.exitcode.TEMPORARY } else { bdd.exitcode.FAILED }
+    fail refused(problem.error, problem.message, fix_for(problem.error), exit)
+}
+
+priv fn fix_for(rule: str) -> str {
+    match rule {
+        "app.unknown" => "Run vexxel list to see what is deployed.",
+        "rollback.nothing" => "Deploy a second version before rolling back.",
+        "app.name-invalid" => "Pass --app with a name of a-z, 0-9 and '-'.",
+        _ => "Read the server's message; its README lists the limits.",
+    }
+}
