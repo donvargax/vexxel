@@ -1,0 +1,222 @@
+/// The steps and the two drivers: `run` in this process over the fakes, and the built `vexxel`
+/// against a built `vexxeld` started for the scenario, with folders that `blood` builds.
+namespace vexxel
+
+pub service Driver {
+    fn folder(name: str, answer: str) fails { bdd.Failed }
+    /// Runs the command; a word `@NAME` stands for the folder of NAME.
+    fn run_with(args: str) fails { bdd.Failed }
+    fn status() -> u64
+    /// What it wrote, to either stream.
+    fn said() -> str
+    fn answer_of(app: str) -> str fails { bdd.Failed }
+}
+
+priv struct Seen { status: u64, said: str, out: u64, err: u64 }
+
+priv fn new_seen() -> std.sync.Shared<std.sync.Mutex<Seen>> {
+    std.sync.Shared.new_mutex<Seen>(Seen { status: 0, said: "", out: 0, err: 0 })
+}
+
+priv fn keep(c: std.sync.Shared<std.sync.Mutex<Seen>>, status: u64, said: str) {
+    std.sync.Shared.with_mutex<Seen, ()>(c, |mut s: Seen| -> () {
+        s.status = status
+        s.said = said.clone()
+    })
+}
+
+/// The captured streams only grow, so this run's part starts where the last one ended.
+priv fn keep_captured(c: std.sync.Shared<std.sync.Mutex<Seen>>, status: u64, out: str, err: str) {
+    std.sync.Shared.with_mutex<Seen, ()>(c, |mut s: Seen| -> () {
+        s.status = status
+        s.said = "${out[s.out..out.len()]}${err[s.err..err.len()]}"
+        s.out = out.len()
+        s.err = err.len()
+    })
+}
+
+priv fn kept_status(c: std.sync.Shared<std.sync.Mutex<Seen>>) -> u64 {
+    std.sync.Shared.with_mutex<Seen, u64>(c, |mut s: Seen| -> u64 { s.status })
+}
+
+priv fn kept_said(c: std.sync.Shared<std.sync.Mutex<Seen>>) -> str {
+    std.sync.Shared.with_mutex<Seen, str>(c, |mut s: Seen| -> str { s.said.clone() })
+}
+
+priv fn words(args: str, root: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    for word in args.split(" ") {
+        if word.starts_with("@") { out.push("$root/${word[1..word.len()]}") } else { out.push(word.clone()) }
+    }
+    out
+}
+
+pub layer InProcess: Driver needs { World, Door, Builder, std.sys.Env, std.sys.Stdio, std.sys.Stdio.CaptureControl } {
+    let seen: std.sync.Shared<std.sync.Mutex<Seen>> = new_seen()
+    fn folder(name: str, answer: str) fails { bdd.Failed } { World.put_folder(name, answer) }
+    fn run_with(args: str) fails { bdd.Failed } {
+        let status: u8 = run(words(args, "/fake"))
+        try {
+            let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+            let err: str = std.sys.Stdio.CaptureControl.stderr_text()?
+            keep_captured(seen, status.to_u64(), out, err)
+        } catch {
+            std.Malformed { .. } => { fail bdd.Failed { msg: "the output is not text" } }
+        }
+    }
+    fn status() -> u64 { kept_status(seen) }
+    fn said() -> str { kept_said(seen) }
+    fn answer_of(app: str) -> str fails { bdd.Failed } { World.served(app) }
+}
+
+/// A `vexxeld` of the scenario's own, on ports the system picks.
+pub linear struct Server { child: std.sys.IoChild, public: str, control: str }
+
+pub fn temp_dir() -> std.test.TempDir needs { std.sys.Env, std.sys.Fs } fails { bdd.Failed } {
+    try { std.r#test.TempDir.with_prefix("vexxel-test-")? } catch {
+        std.sys.IoError { kind, .. } => { fail bdd.Failed { msg: "no temporary folder: ${std.text.show(kind)}" } }
+    }
+}
+
+/// The line the server prints when it listens, or what it said before it gave up.
+priv fn first_line(mut child: std.sys.IoChild) -> str {
+    let heard: std.bytes.Bytes = std.bytes.Bytes.new()
+    let line: str = ""
+    while !line.contains("\n") {
+        let got: u64 = try { child.read_stderr_within(mut heard, 20_000_000_000)? } catch {
+            std.sys.IoError { kind, .. } => { return "cannot read its output: ${std.text.show(kind)}" }
+        }
+        if got == 0 { break }
+        line = try { std.text.from_utf8_slice(heard.view_of())? } catch {
+            std.Malformed { .. } => { return "its output is not text" }
+        }
+    }
+    line.trim().clone()
+}
+
+pub fn start_server(bin: str, data: str) -> Server needs { std.sys.Process } fails { bdd.Failed } {
+    let command: std.sys.Command = std.sys.command(bin)
+    for arg in ["serve", "--data", data.clone(), "--public", "127.0.0.1:0", "--control", "127.0.0.1:0"] {
+        command.args.push(arg.clone())
+    }
+    let child: std.sys.IoChild = try { std.sys.spawn_io(command, std.sys.SpawnOptions.piped())? } catch {
+        std.sys.IoError { kind, .. } => { fail bdd.Failed { msg: "cannot start vexxeld: ${std.text.show(kind)}" } }
+    }
+    let line: str = first_line(mut child)
+    let parts: Vec<str> = line.split(" ")
+    if parts.len() < 5 || parts[1] != "public" || parts[3] != "control" {
+        std.sys.IoChild.abort(move child)
+        fail bdd.Failed { msg: "vexxeld did not start: $line" }
+    }
+    Server { child, public: parts[2].clone(), control: parts[4].clone() }
+}
+
+pub fn stop_server(move server: Server) needs { std.sys.Process } {
+    let Server { child, public: _, control: _ } = move server
+    std.sys.IoChild.abort(move child)
+}
+
+/// The package of a guest that answers `answer`, as the server's sample is written; with no
+/// answer it does not build.
+pub fn write_guest(folder: str, name: str, answer: str) needs { std.sys.Fs } fails { bdd.Failed } {
+    let body: str = if answer.is_empty() { "    nonsense()" } else { "    let _ = Http.respond(b\"$answer\")\n    0" }
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(std.path.join(folder, "package.blood"),
+            "Package {\n    name: \"$name\"\n    entry: \"$name.main\"\n    caps: []\n    ffi: Ffi { symbols: [\"request_read\", \"respond\", \"log_line\"], common: Link { ld_flags: [\"--allow-undefined\"] } }\n}\n")?
+        std.sys.write_text(std.path.join(folder, "main.blood"),
+            "namespace $name\n\npub extern service Http {\n    fn read(mut data: [u8]) -> u32 = \"request_read\"\n    fn respond(data: [u8]) -> u32 = \"respond\"\n}\n\npub fn main() -> u8 { provide { Http } { handle() } }\n\npriv fn handle() -> u8 needs { Http } {\n$body\n}\n")?
+    } catch {
+        std.sys.IoError { kind, .. } => { fail bdd.Failed { msg: "cannot write the folder: ${std.text.show(kind)}" } }
+    }
+}
+
+priv fn get(url: str) -> str needs { http.Client } fails { bdd.Failed } {
+    try {
+        let response: http.ClientResponse = http.Client.execute(http.ClientRequest.get(url))?
+        if response.status != 200 { return "status ${response.status}" }
+        std.text.from_utf8_slice(response.body)?
+    } catch {
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => { fail bdd.Failed { msg: "cannot reach $url" } }
+        std.Malformed { .. } => { fail bdd.Failed { msg: "the app's answer is not text" } }
+    }
+}
+
+pub layer Binary(move bin: str, move root: str, move public: str, move control: str): Driver needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let seen: std.sync.Shared<std.sync.Mutex<Seen>> = new_seen()
+    fn folder(name: str, answer: str) fails { bdd.Failed } {
+        write_guest("$root/$name", name, answer)?
+    }
+    fn run_with(args: str) fails { bdd.Failed } {
+        let command: std.sys.Command = std.sys.command(bin)
+        for arg in words(args, root) { command.args.push(arg.clone()) }
+        let env: Vec<str> = Vec.new<str>()
+        for (key, value) in std.sys.Env.vars() {
+            if key != "VEXXEL_SERVER" { env.push("$key=$value") }
+        }
+        env.push("VEXXEL_SERVER=${control}")
+        command.env = .Some(env)
+        let out: std.sys.Output = try { std.sys.Process.run_status(command)? } catch {
+            std.sys.IoError { kind, .. } => { fail bdd.Failed { msg: "cannot run vexxel: ${std.text.show(kind)}" } }
+        }
+        let .Code(code) = out.status else { fail bdd.Failed { msg: "vexxel ended with ${out.status}" } }
+        keep(seen, code.to_u64(), "${out.stdout}${out.stderr}")
+    }
+    fn status() -> u64 { kept_status(seen) }
+    fn said() -> str { kept_said(seen) }
+    fn answer_of(app: str) -> str fails { bdd.Failed } { get("$public/$app")? }
+}
+
+pub fn built(variable: str) -> str needs { std.sys.Env } fails { bdd.Failed } {
+    let .Some(path) = std.sys.Env.var(variable) else {
+        fail bdd.Failed { msg: "$variable is not set: run the tests with `mise run test`" }
+    }
+    path
+}
+
+// @driver in-process
+// provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld }
+// provide { InProcess }
+// @end
+
+// @driver binary
+// provide { std.sys.Host, http.DnsLookup }
+// provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) }
+// let bin: str = built("VEXXEL_BIN")?
+// let server_bin: str = built("VEXXELD_BIN")?
+// let dir: std.test.TempDir = temp_dir()?
+// defer std.r#test.TempDir.close_quiet(move dir)
+// let server: Server = start_server(server_bin, std.path.join(dir.path(), "data"))?
+// defer stop_server(move server)
+// provide { Binary(move bin, dir.path().clone(), server.public.clone(), server.control.clone()) }
+// @end
+
+/// @step the folder of {string} answers {string}
+pub fn folder_answers(name: str, answer: str) needs { Driver } fails { bdd.Failed } {
+    Driver.folder(name, answer)?
+}
+
+/// @step the folder of {string} does not build
+pub fn folder_broken(name: str) needs { Driver } fails { bdd.Failed } {
+    Driver.folder(name, "")?
+}
+
+/// @step vexxel is run with {string}
+pub fn run_with(arguments: str) needs { Driver } fails { bdd.Failed } {
+    Driver.run_with(arguments)?
+}
+
+/// @step it exits {int}
+pub fn exits(status: u64) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("exit status (${Driver.said()})", Driver.status(), status)?
+}
+
+/// @step it says {string}
+pub fn says(line: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_contains("output", Driver.said(), line)?
+}
+
+/// @step the app {string} answers {string}
+pub fn app_answers(app: str, answer: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("the answer of $app", Driver.answer_of(app)?, answer)?
+}

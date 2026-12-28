@@ -1,0 +1,139 @@
+/// The fakes of the two ports: a control door kept in memory, held to the same contract as the
+/// real one (`door_tests.blood`), and a builder of folders that exist only here.
+namespace vexxel
+
+pub const FAKE_SERVER: str = "http://127.0.0.1:8081"
+
+/// What the steps read and change behind the ports.
+pub service World {
+    /// The folder `/fake/NAME` holds a package NAME that answers `answer`, or does not build when
+    /// `answer` is empty.
+    fn put_folder(name: str, answer: str)
+    /// What the app answers now; `""` when it is not deployed.
+    fn served(app: str) -> str
+}
+
+priv struct Deployed { app: str, ids: Vec<str>, answers: Vec<str> }
+
+priv struct State { apps: Vec<Deployed>, names: Vec<str>, answers: Vec<str> }
+
+priv fn new_state() -> std.sync.Shared<std.sync.Mutex<State>> {
+    std.sync.Shared.new_mutex<State>(State { apps: Vec.new<Deployed>(), names: Vec.new<str>(), answers: Vec.new<str>() })
+}
+
+priv fn find(apps: [Deployed], app: str) -> Option<u64> {
+    for i in 0..apps.len() { if apps[i].app == app { return .Some(i) } }
+    .None
+}
+
+priv fn put(state: std.sync.Shared<std.sync.Mutex<State>>, name: str, answer: str) {
+    std.sync.Shared.with_mutex<State, ()>(state, |mut s: State| -> () {
+        for i in 0..s.names.len() {
+            if s.names[i] == name {
+                s.answers[i] = answer.clone()
+                return
+            }
+        }
+        s.names.push(name.clone())
+        s.answers.push(answer.clone())
+    })
+}
+
+priv fn folder_answer(state: std.sync.Shared<std.sync.Mutex<State>>, name: str) -> Option<str> {
+    std.sync.Shared.with_mutex<State, Option<str>>(state, |mut s: State| -> Option<str> {
+        for i in 0..s.names.len() { if s.names[i] == name { return .Some(s.answers[i].clone()) } }
+        .None
+    })
+}
+
+priv fn serving(state: std.sync.Shared<std.sync.Mutex<State>>, app: str) -> str {
+    std.sync.Shared.with_mutex<State, str>(state, |mut s: State| -> str {
+        let .Some(i) = find(s.apps, app) else { return "" }
+        s.apps[i].answers[s.apps[i].answers.len() - 1].clone()
+    })
+}
+
+priv fn push(state: std.sync.Shared<std.sync.Mutex<State>>, app: str, answer: str) -> Moved {
+    std.sync.Shared.with_mutex<State, Moved>(state, |mut s: State| -> Moved {
+        let id: str = "id-of-the-module-answering-$answer"
+        let at: u64 = s.apps.len()
+        if find(s.apps, app) is .Some(i) {
+            at = i
+        } else {
+            s.apps.push(Deployed { app: app.clone(), ids: Vec.new<str>(), answers: Vec.new<str>() })
+        }
+        let previous: str = ""
+        if !s.apps[at].ids.is_empty() { previous = s.apps[at].ids[s.apps[at].ids.len() - 1].clone() }
+        if previous != id {
+            s.apps[at].ids.push(id.clone())
+            s.apps[at].answers.push(answer.clone())
+        }
+        Moved { app: app.clone(), id, previous }
+    })
+}
+
+priv fn pop(state: std.sync.Shared<std.sync.Mutex<State>>, app: str) -> Result<Moved, Refused> {
+    std.sync.Shared.with_mutex<State, Result<Moved, Refused>>(state, |mut s: State| -> Result<Moved, Refused> {
+        let .Some(i) = find(s.apps, app) else {
+            return .Err(refused("app.unknown", "no app $app", "", bdd.exitcode.FAILED))
+        }
+        if s.apps[i].ids.len() < 2 {
+            return .Err(refused("rollback.nothing", "$app has nothing to roll back to", "", bdd.exitcode.FAILED))
+        }
+        let previous: str = s.apps[i].ids[s.apps[i].ids.len() - 1].clone()
+        s.apps[i].ids.truncate(s.apps[i].ids.len() - 1)
+        s.apps[i].answers.truncate(s.apps[i].answers.len() - 1)
+        .Ok(Moved { app: app.clone(), id: s.apps[i].ids[s.apps[i].ids.len() - 1].clone(), previous })
+    })
+}
+
+priv fn listed(state: std.sync.Shared<std.sync.Mutex<State>>) -> Apps {
+    std.sync.Shared.with_mutex<State, Apps>(state, |mut s: State| -> Apps {
+        let apps: Vec<App> = Vec.new<App>()
+        for a in s.apps {
+            apps.push(App { app: a.app.clone(), current: a.ids[a.ids.len() - 1].clone(), history: a.ids.clone() })
+        }
+        Apps { apps }
+    })
+}
+
+priv fn reach(server: str) fails { Refused } {
+    if server != FAKE_SERVER {
+        fail refused("server.unreachable", "cannot reach $server", "", bdd.exitcode.TEMPORARY)
+    }
+}
+
+pub layer FakeWorld: Door, Builder, World {
+    let state: std.sync.Shared<std.sync.Mutex<State>> = new_state()
+
+    fn deploy(server: str, app: str, artifact: Vec<u8>) -> Moved fails { Refused } {
+        reach(server)?
+        let answer: str = try { std.text.from_utf8_slice(artifact)? } catch {
+            std.Malformed { .. } => { fail refused("module.invalid", "not a module", "", bdd.exitcode.FAILED) }
+        }
+        push(state, app, answer)
+    }
+    fn rollback(server: str, app: str) -> Moved fails { Refused } {
+        reach(server)?
+        match pop(state, app) {
+            .Ok(moved) => moved,
+            .Err(problem) => { fail problem },
+        }
+    }
+    fn apps(server: str) -> Apps fails { Refused } {
+        reach(server)?
+        listed(state)
+    }
+
+    fn build(folder: str) -> Built fails { Refused } {
+        let name: str = folder.replace("/fake/", "")
+        let .Some(answer) = folder_answer(state, name) else {
+            fail refused("folder.invalid", "$folder has no readable package.blood", "", bdd.exitcode.USAGE)
+        }
+        if answer.is_empty() { fail refused("build.failed", "blood build failed", "", bdd.exitcode.FAILED) }
+        Built { app: name, artifact: std.bytes.of_str(answer) }
+    }
+
+    fn put_folder(name: str, answer: str) { put(state, name, answer) }
+    fn served(app: str) -> str { serving(state, app) }
+}

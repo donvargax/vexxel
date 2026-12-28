@@ -1,0 +1,61 @@
+/// The `Door` contract, held by the fake in memory and by the real server over HTTP.
+namespace vexxel
+
+/// The rule a call was refused with, or `""`.
+priv fn refusal(result: Result<Moved, Refused>) -> str {
+    match result {
+        .Ok(_) => "",
+        .Err(problem) => problem.rule.clone(),
+    }
+}
+
+priv fn door_contract(server: str, one: Vec<u8>, two: Vec<u8>) needs { Door } fails { Refused } {
+    assert Door.apps(server)?.apps.is_empty()
+    assert refusal(try Door.rollback(server, "hello")) == "app.unknown"
+
+    let first: Moved = Door.deploy(server, "hello", one)?
+    assert first.app == "hello" && first.previous.is_empty() && !first.id.is_empty()
+    assert refusal(try Door.rollback(server, "hello")) == "rollback.nothing"
+
+    let again: Moved = Door.deploy(server, "hello", one)?
+    assert again.id == first.id && again.previous == first.id
+
+    let second: Moved = Door.deploy(server, "hello", two)?
+    assert second.id != first.id && second.previous == first.id
+
+    let listed: Apps = Door.apps(server)?
+    assert listed.apps.len() == 1 && listed.apps[0].current == second.id
+    assert listed.apps[0].history.len() == 2 && listed.apps[0].history[0] == first.id
+
+    let back: Moved = Door.rollback(server, "hello")?
+    assert back.id == first.id && back.previous == second.id
+    assert Door.apps(server)?.apps[0].history.len() == 1
+}
+
+@tag("smoke")
+test "the fake control door keeps the contract" {
+    provide { FakeWorld } {
+        door_contract(FAKE_SERVER, std.bytes.of_str("one"), std.bytes.of_str("two"))?
+    }
+}
+
+test "the server's control door keeps the contract" {
+    provide { std.sys.Host, http.DnsLookup } {
+        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            let dir: std.test.TempDir = temp_dir()?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let modules: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+            provide { BloodBuilder } {
+                for answer in ["one", "two"] {
+                    write_guest("${dir.path()}/$answer", "hello", answer)?
+                    modules.push(Builder.build("${dir.path()}/$answer")?.artifact.clone())
+                }
+            }
+            let server: Server = start_server(built("VEXXELD_BIN")?, std.path.join(dir.path(), "data"))?
+            defer stop_server(move server)
+            provide { HttpDoor } {
+                door_contract(server.control, modules[0].clone(), modules[1].clone())?
+            }
+        }
+    }
+}
