@@ -34,10 +34,10 @@ priv fn record(run: str, line: str) needs { std.sys.Fs, std.sys.Clock } fails { 
 }
 
 /// Builds `app` from the store's head with the resident compiler.
-priv fn module_of(run: str, app: str) -> vexxeld.Module needs { Pipe, std.sys.Fs } fails { Gone, Unbuilt, std.sys.IoError } {
+priv fn module_of(fd: u64, run: str, app: str) -> vexxeld.Module needs { Pipe, std.sys.Fs } fails { Gone, Unbuilt, std.sys.IoError } {
     let out: str = "$run/out/$app.wasm"
     if std.sys.Fs.exists(out)? { std.sys.Fs.remove(out)? }
-    let built: Answer = ask("build\t$app.main\t--target\twasm32-wasip1\t-o\t$out\n")?
+    let built: Answer = ask(fd, "build\t$app.main\t--target\twasm32-wasip1\t-o\t$out\n")?
     if !built.ok { fail Unbuilt { why: "build of $app failed: ${built.body}" } }
     let bytes: Vec<u8> = std.sys.Fs.read(out)?
     std.sys.Fs.remove(out)?
@@ -62,23 +62,23 @@ priv fn app_of(package: str) -> str {
 }
 
 /// The first file no package holds, which the whole-program check would not cover, or "".
-priv fn unchecked(c: Change) -> str needs { Pipe } fails { Gone } {
+priv fn unchecked(fd: u64, c: Change) -> str needs { Pipe } fails { Gone } {
     for op in c.ops {
         let package: str = package_of(op.file)
-        if !apps.valid_name(package) || ask("list\t$package/package.blood\n")?.body.is_empty() { return op.file.clone() }
+        if !apps.valid_name(package) || ask(fd, "list\t$package/package.blood\n")?.body.is_empty() { return op.file.clone() }
     }
     ""
 }
 
-priv fn base_of(c: Change) -> str needs { Pipe } fails { Gone } {
-    if c.base.is_empty() { ask("head\n")?.body } else { c.base.clone() }
+priv fn base_of(fd: u64, c: Change) -> str needs { Pipe } fails { Gone } {
+    if c.base.is_empty() { ask(fd, "head\n")?.body } else { c.base.clone() }
 }
 
 /// What each definition of a refused stale write holds now.
-priv fn current_of(c: Change) -> Vec<Op> needs { Pipe } fails { Gone } {
+priv fn current_of(fd: u64, c: Change) -> Vec<Op> needs { Pipe } fails { Gone } {
     let out: Vec<Op> = []
     for op in c.ops {
-        let got: Answer = ask("read\t${op.file}\t${op.label}\n")?
+        let got: Answer = ask(fd, "read\t${op.file}\t${op.label}\n")?
         out.push(Op { kind: "current", file: op.file.clone(), label: op.label.clone(), after: "", text: if got.ok { got.body.clone() } else { "" } })
     }
     move out
@@ -86,10 +86,10 @@ priv fn current_of(c: Change) -> Vec<Op> needs { Pipe } fails { Gone } {
 
 /// A private try: the compiler applies the change in memory, checks the whole program, runs the
 /// tests of `targets` and puts the program back. Nothing enters the store, nothing is deployed.
-priv fn attempt(run: str, c: Change) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, std.sys.IoError } {
-    let outside: str = unchecked(c)?
+priv fn attempt(fd: u64, run: str, c: Change) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, std.sys.IoError } {
+    let outside: str = unchecked(fd, c)?
     if !outside.is_empty() { return done(409, "unchecked_path: $outside") }
-    let tried: Answer = ask(framed("try", base_of(c)?, c))?
+    let tried: Answer = ask(fd, framed("try", base_of(fd, c)?, c))?
     // The test programs it built are not kept.
     for name in ["k2-objects", "k2-tests"] {
         if std.sys.Fs.exists("$run/db/$name")? { std.sys.Fs.remove_tree("$run/db/$name")? }
@@ -100,53 +100,53 @@ priv fn attempt(run: str, c: Change) -> vexxeld.Done needs { Pipe, std.sys.Fs, s
 
 /// Publishes the change: all of it or none, checked against the whole program, recorded, and each
 /// app it touches built.
-priv fn publish(run: str, c: Change) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, Unbuilt, std.sys.IoError } {
-    let outside: str = unchecked(c)?
+priv fn publish(fd: u64, run: str, c: Change) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, Unbuilt, std.sys.IoError } {
+    let outside: str = unchecked(fd, c)?
     if !outside.is_empty() { return done(409, "unchecked_path: $outside") }
     let start: u64 = std.sys.Clock.now()
-    let base: str = base_of(c)?
-    let answer: Answer = ask(framed("edit", base, c))?
+    let base: str = base_of(fd, c)?
+    let answer: Answer = ask(fd, framed("edit", base, c))?
     let edit_ms: u64 = (std.sys.Clock.now() - start) / 1000000u64
     record(run, "act=publish base=$base ok=${answer.ok} ops=${c.ops.len()}")?
-    let current: Vec<Op> = if answer.body.starts_with("conflict: ") { current_of(c)? } else { [] }
+    let current: Vec<Op> = if answer.body.starts_with("conflict: ") { current_of(fd, c)? } else { [] }
     let out: vexxeld.Done = done(if answer.ok { 200u16 } else { 409u16 }, std.json.encode(Published { ok: answer.ok, compiler: answer.body.clone(), edit_ms, current: move current }))
     if answer.ok {
         let touched: Set<str> = Set.new<str>()
         for op in c.ops {
             let app: str = app_of(package_of(op.file))
-            if touched.insert(app.clone()) { out.ship.push(module_of(run, app)?) }
+            if touched.insert(app.clone()) { out.ship.push(module_of(fd, run, app)?) }
         }
     }
     move out
 }
 
-priv fn act_on(run: str, op: str, body: str) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, Unbuilt, std.sys.IoError, std.json.Bad, std.Malformed } {
-    if op == "publish" { return publish(run, std.json.decode<Change>(body)?)? }
-    if op == "try" { return attempt(run, std.json.decode<Change>(body)?)? }
-    if op == "head" || op == "check" { return said(ask("$op\n")?) }
+priv fn act_on(fd: u64, run: str, op: str, body: str) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, Unbuilt, std.sys.IoError, std.json.Bad, std.Malformed } {
+    if op == "publish" { return publish(fd, run, std.json.decode<Change>(body)?)? }
+    if op == "try" { return attempt(fd, run, std.json.decode<Change>(body)?)? }
+    if op == "head" || op == "check" { return said(ask(fd, "$op\n")?) }
     let n: Named = std.json.decode<Named>(body)?
     if op == "import" {
         // The compiler reads its words apart at tabs and lines.
         if n.dir.contains("\t") || n.dir.contains("\n") { return done(400, "no such folder") }
-        let got: Answer = ask("import\t${n.dir}\n")?
+        let got: Answer = ask(fd, "import\t${n.dir}\n")?
         record(run, "act=import ok=${got.ok} dir=${n.dir}")?
         return said(got)
     }
-    if op == "list" { return said(ask("list\t${n.file}\n")?) }
-    if op == "read" { return said(ask("read\t${n.file}\t${n.label}\n")?) }
+    if op == "list" { return said(ask(fd, "list\t${n.file}\n")?) }
+    if op == "read" { return said(ask(fd, "read\t${n.file}\t${n.label}\n")?) }
     if op == "deploy" {
         if !apps.valid_name(n.app) { return done(404, "no such app") }
         let out: vexxeld.Done = done(200, "built ${n.app}")
-        out.ship.push(module_of(run, n.app)?)
+        out.ship.push(module_of(fd, run, n.app)?)
         return move out
     }
     done(404, "no such op")
 }
 
 /// The server's source of apps when the live way is built in. `run` is DATA/live.
-pub layer LiveSource(run: str): vexxeld.Source needs { Pipe, std.sys.Fs, std.sys.Clock } {
+pub layer LiveSource(fd: u64, run: str): vexxeld.Source needs { Pipe, std.sys.Fs, std.sys.Clock } {
     fn act(op: str, body: str) -> vexxeld.Done {
-        try { act_on(run, op, body)? } catch {
+        try { act_on(fd, run, op, body)? } catch {
             Gone {} => done(503, "the compiler is gone"),
             Unbuilt { why } => done(500, "the store has the change, but nothing was deployed: $why"),
             std.sys.IoError { path, .. } => done(503, "cannot use $path"),

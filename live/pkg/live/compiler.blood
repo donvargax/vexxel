@@ -10,18 +10,19 @@ namespace live
 pub shareable extern service Pipe {
     /// `args`: the compiler, its store, root and database, each ending in a NUL.
     fn start(args: [u8]) -> u64 = "cc_start"
-    fn send(data: [u8]) -> u64 = "cc_send"
-    fn recv(mut into: [u8]) -> u64 = "cc_recv"
+    fn send(fd: u64, data: [u8]) -> u64 = "cc_send"
+    fn recv(fd: u64, mut into: [u8]) -> u64 = "cc_recv"
+    fn stop(fd: u64) = "cc_stop"
 }
 
 pub struct Gone {}
 
 pub struct Answer { pub ok: bool, pub body: str }
 
-priv fn byte_in(mut held: Vec<u8>, mut at: u64) -> u8 needs { Pipe } fails { Gone } {
+priv fn byte_in(fd: u64, mut held: Vec<u8>, mut at: u64) -> u8 needs { Pipe } fails { Gone } {
     while at >= held.len() {
         let chunk: [u8; 65536] = [0; 65536]
-        let n = Pipe.recv(mut chunk)
+        let n = Pipe.recv(fd, mut chunk)
         if n == 0u64 { fail Gone {} }
         for i in 0..n { held.push(chunk[i]) }
     }
@@ -31,23 +32,36 @@ priv fn byte_in(mut held: Vec<u8>, mut at: u64) -> u8 needs { Pipe } fails { Gon
 }
 
 /// `OK` or `ERR`, a tab, the body's length, a newline, the body.
-pub fn reply() -> Answer needs { Pipe } fails { Gone } {
+pub fn reply(fd: u64) -> Answer needs { Pipe } fails { Gone } {
     let held: Vec<u8> = []
     let at = 0u64
-    let ok = byte_in(mut held, mut at)? == 'O'
-    while byte_in(mut held, mut at)? != '\t' {}
+    let ok = byte_in(fd, mut held, mut at)? == 'O'
+    while byte_in(fd, mut held, mut at)? != '\t' {}
     let size = 0u64
     while true {
-        let c = byte_in(mut held, mut at)?
+        let c = byte_in(fd, mut held, mut at)?
         if c == '\n' { break }
         size = size * 10u64 + (c - '0').to_u64()
     }
     let body: Vec<u8> = []
-    for _ in 0..size { body.push(byte_in(mut held, mut at)?) }
+    for _ in 0..size { body.push(byte_in(fd, mut held, mut at)?) }
     Answer { ok, body: std.text.from_utf8_lossy(body) }
 }
 
-pub fn ask(request: str) -> Answer needs { Pipe } fails { Gone } {
-    if Pipe.send(std.bytes.of_str(request)) == 0u64 { fail Gone {} }
-    reply()?
+pub fn ask(fd: u64, request: str) -> Answer needs { Pipe } fails { Gone } {
+    if Pipe.send(fd, std.bytes.of_str(request)) == 0u64 { fail Gone {} }
+    reply(fd)?
+}
+
+/// Starts the compiler on the store under `run` and waits for it: its socket, or 0.
+pub fn start_compiler(compiler: str, run: str) -> u64 needs { Pipe, std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all("$run/out")?
+        let fd: u64 = Pipe.start(std.bytes.of_str("$compiler\0$run/store\0$run/root\0$run/db\0"))
+        if fd == 0u64 || !reply(fd)?.ok { return 0 }
+        fd
+    } catch {
+        Gone {} => 0,
+        std.sys.IoError { .. } => 0,
+    }
 }

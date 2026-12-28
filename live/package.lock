@@ -9,7 +9,6 @@ Lock {
       hash: "blake3:e0fce110a6b7c412d9f8c272258272c977d640ebb2a098e824f545a90310ce85"
       path: "bdd"
       deps: ["bdd.exitcode", "gherkin"]
-      test_only: true
       caps: [.Fs, .Stdio]
     }
     LockedDep {
@@ -19,7 +18,6 @@ Lock {
       commit: "51e1e0f31d5433c6d10dd3c93243742c299d7afe"
       hash: "blake3:98aef3b298fd4983d6e440f61b33d771fe81350ea192ee405f2a700c92b15255"
       path: "exitcode"
-      test_only: true
     }
     LockedDep {
       name: "gherkin"
@@ -28,7 +26,6 @@ Lock {
       commit: "51e1e0f31d5433c6d10dd3c93243742c299d7afe"
       hash: "blake3:672d42dc96fce700cb1610cccd95144255836f8fbeb01f4ad9c60b0309284a51"
       path: "gherkin"
-      test_only: true
     }
     LockedDep {
       name: "html"
