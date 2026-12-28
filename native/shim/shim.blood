@@ -1,0 +1,59 @@
+/// Each app's waiting call keeps its state in a block the server maps. Which block is the current
+/// one is the serving thread's own: the server sets it before it enters an app. The key it uses is
+/// the first word of a page at a fixed address, since a library has no globals.
+///
+/// A block: the current machine (0), the kept bytes' offset (16), the mailbox's address (32), the
+/// return value (64), and the kept bytes (128).
+namespace shim
+
+priv const KEY_AT: u64 = 0x500000000000u64
+
+priv shareable extern service Thread {
+    fn get(key: u32) -> u64 = "pthread_getspecific";
+    fn fsync(fd: i32) -> i32 = "fsync";
+}
+
+priv fn block() -> u64 needs { Thread, std.Unsafe } {
+    Thread.get(std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u32>(KEY_AT)))
+}
+
+priv fn peek(off: u64) -> u64 needs { Thread, std.Unsafe } {
+    std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u64>(block() + off))
+}
+
+priv fn poke(off: u64, value: u64) needs { Thread, std.Unsafe } {
+    std.ffi.MutPtr.write(std.ffi.MutPtr.from_raw<u64>(block() + off), value)
+}
+
+@export("blood_sm_current")
+fn current() -> u64 { provide { std.Unsafe } { provide { Thread } { peek(0) } } }
+
+@export("blood_sm_set")
+fn set(handle: u64) { provide { std.Unsafe } { provide { Thread } { poke(0, handle) } } }
+
+@export("blood_sm_ret")
+fn ret() -> u64 { provide { std.Unsafe } { provide { Thread } { block() + 64 } } }
+
+@export("blood_sm_keep")
+fn keep(n: u64) -> u64 { provide { std.Unsafe } { provide { Thread } {
+    let at: u64 = peek(16)
+    poke(16, at + ((n + 15) & 0xFFFFFFFFFFFFFFF0u64))
+    block() + 128 + at
+} } }
+
+/// `serve` waiting for a request: always suspend, and note where its mailbox is.
+@export("blood_sm_wait_poll")
+fn wait_poll(fds: u64, _nfds: u64, _timeout: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
+    poke(32, fds)
+    1u8
+} } }
+
+@export("blood_sm_wait_sleep")
+fn wait_sleep(_ns: u64) -> u8 { 1u8 }
+
+/// The write to disk is made when the call is entered again, on the serving thread.
+@export("blood_sm_wait_sync")
+fn wait_sync(_fd: u64, _datasync: u64) -> u8 { 1u8 }
+
+@export("blood_sm_sync_result")
+fn sync_result(fd: u64) -> i32 { provide { Thread } { Thread.fsync(fd.to_i32()) } }

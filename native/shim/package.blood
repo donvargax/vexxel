@@ -1,0 +1,6 @@
+/// The state-machine host calls a native app library needs, in Blood. The server loads this
+/// before any app.
+Package {
+    name: "vexxel-shim"
+    ffi: Ffi { symbols: ["blood_sm_*", "fsync", "pthread_getspecific"] }
+}

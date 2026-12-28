@@ -1,0 +1,77 @@
+diff --git a/pkg/http/server/app_service.blood b/pkg/http/server/app_service.blood
+index 9cb6d68..977a1e8 100644
+--- a/pkg/http/server/app_service.blood
++++ b/pkg/http/server/app_service.blood
+@@ -831,10 +831,50 @@ priv fn serve_router_on(
+     }
+ }
+ 
+-/// Listens on `127.0.0.1:port` and serves the provided [[App]] with default [[ServeOptions]].
+-/// Compiles the app's [[Router]] via [[compile_app]] before binding the socket.
++/// Vexxel's `serve`: opens no port. The server writes each request into the mailbox and reads the
++/// reply from it, so `main`'s own set-up stays alive as long as the app. The mailbox: fd -1, a
++/// mark, the request's length (8 bytes at 16), the reply's (at 24), the request (at 32) and the
++/// reply (at 65568): the status, a newline, header lines, an empty line, the body.
+ pub fn serve(port: u16) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict } {
+-    serve_with(port, ServeOptions {}, |_ms: u64| -> TickAction { TickAction.Continue })?
++    let router = compile_app()?
++    let mail: Vec<u8> = Vec.filled(1048576, 0u8)
++    for i in 0u64..4 { mail[i] = 255u8 }
++    for i in 0u64..8 { mail[8 + i] = "VEXXEL01".byte(i) }
++    loop {
++        std.os.vexxel_wait(mut mail)
++        let n: u64 = 0
++        for i in 0u64..8 { n = n | (mail[16 + i].to_u64() << (8 * i)) }
++        if n == 0 { continue }
++        // The server says stop: `serve` returns, and `main` cleans up and ends.
++        if n > 65536 { break }
++        let rx = std.bytes.Bytes.new()
++        for i in 0u64..n { rx.push_byte(mail[32 + i]) }
++        let scan: u64 = 0
++        let out = std.bytes.Bytes.new()
++        match http.next_request(rx.view_of(), mut scan, 65536) {
++            http.Parsed.Whole { req } => {
++                let request: Request = Request.from_wire(req, move rx)
++                let res: Response = dispatch(router, mut request)
++                out.push_bytes(std.bytes.of_str("${res.status}\n").view_of())
++                if !res.content_type.is_empty() {
++                    out.push_bytes(std.bytes.of_str("Content-Type: ${res.content_type}\r\n").view_of())
++                }
++                out.push_bytes(std.bytes.of_str(res.headers).view_of())
++                out.push_bytes(std.bytes.of_str("\r\n").view_of())
++                out.push_bytes(res.body.as_bytes())
++            },
++            _ => out.push_bytes(std.bytes.of_str("400\n\r\n").view_of()),
++        }
++        let said: [u8] = out.view_of()
++        if said.len() > 983040 {
++            said = std.bytes.of_str("500\n\r\nthe reply is over the server's limit\n").view_of()
++        }
++        for i in 0u64..said.len() { mail[65568 + i] = said[i] }
++        for i in 0u64..8 {
++            mail[24 + i] = ((said.len() >> (8 * i)) & 255).to_u8()
++            mail[16 + i] = 0u8
++        }
++    }
+ }
+ 
+ /// Listens on `options.addr:port` (default [[LOOPBACK]]; use [[ANY_ADDR]] for every interface)
+diff --git a/std/os.blood b/std/os.blood
+index 68b3da8..df11cec 100644
+--- a/std/os.blood
++++ b/std/os.blood
+@@ -682,3 +682,14 @@ pub fn std.os.shell_quote(x: str) -> str {
+     let len = out.len()
+     text_into_str(out.into_buf(), len)
+ }
++
++/// Vexxel: waits for the server, on a mailbox that `poll` takes as one descriptor of -1.
++priv extern service VexxelPoll {
++    fn poll(@ptr mut box: [u8], nfds: std.ffi.CNfds, timeout_ms: i32) -> i32 = "poll";
++}
++
++pub fn std.os.vexxel_wait(mut box: [u8]) {
++    provide { VexxelPoll } {
++        let _ = VexxelPoll.poll(mut box, std.ffi.CNfds.from_u64(1), -1i32)
++    }
++}
