@@ -70,6 +70,12 @@ pub fn rollback(site: Site, app: str) -> http.Response needs { apps.Gate, std.Lo
     reply(outcome(app, "rolled back", apps.rollback(site.data, app)?))
 }
 
+/// The type of a reply whose app named none: text a browser shows, or else bytes it saves.
+priv fn kind_of(body: [u8]) -> str {
+    let text: Option<str> = try std.text.from_utf8_slice(body)
+    if text is .Some(_) && std.bytes.find_byte(body, 0, body.len(), 0u8) == body.len() { "text/plain; charset=utf-8" } else { "application/octet-stream" }
+}
+
 /// What the server answers when a request cannot reach the guest, and what the guest said when it
 /// does. Counts the request for the app.
 priv fn run_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
@@ -107,7 +113,11 @@ priv fn run_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>) ->
         std.Log.log(.Error, app, "stopped: ${ran.fault}", [std.log.Field.Str("path", path.clone())])
         return http.Response.text(503, "${ran.fault}\n")
     }
-    http.Response.bytes(if ran.code == 0 { 200 } else { 500 }, ran.body.clone()).with_header("x-deployment", id)
+    // An empty or unusable type from the app leaves the one set before it.
+    http.Response.bytes(if ran.code == 0 { 200 } else { 500 }, ran.body.clone())
+        .with_header("content-type", kind_of(ran.body.view_of()))
+        .with_header("content-type", ran.kind)
+        .with_header("x-deployment", id)
 }
 
 /// A native app's answer, with its own status and headers.

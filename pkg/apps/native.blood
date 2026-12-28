@@ -98,7 +98,7 @@ pub layer NativeRunner(data: str): Runner needs { NativeCompiler, NativeHost, st
 
     fn run(module: [u8], path: str, bounds: Bounds) -> Ran {
         if !is_native(module) { return wasm_run(module, path, bounds) }
-        Ran { code: 0, body: [], fault: "a native app takes a whole request", fuel: 0, memory: 0 }
+        Ran { code: 0, body: [], kind: "", fault: "a native app takes a whole request", fuel: 0, memory: 0 }
     }
 
     fn answer(module: [u8], request: [u8], bounds: Bounds) -> Reply {

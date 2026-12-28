@@ -1,0 +1,6 @@
+Package {
+    name: "page"
+    entry: "page.main"
+    caps: []
+    ffi: Ffi { symbols: ["request_read", "respond", "content_type"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

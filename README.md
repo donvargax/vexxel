@@ -9,8 +9,11 @@ keep [its own data](#an-apps-data) in SQLite. Do not run it where it matters: se
 
 ## Quick start
 
-You need Docker on x86-64 Linux, `curl`, a POSIX shell and a checkout of this repository. No image is published, so you build it
-yourself; Blood does not need to be installed. From the repository's folder:
+You need Docker on x86-64 Linux, `curl` and a POSIX shell. The quick start runs a ready-built
+image, named on its `image=` line, with everything in it: Blood, our patched compiler and LLVM
+do not need to be installed, and nothing is compiled on your machine. If Docker answers `denied`
+or `not found`, you cannot read a published image there: build it yourself instead,
+[from source](#from-source). Run these from a folder you can write to:
 
 The quick start uses ports 8080 and 8081 on `127.0.0.1`. If either is taken, pick others first, for
 example `export VEXXEL_PORT=18080 VEXXEL_CONTROL_PORT=18081`, and use them wherever this page names
@@ -20,8 +23,8 @@ example `export VEXXEL_PORT=18080 VEXXEL_CONTROL_PORT=18081`, and use them where
 ```sh
 port=${VEXXEL_PORT:-8080} control=${VEXXEL_CONTROL_PORT:-8081}
 keep=$(mktemp -d)
-docker build -t vexxel:local .
-docker run -d --name vexxel -p 127.0.0.1:$port:8080 -p 127.0.0.1:$control:8081 -v vexxel-data:/data vexxel:local
+image=${VEXXEL_IMAGE:-ghcr.io/donvargax/vexxel:latest}
+docker run -d --name vexxel -p 127.0.0.1:$port:8080 -p 127.0.0.1:$control:8081 -v vexxel-data:/data $image
 # The sample app, built into the image from examples/hello.
 docker cp vexxel:/usr/share/vexxel/hello.wasm .
 # The server made its shared key and its certificate at first start. The key stays in files.
@@ -45,6 +48,31 @@ echo "dashboard: https://127.0.0.1:$control/ (the key is in $keep/key)"
 
 The app answers `200` with the body `hi`.
 
+### Change an app the live way
+
+The image also holds a second way to run an app: its code is kept in a store inside the server, and
+you change one definition at a time ([the live way](live/README.md)). In the same shell, import the
+sample that comes with the image, deploy it, and replace one function:
+
+<!-- live-quick-start -->
+```sh
+live() { curl -sS --cacert "$keep/ca.pem" -H @"$keep/header" --data-binary "$2" "https://127.0.0.1:$control/control/more/$1"; echo; }
+live import '{"app":"","file":"","label":"","dir":"/usr/share/vexxel/greet"}'
+live deploy '{"app":"greet","file":"","label":"","dir":""}'
+curl -i http://127.0.0.1:$port/greet/ana
+echo
+change='{"base":"","targets":["greetcore"],"ops":[{"kind":"update","file":"greetcore/text.blood","label":"pub fn greeting","after":"","text":"pub fn greeting() -> str { \"hello there, \" }\n"}]}'
+live try "$change"      # checks the change and runs the tests; publishes nothing
+live publish "$change"
+curl -i http://127.0.0.1:$port/greet/ana
+echo
+```
+
+The app answers `hello, ana` and then `hello there, ana`. The change is kept in the data volume.
+**Whoever holds the shared key can run native code in the container through the live way**, outside
+the Wasm sandbox: `try` builds and runs an app's tests as ordinary programs on the server. See
+[who can do what](live/README.md#who-can-do-what).
+
 Port 8080 serves the apps; port 8081 is the control door, where apps are deployed and rolled back
 and the dashboard is. To open the dashboard, visit the address the last line prints, and paste the
 contents of the key file it names. Your browser does not know the server's certificate: import
@@ -59,6 +87,21 @@ docker volume rm vexxel-data
 ```
 
 Arguments after the image name go to `vexxeld serve`, for example `--limits /data/limits.json`.
+`image` above is the variable the quick start set.
+
+### From source
+
+From a checkout of this repository:
+
+<!-- from-source -->
+```sh
+docker build -t vexxel:local .
+export VEXXEL_IMAGE=vexxel:local
+```
+
+Then run the quick start above; it uses your image. The first build also compiles Vexxel's compiler
+from Blood's source, which needs about 8 GiB of memory and takes many minutes; later builds reuse it.
+The build runs the live way's scenarios and fails when one does.
 
 ### The data folder
 
@@ -70,7 +113,7 @@ A volume made by an earlier image, which ran as root, or a folder of your own mo
 must be handed to that user once, with the container stopped and removed (`docker rm -f vexxel`):
 
 ```sh
-docker run --rm --user 0 --entrypoint chown -v vexxel-data:/data vexxel:local -R 10001:10001 /data
+docker run --rm --user 0 --entrypoint chown -v vexxel-data:/data $image -R 10001:10001 /data
 ```
 
 For a folder, give its absolute path in place of `vexxel-data`, both here and when you run the
@@ -105,7 +148,7 @@ address, so the certificate it makes is for it (here `192.0.2.10`; use your own)
 
 ```sh
 docker run -d --name vexxel -p 127.0.0.1:8080:8080 -p 192.0.2.10:8081:8081 -v vexxel-data:/data \
-    vexxel:local --host 192.0.2.10
+    $image --host 192.0.2.10
 ```
 
 Copy `/data/vexxel/key` and `/data/vexxel/tls/ca.pem` out of the container and across to the other
@@ -140,6 +183,9 @@ This is an internal build, and much of what the platform is meant to be is not t
 - The dashboard is one page, the list of apps. Logs and traces are read with the `devour` command
   in the container. Devour keeps everything it stores until you remove it.
 - The image is built for x86-64 Linux only.
+- **The image's server always runs the live way**, so there the shared key can run native code in the
+  container, not only in the sandbox ([who can do what](live/README.md#who-can-do-what)). The
+  compiler stays in memory beside the server.
 - **An app is a small Wasm module, not an ordinary Blood program**, unless the server has been
   given a compiler for [native apps](#native-apps), which are far less contained. Read
   [what a hosted app can do](#what-a-hosted-app-can-do), [its limits](#limits-of-each-app) and the
@@ -280,6 +326,7 @@ afresh, and it can call only these, imported from `env` with `extern service`
 | --- | --- |
 | `request_read` | Reads the path after the app's name. |
 | `respond` | Sets the reply's body. |
+| `content_type` | Sets the reply's `Content-Type`, such as `text/html; charset=utf-8`. A value that cannot be a header is ignored. |
 | `log_line`, `log_at` | Writes a log line, at info or at a level from 0 (debug) to 3 (error): the first 20 of a request, 256 bytes each. |
 | `span_start`, `span_end` | Opens a span inside the request's, and closes the innermost one. |
 | `kv_get`, `kv_put` | A small store of the app's own: keys up to 256 bytes. |
@@ -290,8 +337,10 @@ else: a deploy that imports anything more is refused.
 
 **Blood's ordinary packages and services are not available to an app.** No `http`, no network,
 no files, no environment, no clock, no randomness, no tasks or threads, no `sql` package, no `log`
-package. It cannot read a request's method, headers, query or body, set a status or a header, or
-call another app. Build it with `BLOOD_CPU=-mno-simd128`: the interpreter has no SIMD, and no
+package. It cannot read a request's method, headers, query or body, set a status or a header other than
+`Content-Type`, or call another app. A reply whose app names no type is sent as
+`text/plain; charset=utf-8` when it is UTF-8 with no NUL byte, and as `application/octet-stream`,
+which a browser saves, when it is not. Build it with `BLOOD_CPU=-mno-simd128`: the interpreter has no SIMD, and no
 floating-point arithmetic.
 
 ### An app's data
@@ -352,7 +401,7 @@ Nothing limits the size of a database, and the work SQLite does is not counted i
 
 ### Native apps
 
-**Early work, on x86-64 Linux, not in the container image.** A server started with
+**Early work, on x86-64 Linux.** A server started with
 `--native DIR` also takes ordinary Blood programs: it builds them from source and runs them as
 native code inside its own process.
 
@@ -450,6 +499,7 @@ minute; fuel and request time are per second now; memory is the largest a reques
 | `pkg/vexxeldgen/` | Writes the scenario tests of `vexxeld`. |
 | `pkg/apps/` | Deployments, rollback, each app's limits and data, and the runner that executes a module. |
 | `pkg/wasm/` | The Wasm interpreter. |
+| `live/` | [The live way](live/README.md): apps changed one definition at a time. |
 | `native/` | The compiler patches, the link pass, the package patches and the shim for [native apps](#native-apps). |
 | `examples/hello/` | The sample app. |
 | `testdata/` | Apps only the scenarios deploy. |
@@ -468,7 +518,17 @@ CI and `mise run ci` find what they need by convention:
 
 ## Releases
 
-There is no release yet, and a push to `main` does not make one.
+A release is a container image in GitHub's registry, under the name the [quick start](#quick-start)
+pulls, tagged with its version and `latest`. A push to `main` does not make one. From a machine with Docker that is signed in
+to the registry with a token that may write packages:
+
+```sh
+bash .github/scripts/release-image.sh 0.1.0
+```
+
+It builds from the checkout, runs the README's quick start on that image and pushes it only when that
+passes. Without `CI_RUNNER` set, the `Release image` workflow does the same on GitHub's runners,
+started by hand. The first push makes the package private; who can see it is set on GitHub.
 
 ## CI
 
@@ -477,7 +537,7 @@ There is no release yet, and a push to `main` does not make one.
 
 | When | What runs |
 | --- | --- |
-| Pull request and push to `main`, `image` | Linux: the container image builds and runs the [quick start](#quick-start). Skipped while `CI_RUNNER` is set. |
+| Pull request and push to `main`, `image` | Linux: the container image builds [from source](#from-source), the patched compiler and the live way's scenarios included, and runs the [quick start](#quick-start) on it. Skipped while `CI_RUNNER` is set. |
 | Pull request | Linux: type check, lint, audit, scenario tests' freshness, and the fake tests tagged `smoke` or reaching a changed `.blood` file. |
 | Push to `main`, `ci` | Linux: the same checks and every fake test, less what a pull request's run already passed on the same tree. |
 | Push to `main`, `cd` | Linux, macOS and Windows (Linux only with `CI_RUNNER` set): every test, in process and against the built programs. |
