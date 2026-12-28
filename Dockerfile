@@ -23,7 +23,7 @@ RUN git init -q /src/blood && cd /src/blood && \
     git checkout -q FETCH_HEAD
 COPY live/compiler /patches/live
 COPY native /patches/native
-RUN cd /src/blood && git apply /patches/live/*.patch && \
+RUN sh /patches/live/apply.sh /src/blood && \
     BLOOD_SRC=/src/blood STOCK=/opt/blood sh /patches/native/build.sh /opt/vexxel/compiler
 
 FROM toolchain AS build
