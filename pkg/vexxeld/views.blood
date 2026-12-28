@@ -122,23 +122,36 @@ priv fn kind_of_app(_app: str) -> str { "WebAssembly" }
 // ---- what happened ----------------------------------------------------------
 
 /// A line the server itself wrote about an app: a deploy, a rollback or an error.
-priv fn logs_like(service: str, contains: str, severity: str, limit: u64) -> Vec<LogLine> needs { Readings } {
+priv fn partial_note(what: str) -> html.Html {
+    html"""
+        <p class="partial">Partial data: Devour did not give a whole answer, so $what.</p>
+        """
+}
+
+priv fn logs_like(service: str, contains: str, severity: str, limit: u64) -> LogPage needs { Readings } {
     let got: Option<LogPage> = Readings.logs(LogQuery { since: "24h", service: service.clone(), contains: contains.clone(), severity: severity.clone(), limit })
     match got {
-        .Some(page) => page.lines.clone(),
-        .None => Vec.new<LogLine>(),
+        .Some(page) => LogPage { lines: page.lines.clone(), more: page.more, partial: page.partial },
+        .None => LogPage { lines: Vec.new<LogLine>(), more: false, partial: false },
     }
 }
 
-priv fn switches(service: str) -> Vec<LogLine> needs { Readings } {
+/// The deploys and rollbacks, newest first. `partial` when Devour's answer was not whole; `more`
+/// when older lines were left out.
+priv fn switches(service: str) -> LogPage needs { Readings } {
     let out: Vec<LogLine> = []
+    let more: bool = false
+    let partial: bool = false
     for verb in ["deployed", "rolled back"] {
-        for line in logs_like(service, verb, "", 100) {
+        let page: LogPage = logs_like(service, verb, "", 100)
+        more = more || page.more
+        partial = partial || page.partial
+        for line in page.lines {
             if line.body == verb { out.push(line.clone()) }
         }
     }
     out.sort_by({ a, b => ns_of(b.time_ns).cmp(ns_of(a.time_ns)) })
-    out
+    LogPage { lines: out, more, partial }
 }
 
 priv fn text_field(all: [Field], key: str) -> str {
@@ -163,15 +176,20 @@ priv fn event_row(line: LogLine) -> html.Html {
 }
 
 priv fn activity() -> html.Html needs { Readings } {
-    let all: Vec<LogLine> = switches("")
-    for line in logs_like("", "", "error", 10) { all.push(line.clone()) }
+    let switched: LogPage = switches("")
+    let errors: LogPage = logs_like("", "", "error", 10)
+    let partial: bool = switched.partial || errors.partial
+    let all: Vec<LogLine> = switched.lines.clone()
+    for line in errors.lines { all.push(line.clone()) }
     all.sort_by({ a, b => ns_of(b.time_ns).cmp(ns_of(a.time_ns)) })
     let rows: Vec<html.Html> = []
     for line in all {
         if rows.len() == 8 { break }
         rows.push(event_row(line))
     }
-    let list: html.Html = if rows.is_empty() {
+    let list: html.Html = if partial && rows.is_empty() {
+        no_legend()
+    } else if rows.is_empty() {
         html"""
             <p class="note">No deploys, rollbacks or errors in Devour's last 24 hours.</p>
             """
@@ -180,8 +198,9 @@ priv fn activity() -> html.Html needs { Readings } {
             <ul class="events">${html.Html.concat(rows)}</ul>
             """
     }
+    let warned: html.Html = if partial { partial_note("events may be missing") } else { no_legend() }
     html"""
-        <section class="card pad"><h2>Recent activity</h2><p class="small">Deploys, rollbacks and errors, last 24 hours, times in UTC.</p>$list</section>
+        <section class="card pad"><h2>Recent activity</h2><p class="small">Deploys, rollbacks and errors, last 24 hours, times in UTC.</p>$warned$list</section>
         """
 }
 
@@ -267,8 +286,9 @@ pub fn overview_page(site: Site, theme: str) -> http.Response needs { Readings, 
             """
     }
     let feed: html.Html = if now.devour == "ok" { activity() } else { html.Html.concat(Vec.new<html.Html>()) }
+    let warned: html.Html = if now.partial || hour.partial { partial_note("requests and failures may be undercounted") } else { no_legend() }
     let body: html.Html = html"""
-        <div><h1>Apps</h1><p class="sub">$how_many</p></div><div class="tiles">${summary(now)}</div>$table<p class="note">$note</p>$feed
+        <div><h1>Apps</h1><p class="sub">$how_many</p></div>$warned<div class="tiles">${summary(now)}</div>$table<p class="note">$note</p>$feed
         """
     shell(theme, "Vexxel apps", "Apps", 3, body)
 }
@@ -312,26 +332,35 @@ priv fn chart(title: str, big: str, unit: str, legend: html.Html, drawing: html.
 
 priv fn no_legend() -> html.Html { html.Html.concat(Vec.new<html.Html>()) }
 
-priv fn counts_chart(title: str, class: str, slots: [u64], marks: [f64], label: str, each: str, times: html.Html, down: bool) -> html.Html {
+priv fn counts_chart(title: str, class: str, slots: [u64], marks: [f64], label: str, each: str, times: html.Html, down: bool, partial: bool) -> html.Html {
     let all: u64 = 0
     let values: Vec<Option<f64>> = []
     for n in slots {
         all += n
         values.push(.Some(n.to_f64()))
     }
-    let big: str = if down || slots.is_empty() { "no data" } else { "$all" }
+    let big: str = if down || slots.is_empty() || (partial && all == 0) { "no data" } else { "$all" }
     let drawing: html.Html = if down || slots.is_empty() {
         nothing_to_draw("no data")
+    } else if partial && all == 0 {
+        nothing_to_draw("Partial data: Devour did not finish counting.")
     } else if all == 0 {
         nothing_to_draw("None in this range.")
     } else {
         let top: f64 = top_of(values.view_of())
         plot("$label, $all in all", "${top.to_u64()}", marks, drawn(class, bar_path(values.view_of(), top)))
     }
-    chart(title, big, unit_of(big, "in this range"), no_legend(), drawing, times, "One bar is $each.")
+    let note: str = if partial { "Partial data: may be undercounted. One bar is $each." } else { "One bar is $each." }
+    chart(title, big, unit_of(big, "in this range"), no_legend(), drawing, times, note)
 }
 
 priv fn nth(mut sorted: Vec<f64>, percent: u64) -> f64 { sorted[((sorted.len() * percent + 99) / 100) - 1] }
+
+/// Why the latency chart is empty.
+priv fn no_latency(answered: bool, cut: bool) -> str {
+    if !answered { return "no data" }
+    if cut { "Partial data: no request in the spans Devour gave." } else { "No requests in this range." }
+}
 
 /// p50 and p95 of the requests that began in each of 60 slots, from the spans themselves.
 priv fn latency_chart(app: str, range: str, from_ms: u64, to_ms: u64, p95_now: Option<f64>, marks: [f64], times: html.Html) -> html.Html needs { Readings } {
@@ -340,8 +369,10 @@ priv fn latency_chart(app: str, range: str, from_ms: u64, to_ms: u64, p95_now: O
     for _ in 0..60 { slots.push(Vec.new<f64>()) }
     let seen: u64 = 0
     let cut: bool = false
+    let partial: bool = false
     if got is .Some(page) {
         cut = page.more
+        partial = page.partial
         for s in page.spans {
             let start: u64 = ns_of(s.start_ns)
             let end: u64 = ns_of(s.end_ns)
@@ -365,16 +396,16 @@ priv fn latency_chart(app: str, range: str, from_ms: u64, to_ms: u64, p95_now: O
         p95.push(.Some(nth(mut sorted, 95)))
     }
     let drawing: html.Html = if seen == 0 {
-        nothing_to_draw(if got is .None { "no data" } else { "No requests in this range." })
+        nothing_to_draw(no_latency(got is .Some(_), partial || cut))
     } else {
         let top: f64 = top_of(p95.view_of())
-        plot("Latency of $seen requests, up to ${tenths(top)} ms", "${tenths(top)} ms", marks, "${drawn("two", line_path(p95.view_of(), top))}${drawn("one", line_path(p50.view_of(), top))}")
+        plot("Latency of $seen requests, up to ${tenths(top)} ms", "${tenths(top)} ms", marks, "${traced("two", p95.view_of(), top)}${traced("one", p50.view_of(), top)}")
     }
     let legend: html.Html = html"""
         <span class="small"><span class="key"></span>p50</span><span class="small"><span class="key two"></span>p95</span>
         """
     let big: str = number(p95_now)
-    let note: str = if cut { "Only the newest 1000 spans are drawn." } else { "From each request's span." }
+    let note: str = if partial { "Partial data: Devour left spans out, so requests are missing." } else if cut { "Only the newest 1000 spans are drawn." } else { "From each request's span." }
     chart("Latency", big, unit_of(big, "ms, p95 at most"), legend, drawing, times, note)
 }
 
@@ -384,7 +415,8 @@ priv fn memory_chart(app: str, max_pages: u64) -> html.Html needs { Readings } {
     let values: Vec<Option<f64>> = []
     let first: f64 = 0.0
     let last: f64 = 0.0
-    for s in Readings.series("vexxel_guest_memory_peak_bytes") {
+    let got: SeriesPage = Readings.series("vexxel_guest_memory_peak_bytes")
+    for s in got.series {
         if s.app != app || s.points.is_empty() { continue }
         first = s.points[0].0
         last = s.points[s.points.len() - 1].0
@@ -405,9 +437,11 @@ priv fn memory_chart(app: str, max_pages: u64) -> html.Html needs { Readings } {
         let top: f64 = top_of(values.view_of())
         if cap > top { top = cap }
         let line: str = line_path([.Some(cap), .Some(cap)], top)
-        plot("Guest memory peak, ${big} of ${tenths(cap)} MB", "${tenths(top)} MB", Vec.new<f64>().view_of(), "${drawn("cap", line)}${drawn("one", line_path(values.view_of(), top))}")
+        plot("Guest memory peak, ${big} of ${tenths(cap)} MB", "${tenths(top)} MB", Vec.new<f64>().view_of(), "${drawn("cap", line)}${traced("one", values.view_of(), top)}")
     }
-    chart("Guest memory", big, unit_of(big, "MB, peak since start"), legend, drawing, times, "Only the last few minutes: Devour keeps 240 points of a series.")
+    let kept: str = "Only the last few minutes: Devour keeps 240 points of a series."
+    let note: str = if got.partial { "Partial data: Devour did not give the whole series. $kept" } else { kept }
+    chart("Guest memory", big, unit_of(big, "MB, peak since start"), legend, drawing, times, note)
 }
 
 priv fn fact(label: str, value: str) -> html.Html { html"""
@@ -415,13 +449,13 @@ priv fn fact(label: str, value: str) -> html.Html { html"""
     """ }
 
 /// When version `id` last came to be served, by the logs.
-priv fn served_since(all: [LogLine], id: str, down: bool) -> str {
+priv fn served_since(all: [LogLine], id: str, down: bool, cut: bool) -> str {
     if down { return "no data" }
     let short: str = if id.len() > 12 { id[0..12].clone() } else { id.clone() }
     for line in all {
         if text_field(line.attributes.view_of(), "deployment") == short { return "${day_time(ns_of(line.time_ns))} ${line.body}" }
     }
-    "not in the last 24 hours' logs"
+    if cut { "unknown: partial data" } else { "not in the last 24 hours' logs" }
 }
 
 priv fn version_row(id: str, serving: bool, since: str) -> html.Html {
@@ -442,10 +476,12 @@ priv struct Frame { range: str, from_ms: u64, to_ms: u64, down: bool }
 priv fn app_charts(row: AppRow, at: Frame, marks: [f64], max_pages: u64) -> html.Html needs { Readings } {
     let app: str = row.app.clone()
     let failed_slots: Vec<u64> = []
+    let partial: bool = false
     let slots: Vec<u64> = row.slots.clone()
     if !at.down {
         if Readings.services(at.range) is .Some(all) {
-            for s in all { if s.service == app { failed_slots = s.failed_by_slot.clone() } }
+            partial = all.partial
+            for s in all.services { if s.service == app { failed_slots = s.failed_by_slot.clone() } }
         }
     }
     // An app Devour knows of and has no request of: sixty measured zeros.
@@ -457,8 +493,8 @@ priv fn app_charts(row: AppRow, at: Frame, marks: [f64], max_pages: u64) -> html
     }
     let each: str = if at.range == "15m" { "15 seconds" } else if at.range == "24h" { "24 minutes" } else { "1 minute" }
     html.Html.concat([
-        counts_chart("Requests", "bars", slots.view_of(), marks, "Requests", each, axis(at.from_ms, at.to_ms), at.down),
-        counts_chart("Failed requests", "fails", failed_slots.view_of(), marks, "Failed requests", each, axis(at.from_ms, at.to_ms), at.down),
+        counts_chart("Requests", "bars", slots.view_of(), marks, "Requests", each, axis(at.from_ms, at.to_ms), at.down, partial),
+        counts_chart("Failed requests", "fails", failed_slots.view_of(), marks, "Failed requests", each, axis(at.from_ms, at.to_ms), at.down, partial),
         if at.down { unanswered("Latency") } else { latency_chart(app, at.range, at.from_ms, at.to_ms, row.p95_ms, marks, axis(at.from_ms, at.to_ms)) },
         if at.down { unanswered("Guest memory") } else { memory_chart(app, max_pages) },
     ])
@@ -478,9 +514,10 @@ pub fn app_page(site: Site, theme: str, app: str, asked_range: str) -> Option<ht
     let down: bool = now.devour != "ok"
     let to_ms: u64 = wall_ms()
     let from_ms: u64 = if to_ms > length { to_ms - length } else { 0 }
-    let switched: Vec<LogLine> = if down { Vec.new<LogLine>() } else { switches(app) }
+    let switched: LogPage = if down { LogPage { lines: Vec.new<LogLine>(), more: false, partial: false } } else { switches(app) }
+    let cut: bool = switched.more || switched.partial
     let marks: Vec<f64> = []
-    for line in switched {
+    for line in switched.lines {
         let at: u64 = ns_of(line.time_ns) / 1000000
         if at >= from_ms && at <= to_ms { marks.push((at - from_ms).to_f64() / (to_ms - from_ms).to_f64()) }
     }
@@ -490,7 +527,7 @@ pub fn app_page(site: Site, theme: str, app: str, asked_range: str) -> Option<ht
     let facts: html.Html = html.Html.concat([
         fact("Kind", kind_of_app(app)),
         fact("Version", short_id(current)),
-        fact("Last switched to (UTC)", served_since(switched.view_of(), current, down)),
+        fact("Last switched to (UTC)", served_since(switched.lines.view_of(), current, down, cut)),
         fact("Limits", "${limits.fuel} instructions a request, ${limits.slots} at once, ${tenths(limits.max_pages.to_f64() / 16.0)} MB"),
         fact("Data", data),
     ])
@@ -503,11 +540,12 @@ pub fn app_page(site: Site, theme: str, app: str, asked_range: str) -> Option<ht
     let versions: Vec<html.Html> = []
     for i in 0..history.ids.len() {
         let id: str = history.ids[history.ids.len() - 1 - i].clone()
-        versions.push(version_row(id, i == 0, served_since(switched.view_of(), id, down)))
+        versions.push(version_row(id, i == 0, served_since(switched.lines.view_of(), id, down, cut)))
     }
     let note: str = if down { "Devour is not answering: there is no data to show." } else { "" }
+    let warned: html.Html = if now.partial || whole.partial || switched.partial { partial_note("counts, deploy marks and version times may be incomplete") } else { no_legend() }
     let body: html.Html = html"""
-        <p class="note"><a href="/">Apps</a> / $app</p><div class="row"><h1>$app</h1>${status_of_row(now.devour, row)}<span class="grow"></span><a href="/logs?app=$app"><b>Logs</b></a><a href="/traces?app=$app"><b>Traces</b></a></div><p class="note">$note</p><div class="card facts">$facts</div><div class="tiles">$tiles</div><div class="row"><span class="note">Dashed lines mark deploys and rollbacks. Times in UTC.</span><span class="grow"></span><div class="ranges" role="group" aria-label="Time range">${range_link(app, range, "15m", "15 min")}${range_link(app, range, "1h", "1 hour")}${range_link(app, range, "24h", "24 hours")}</div></div><div class="charts">$charts</div><h2>Versions</h2><div class="card table"><table class="stack"><thead><tr><th>Version</th><th>State</th><th>Last switched to (UTC)</th></tr></thead><tbody>${html.Html.concat(versions)}</tbody></table></div><p class="note">This page only reads. Deploy or roll back with the vexxel command.</p>
+        <p class="note"><a href="/">Apps</a> / $app</p><div class="row"><h1>$app</h1>${status_of_row(now.devour, row)}<span class="grow"></span><a href="/logs?app=$app"><b>Logs</b></a><a href="/traces?app=$app"><b>Traces</b></a></div><p class="note">$note</p>$warned<div class="card facts">$facts</div><div class="tiles">$tiles</div><div class="row"><span class="note">Dashed lines mark deploys and rollbacks. Times in UTC.</span><span class="grow"></span><div class="ranges" role="group" aria-label="Time range">${range_link(app, range, "15m", "15 min")}${range_link(app, range, "1h", "1 hour")}${range_link(app, range, "24h", "24 hours")}</div></div><div class="charts">$charts</div><h2>Versions</h2><div class="card table"><table class="stack"><thead><tr><th>Version</th><th>State</th><th>Last switched to (UTC)</th></tr></thead><tbody>${html.Html.concat(versions)}</tbody></table></div><p class="note">This page only reads. Deploy or roll back with the vexxel command.</p>
         """
     .Some(shell(theme, "Vexxel app: $app", "Apps", 10, body))
 }
@@ -566,11 +604,19 @@ pub fn logs_page(site: Site, theme: str, app: str, text: str, level: str, asked_
     let got: Option<LogPage> = Readings.logs(LogQuery { since: "24h", service: app.clone(), contains: text.clone(), severity: chosen.clone(), limit })
     let rows: Vec<html.Html> = []
     let more: bool = false
+    let partial: bool = false
     let foot: str = "Devour is not answering: no logs to show."
     if got is .Some(page) {
         more = page.more
+        partial = page.partial
         for line in page.lines { rows.push(log_row(line)) }
-        foot = if rows.is_empty() { "No lines in the last 24 hours match." } else { "${rows.len()} lines from the last 24 hours, newest first. Times in UTC." }
+        foot = if rows.is_empty() && partial {
+            "No matching line in what Devour searched; there may be others."
+        } else if rows.is_empty() {
+            "No lines in the last 24 hours match."
+        } else {
+            "${rows.len()} lines from the last 24 hours, newest first. Times in UTC."
+        }
     }
     let table: html.Html = if rows.is_empty() {
         no_legend()
@@ -594,8 +640,9 @@ pub fn logs_page(site: Site, theme: str, app: str, text: str, level: str, asked_
             <span class="note">Older lines are left out; narrow the search.</span>
             """
     }
+    let warned: html.Html = if partial { partial_note("matching lines may be missing") } else { no_legend() }
     let body: html.Html = html"""
-        <div><h1>Logs</h1><p class="sub">Every app's log lines. A trace id opens the request it belongs to.</p></div><form class="filters" method="get" action="/logs">${app_select(site.data, app)?}<label class="wide">Search<input type="search" name="q" value="$text" placeholder="Text in the message"></label><button class="act" name="level" value="$chosen">Search</button><div class="levels" role="group" aria-label="Level">${level_button("", "All", chosen)}${level_button("info", "Info and up", chosen)}${level_button("warn", "Warn and up", chosen)}${level_button("error", "Error", chosen)}</div></form>$table<p class="note">$foot $older</p>
+        <div><h1>Logs</h1><p class="sub">Every app's log lines. A trace id opens the request it belongs to.</p></div><form class="filters" method="get" action="/logs">${app_select(site.data, app)?}<label class="wide">Search<input type="search" name="q" value="$text" placeholder="Text in the message"></label><button class="act" name="level" value="$chosen">Search</button><div class="levels" role="group" aria-label="Level">${level_button("", "All", chosen)}${level_button("info", "Info and up", chosen)}${level_button("warn", "Warn and up", chosen)}${level_button("error", "Error", chosen)}</div></form>$warned$table<p class="note">$foot $older</p>
         """
     shell(theme, "Vexxel logs", "Logs", 0, body)
 }
@@ -672,17 +719,25 @@ priv fn span_row(all: [SpanLine], s: SpanLine, from_ns: u64, whole_ms: f64) -> h
         """
 }
 
-/// One trace's spans against the time of the request.
+/// One trace's spans against the time of the request. A trace Devour did not give whole says so,
+/// and states no duration when the request's own span is among the missing.
 priv fn waterfall(trace: str) -> html.Html needs { Readings } {
-    let got: Option<SpanPage> = Readings.spans(SpanQuery { since: "24h", service: "", trace: trace.clone(), limit: 200 })
+    let got: Option<SpanPage> = Readings.spans(SpanQuery { since: "24h", service: "", trace: trace.clone(), limit: 1000 })
     let spans: Vec<SpanLine> = []
-    if got is .Some(page) { spans = page.spans.clone() }
-    if spans.is_empty() { return html"""
-        <section class="card pad" id="picked"><p class="note">No spans for that trace.</p></section>
-        """ }
+    let cut: bool = false
+    if got is .Some(page) {
+        spans = page.spans.clone()
+        cut = page.more || page.partial
+    }
+    if spans.is_empty() {
+        let why: str = if got is .None { "Devour is not answering: no spans to show." } else if cut { "Partial data: Devour gave no spans of that trace, though there may be some." } else { "No spans for that trace." }
+        return html"""
+            <section class="card pad" id="picked"><p class="note">$why</p></section>
+            """
+    }
     spans.sort_by({ a, b => ns_of(a.start_ns).cmp(ns_of(b.start_ns)) })
-    let root: u64 = 0
-    for i in 0..spans.len() { if spans[i].parent_id.is_empty() { root = i } }
+    let root: Option<u64> = .None
+    for i in 0..spans.len() { if spans[i].parent_id.is_empty() { root = .Some(i) } }
     let from_ns: u64 = ns_of(spans[0].start_ns)
     let whole: f64 = 0.001
     for s in spans {
@@ -691,10 +746,13 @@ priv fn waterfall(trace: str) -> html.Html needs { Readings } {
     }
     let rows: Vec<html.Html> = []
     for s in spans { rows.push(span_row(spans.view_of(), s, from_ns, whole)) }
-    let top: SpanLine = spans[root].clone()
+    let top: SpanLine = spans[root ?? 0].clone()
+    let name: str = if root is .Some(_) { top.name.clone() } else { "Part of a request" }
+    let took: str = if root is .Some(_) { "${tenths(took_ms(top))} ms" } else { "duration unknown" }
     let short: str = trace[0..if trace.len() > 8 { 8 } else { trace.len() }].clone()
+    let warned: html.Html = if cut { partial_note("this is not the whole trace: spans are missing") } else { no_legend() }
     html"""
-        <section class="card pad" id="picked"><div class="row"><h2>${top.name}</h2><span class="sub mono">trace $short, ${top.service}, ${day_time(from_ns)} UTC</span><span class="grow"></span><span class="value">${tenths(took_ms(top))} ms</span></div>${html.Html.concat(rows)}</section>
+        <section class="card pad" id="picked"><div class="row"><h2>$name</h2><span class="sub mono">trace $short, ${top.service}, ${day_time(from_ns)} UTC</span><span class="grow"></span><span class="value">$took</span></div>$warned${html.Html.concat(rows)}</section>
         """
 }
 
@@ -702,11 +760,21 @@ pub fn traces_page(site: Site, theme: str, app: str, trace: str) -> http.Respons
     let got: Option<SpanPage> = Readings.spans(SpanQuery { since: "1h", service: app.clone(), trace: "", limit: 1000 })
     let roots: Vec<SpanLine> = []
     let note: str = "Devour is not answering: no traces to show."
+    let partial: bool = false
     if got is .Some(page) {
+        partial = page.partial
         for s in page.spans {
             if s.parent_id.is_empty() && roots.len() < 30 { roots.push(s.clone()) }
         }
-        note = if roots.is_empty() { "No requests in the last hour." } else { "The newest ${roots.len()} requests of the last hour. Times in UTC." }
+        note = if roots.is_empty() && (partial || page.more) {
+            "No request among the spans Devour gave; there may be others."
+        } else if roots.is_empty() {
+            "No requests in the last hour."
+        } else if partial {
+            "${roots.len()} requests of the last hour. Times in UTC."
+        } else {
+            "The newest ${roots.len()} requests of the last hour. Times in UTC."
+        }
     }
     let picked: str = trace.clone()
     if picked.is_empty() && !roots.is_empty() { picked = roots[0].trace_id.clone() }
@@ -722,8 +790,9 @@ pub fn traces_page(site: Site, theme: str, app: str, trace: str) -> http.Respons
             """
     }
     let one: html.Html = if picked.is_empty() || got is .None { no_legend() } else { waterfall(picked) }
+    let warned: html.Html = if partial { partial_note("requests may be missing") } else { no_legend() }
     let body: html.Html = html"""
-        <div><h1>Traces</h1><p class="sub">One row per request. Pick one to see where its time went.</p></div><form class="filters" method="get" action="/traces">${app_select(site.data, app)?}<button class="act">Show</button></form>$table<p class="note">$note</p>$one
+        <div><h1>Traces</h1><p class="sub">One row per request. Pick one to see where its time went.</p></div><form class="filters" method="get" action="/traces">${app_select(site.data, app)?}<button class="act">Show</button></form>$warned$table<p class="note">$note</p>$one
         """
     shell(theme, "Vexxel traces", "Traces", 0, body)
 }

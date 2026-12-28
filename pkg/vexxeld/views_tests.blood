@@ -1,0 +1,56 @@
+/// What the pages say when Devour's answer is not whole, which a real Devour cannot be made to
+/// give on demand, and how a chart draws values that stand alone.
+namespace vexxeld
+
+/// A Devour that searched part of what it holds: nothing from the logs, and one span of a trace
+/// whose request's span is among those it left out.
+priv layer CutShort: Readings {
+    fn services(_since: str) -> Option<ServicePage> { .Some(ServicePage { services: Vec.new<ServiceNumbers>(), partial: true }) }
+    fn newest(_name: str) -> Vec<Newest> { Vec.new<Newest>() }
+    fn series(_name: str) -> SeriesPage { SeriesPage { series: Vec.new<AppSeries>(), partial: true } }
+    fn logs(_q: LogQuery) -> Option<LogPage> { .Some(LogPage { lines: Vec.new<LogLine>(), more: false, partial: true }) }
+    fn spans(q: SpanQuery) -> Option<SpanPage> {
+        let spans: Vec<SpanLine> = []
+        if !q.trace.is_empty() { spans.push(SpanLine { start_ns: "1000000", end_ns: "3000000", name: "guest.run", status: 0, service: "web", trace_id: "abc", span_id: "2", parent_id: "1", attributes: Vec.new<Field>() }) }
+        .Some(SpanPage { spans, more: false, partial: true })
+    }
+}
+
+@tag("smoke")
+test "an answer Devour stopped or cut for size is read as partial, and a limit alone is not" {
+    let stopped: LogPage = log_page_of("{\"logs\":[],\"more\":false,\"stopped_early\":true}") ?? LogPage { lines: Vec.new<LogLine>(), more: false, partial: false }
+    assert(stopped.partial)
+    let big: SpanPage = span_page_of("{\"spans\":[],\"more\":true,\"left_out_for_size\":2}") ?? SpanPage { spans: Vec.new<SpanLine>(), more: false, partial: false }
+    assert(big.partial)
+    let limited: LogPage = log_page_of("{\"logs\":[],\"more\":true}") ?? LogPage { lines: Vec.new<LogLine>(), more: false, partial: true }
+    assert(limited.more && !limited.partial)
+    let services: ServicePage = service_page_of("{\"services\":[],\"stopped_early\":true}") ?? ServicePage { services: Vec.new<ServiceNumbers>(), partial: false }
+    assert(services.partial)
+    assert(series_page_of("{\"series\":[],\"stopped_early\":true}").partial)
+}
+
+@tag("smoke")
+test "a partial answer is never shown as nothing there or as a whole trace" {
+    provide { CutShort } {
+        let trace: str = waterfall("abc").as_str().to_owned()
+        assert(trace.contains("not the whole trace"))
+        assert(trace.contains("duration unknown"))
+        let latency: str = latency_chart("web", "1h", 0, 3600000, .None, [], no_legend()).as_str().to_owned()
+        assert(latency.contains("Partial data"))
+        assert(!latency.contains("No requests in this range"))
+        let feed: str = activity().as_str().to_owned()
+        assert(feed.contains("Partial data"))
+        assert(!feed.contains("No deploys"))
+    }
+}
+
+@tag("smoke")
+test "a value with none beside it is a dot, and a gap is left open" {
+    let apart: [Option<f64>; 5] = [.Some(1.0), .None, .Some(2.0), .Some(3.0), .None]
+    let line: str = line_path(apart, 4.0)
+    let dots: str = dot_path(apart, 4.0)
+    // One dot, at the lone first value; the pair is a line that starts after the gap.
+    assert(dots.starts_with("M0.0,") && dots.split("M").len() == 2)
+    assert(line.contains("M300.0,") && line.contains("L450.0,"))
+    assert(!line.contains("L300.0,"))
+}

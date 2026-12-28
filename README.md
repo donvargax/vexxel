@@ -426,6 +426,9 @@ The memory chart covers only the last few minutes, since Devour keeps 240 points
 the latency chart draws at most the newest 1,000 spans. The pages load nothing from any other
 server: the fonts are the reader's own, and the one script is the theme buttons'.
 
+Devour gives up a search after 3 seconds and leaves results out of an answer that grows too large.
+When it says it did, the page says its data is partial.
+
 The dashboard does not show CPU, the size of an app's data, or a state for an app that stopped
 after a fault: the server does not record them. It has no deploy or rollback button, since the
 browser's session can only read.

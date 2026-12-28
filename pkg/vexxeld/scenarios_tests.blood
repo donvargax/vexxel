@@ -176,21 +176,23 @@ fn sc_id_dash_03(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Fa
     page_comes_to_say("/apps/alpha", "requests, up to")?
     bdd_at = "pkg/vexxeld/features/dashboard.feature:33: the page \"/apps/alpha\" comes to say 'class=\"bars\"'"
     page_comes_to_say("/apps/alpha", "class=\"bars\"")?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:34: the page \"/logs\" comes to say 'value=\"alpha\"'"
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:34: the page \"/apps/alpha\" comes to say 'class=\"two dot\" d=\"M'"
+    page_comes_to_say("/apps/alpha", "class=\"two dot\" d=\"M")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:35: the page \"/logs\" comes to say 'value=\"alpha\"'"
     page_comes_to_say("/logs", "value=\"alpha\"")?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:35: the page \"/logs\" comes to say \"hi ana\""
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:36: the page \"/logs\" comes to say \"hi ana\""
     page_comes_to_say("/logs", "hi ana")?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:36: the page \"/logs?q=hi+ana\" comes to say \"hi ana\""
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:37: the page \"/logs?q=hi+ana\" comes to say \"hi ana\""
     page_comes_to_say("/logs?q=hi+ana", "hi ana")?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:37: the page \"/logs?q=nothing+like+it\" comes to say \"No lines in the last 24 hours match.\""
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:38: the page \"/logs?q=nothing+like+it\" comes to say \"No lines in the last 24 hours match.\""
     page_comes_to_say("/logs?q=nothing+like+it", "No lines in the last 24 hours match.")?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:38: the page \"/logs?level=error\" comes to say \"No lines in the last 24 hours match.\""
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:39: the page \"/logs?level=error\" comes to say \"No lines in the last 24 hours match.\""
     page_comes_to_say("/logs?level=error", "No lines in the last 24 hours match.")?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:39: the page \"/traces\" comes to say \"GET /alpha/ana\""
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:40: the page \"/traces\" comes to say \"GET /alpha/ana\""
     page_comes_to_say("/traces", "GET /alpha/ana")?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:40: the page \"/traces\" comes to say \"guest.run\""
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:41: the page \"/traces\" comes to say \"guest.run\""
     page_comes_to_say("/traces", "guest.run")?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:41: the page \"/\" comes to say \"alpha deployed\""
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:42: the page \"/\" comes to say \"alpha deployed\""
     page_comes_to_say("/", "alpha deployed")?
 }
 
@@ -256,17 +258,17 @@ test "ID-DASH-03 An app's page, the logs and the traces show what its requests d
 }
 
 fn sc_id_dash_04(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:45: a running server"
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:46: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:46: \"hello\" is deployed to \"alpha\""
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:47: \"hello\" is deployed to \"alpha\""
     deployed_to("hello", "alpha")?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:47: the page \"/apps/alpha\" comes to say \"Devour is not answering\""
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:48: the page \"/apps/alpha\" comes to say \"Devour is not answering\""
     page_comes_to_say("/apps/alpha", "Devour is not answering")?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:48: the page \"/logs\" comes to say \"Devour is not answering\""
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:49: the page \"/logs\" comes to say \"Devour is not answering\""
     page_comes_to_say("/logs", "Devour is not answering")?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:49: the page \"/traces\" comes to say \"Devour is not answering\""
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:50: the page \"/traces\" comes to say \"Devour is not answering\""
     page_comes_to_say("/traces", "Devour is not answering")?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:50: the page \"/apps/nobody\" answers 404"
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:51: the page \"/apps/nobody\" answers 404"
     page_answers("/apps/nobody", 404)?
 }
 
@@ -332,15 +334,15 @@ test "ID-DASH-04 Without Devour every page says it has nothing to show [binary]"
 }
 
 fn sc_id_dash_05(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:54: a running server"
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:55: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:55: \"hello\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:56: \"hello\" is deployed to \"web\""
     deployed_to("hello", "web")?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:56: the sign-in form fits a phone"
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:57: the sign-in form fits a phone"
     sign_in_fits()?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:57: the browser signs in with the key"
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:58: the browser signs in with the key"
     signs_in()?
-    bdd_at = "pkg/vexxeld/features/dashboard.feature:58: every page comes in the theme the browser chose"
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:59: every page comes in the theme the browser chose"
     themes_served()?
 }
 
