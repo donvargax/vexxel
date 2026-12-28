@@ -6,9 +6,12 @@
 #     again.
 #   Push to main (the cd job): every test against the built programs and in process, on Linux,
 #     macOS and Windows.
-# With the repository variable CI_RUNNER set, every job runs on that runner, and cd on Linux only.
+#   Both (the image job): the container image builds and serves the README's quick start; skipped
+#     while CI_RUNNER is set.
+# With the repository variable CI_RUNNER set, every other job runs on that runner, and cd on Linux
+# only.
 # Nothing releases on its own: release.yml stays unused until a job here calls it.
-# Every job runs on the Blood version workspace.blood pins. A fake test is one that starts no
+# The ci and cd jobs run on the Blood version workspace.blood pins. A fake test is one that starts no
 # process (.github/scripts/fake-tests.sh); everything else waits for cd.
 name: CI
 
@@ -153,3 +156,15 @@ jobs:
           fi
       - name: Build and test
         run: bash .github/scripts/full-tests.sh
+
+  # The container image builds, and the README's quick start serves the sample app. Nothing is
+  # published.
+  image:
+    name: image
+    # Needs Docker, which the runners CI_RUNNER names do not have: only on GitHub's.
+    if: ${{ !vars.CI_RUNNER }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: bash .github/scripts/image-test.sh
