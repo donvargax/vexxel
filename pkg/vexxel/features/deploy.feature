@@ -1,6 +1,6 @@
 Feature: Deploying apps with the vexxel command
 
-  @ID-DEPLOY-01 @smoke
+  @ID-CLI-DEPLOY-01 @smoke
   Scenario: A folder is deployed and answers
     Given the folder of "hello" answers "one"
     When vexxel is run with "deploy @hello"
@@ -8,7 +8,7 @@ Feature: Deploying apps with the vexxel command
     And it says "deployed hello "
     And the app "hello" answers "one"
 
-  @ID-DEPLOY-02 @smoke
+  @ID-CLI-DEPLOY-02 @smoke
   Scenario: A second version is listed and rolled back
     Given the folder of "hello" answers "one"
     And vexxel is run with "deploy @hello"
@@ -24,7 +24,7 @@ Feature: Deploying apps with the vexxel command
     And it says "rolled back hello "
     And the app "hello" answers "one"
 
-  @ID-DEPLOY-03 @smoke
+  @ID-CLI-DEPLOY-03 @smoke
   Scenario: An agent reads the three commands as JSON
     Given the folder of "hello" answers "one"
     When vexxel is run with "deploy @hello --json"
@@ -40,7 +40,7 @@ Feature: Deploying apps with the vexxel command
     And it says '"schema":1,"ok":true,"app":"hello","id":"'
     And it says '"previous":"'
 
-  @ID-DEPLOY-04
+  @ID-CLI-DEPLOY-04
   Scenario: A name other than the package's
     Given the folder of "hello" answers "one"
     When vexxel is run with "deploy @hello --app=greeting"
@@ -48,7 +48,7 @@ Feature: Deploying apps with the vexxel command
     And it says "deployed greeting "
     And the app "greeting" answers "one"
 
-  @ID-DEPLOY-05
+  @ID-CLI-DEPLOY-05
   Scenario: A first deployment cannot be rolled back
     Given the folder of "hello" answers "one"
     And vexxel is run with "deploy @hello"
@@ -57,7 +57,7 @@ Feature: Deploying apps with the vexxel command
     And it says '"rule":"rollback.nothing"'
     And the app "hello" answers "one"
 
-  @ID-DEPLOY-06
+  @ID-CLI-DEPLOY-06
   Scenario: A build that fails deploys nothing
     Given the folder of "hello" does not build
     When vexxel is run with "deploy @hello --json"
@@ -66,7 +66,7 @@ Feature: Deploying apps with the vexxel command
     When vexxel is run with "list"
     Then it says "nothing is deployed"
 
-  @ID-DEPLOY-07
+  @ID-CLI-DEPLOY-07
   Scenario Outline: A command that cannot be done says why
     When vexxel is run with "<arguments>"
     Then it exits <status>

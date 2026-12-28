@@ -19,7 +19,3 @@ Commit `package.lock` and push. A compiler you do not have yet is installed with
 
 To move a pin yourself, edit it and do the same. A new compiler can change what `blood lint` and
 the generator say: read CI's output, and run `mise run generate` when the scenario tests are stale.
-
-CI also runs on the release before the pinned compiler, named in the two matrices of
-`.github/workflows/ci.yml`. Renovate does not move that one: when you move the pin, set it to the
-version you moved from.

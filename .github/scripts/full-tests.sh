@@ -20,4 +20,10 @@ for manifest in pkg/*/package.blood; do
   blood build "$entry" -o "$bins/$name$exe"
   export "$(printf %s "$name" | tr 'a-z.-' 'A-Z__')_BIN=$bins/$name$exe"
 done
+# The server scenarios' apps, and the collector they send to (Linux only).
+guests=$bins/guests
+bash "$(dirname "$0")/build-guests.sh" "$guests"
+devour=$(bash "$(dirname "$0")/fetch-devour.sh" "${DEVOUR_DIR:-$bins/devour}")
+if command -v cygpath >/dev/null; then guests=$(cygpath -m "$guests"); fi
+export GUESTS_DIR=$guests DEVOUR_BIN=$devour
 blood test ${skip[@]+"${skip[@]}"}
