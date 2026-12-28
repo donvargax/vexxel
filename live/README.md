@@ -70,7 +70,8 @@ An app is what a pushed app is (see the main README), written as two packages: `
 its logic and tests, and `NAME` is the Wasm guest around it. [`examples/greet`](examples/greet)
 is one. The split is needed because the guest's link flag breaks a test's link.
 A publish deploys as a push does, so a declared [database shape](../README.md#an-apps-data) is
-handled the same way; this has not been tried with a store app that keeps data.
+handled the same way. Tried once by hand: publishing a changed shape of a store app that had written
+a row copied the file first and kept the row. No scenario covers it.
 
 ## Who can do what
 
