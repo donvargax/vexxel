@@ -22,7 +22,7 @@ fn sc_id_live_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     file_has("apps/greet/audit.log", "deploy id=")?
 }
 
-@tag("id-live-01", "smoke", "in-process")
+@tag("id-live-01", "in-process")
 test "id-live-01 one definition changed through the server is served [in-process]" {
     let bdd_failure: str = ""
     if true {
@@ -48,7 +48,7 @@ test "id-live-01 one definition changed through the server is served [in-process
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
-@tag("id-live-01", "smoke", "binary")
+@tag("id-live-01", "binary")
 test "id-live-01 one definition changed through the server is served [binary]" {
     let bdd_failure: str = ""
     if true {

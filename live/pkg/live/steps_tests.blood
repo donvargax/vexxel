@@ -149,7 +149,9 @@ pub fn stop_built(pid: std.sync.Shared<std.sync.Mutex<Map<str, str>>>) needs { s
 pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>>): Driver needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Process, std.sys.Clock, http.HostLookup } {
     fn start() fails { bdd.Failed } {
         let cmd: std.sys.Command = std.sys.command(bin)
-        for a in ["serve", "--data", "$root/data", "--compiler", compiler.clone(), "--public", "127.0.0.1:0", "--control", "127.0.0.1:0"] { cmd.args.push(a.clone()) }
+        for a in ["serve", "--data", "data", "--compiler", compiler.clone(), "--public", "127.0.0.1:0", "--control", "127.0.0.1:0"] { cmd.args.push(a.clone()) }
+        // A relative data folder, as the README's: the compiler needs it made absolute.
+        std.sys.in_dir(mut cmd, root.clone())
         let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
             stdin: std.sys.StdinMode.Null,
             stdout: std.sys.Stream.Null,

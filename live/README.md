@@ -31,6 +31,19 @@ a Blood workspace cannot hold folders outside its own. Run it again after an edi
 Every act is `POST /control/more/{op}` on the control door, over HTTPS with the shared key
 (`Authorization: Bearer ...`, the key is in `DATA/key`).
 
+From the repository's folder, with a server started as above on `./data`:
+
+```sh
+{ printf 'Authorization: Bearer '; cat data/key; } > data/header
+live() { curl --cacert data/tls/ca.pem -H @data/header --data-binary "$2" "https://127.0.0.1:8081/control/more/$1"; }
+live import '{"app":"","file":"","label":"","dir":"'"$PWD"'/live/examples/greet"}'
+live deploy '{"app":"greet","file":"","label":"","dir":""}'
+change='{"base":"","targets":["greetcore"],"ops":[{"kind":"update","file":"greetcore/text.blood","label":"pub fn greeting","after":"","text":"pub fn greeting() -> str { \"hello there, \" }\n"}]}'
+live try "$change"
+live publish "$change"
+curl http://127.0.0.1:8080/greet/ana     # hello there, ana
+```
+
 | `op` | Body | Does |
 | --- | --- | --- |
 | `import` | `{"app":"","file":"","label":"","dir":"/path/on/the/server"}` | Reads a workspace of apps into the store. This is how apps are created. |
@@ -41,19 +54,15 @@ Every act is `POST /control/more/{op}` on the control door, over HTTPS with the 
 | `try` | a change, below | Checks the change and runs the tests of `targets`, privately. Nothing is published. |
 | `publish` | a change | Applies all of it or none, then builds and deploys each app it touches. |
 
-A change is the same body for `try` and `publish`, so what passed is what gets published:
-
-```json
-{"base": "", "targets": ["greetcore"], "ops": [{"kind": "update", "file": "greetcore/text.blood",
-  "label": "pub fn greeting", "after": "", "text": "pub fn greeting() -> str { \"hi, \" }\n"}]}
-```
+A change is the same body for `try` and `publish`, so what passed is what gets published. `publish` checks the
+whole program but runs no tests, and does not ask whether the change was tried: run `try` first.
 
 `kind` is `create`, `update` or `delete` (and `after` places a new definition). `base` is the
 revision the change was written against, or `""` for the head. A stale write to the same
 definition is refused with 409 and what the definition holds now. A change that fails the check
 is refused with 409, and the store and what is served stay as they were.
 
-Roll back and list with the server's own `vexxel rollback APP` and `vexxel list`.
+Roll back and list as for any app: `vexxel rollback APP` and `vexxel list` (see the main README).
 
 An app is what a pushed app is (see the main README), written as two packages: `NAMEcore` holds
 its logic and tests, and `NAME` is the Wasm guest around it. [`examples/greet`](examples/greet)
