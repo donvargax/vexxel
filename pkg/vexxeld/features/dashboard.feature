@@ -31,6 +31,7 @@ Feature: The dashboard shows each app, its logs and its traces from Devour
     And the page "/apps/alpha" comes to say "Serving"
     And the page "/apps/alpha" comes to say "requests, up to"
     And the page "/apps/alpha" comes to say 'class="bars"'
+    And the page "/apps/alpha" comes to say 'class="two dot" d="M'
     And the page "/logs" comes to say 'value="alpha"'
     And the page "/logs" comes to say "hi ana"
     And the page "/logs?q=hi+ana" comes to say "hi ana"

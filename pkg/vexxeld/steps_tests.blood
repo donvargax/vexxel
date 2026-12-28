@@ -343,21 +343,22 @@ pub layer MemorySink(reachable: bool): Sink, Collected, Readings {
         })
     }
 
-    fn services(_since: str) -> Option<Vec<ServiceNumbers>> {
+    fn services(_since: str) -> Option<ServicePage> {
         if !reachable { return .None }
-        .Some(std.sync.Shared.with_mutex<Vec<Posted>, Vec<ServiceNumbers>>(all, |mut v: Vec<Posted>| -> Vec<ServiceNumbers> { services_sent(v.view_of()) }))
+        let services: Vec<ServiceNumbers> = std.sync.Shared.with_mutex<Vec<Posted>, Vec<ServiceNumbers>>(all, |mut v: Vec<Posted>| -> Vec<ServiceNumbers> { services_sent(v.view_of()) })
+        .Some(ServicePage { services, partial: false })
     }
 
     fn newest(name: str) -> Vec<Newest> {
         std.sync.Shared.with_mutex<Vec<Posted>, Vec<Newest>>(all, |mut v: Vec<Posted>| -> Vec<Newest> { newest_sent(v.view_of(), name) })
     }
 
-    fn series(name: str) -> Vec<AppSeries> {
+    fn series(name: str) -> SeriesPage {
         let out: Vec<AppSeries> = []
         for n in std.sync.Shared.with_mutex<Vec<Posted>, Vec<Newest>>(all, |mut v: Vec<Posted>| -> Vec<Newest> { newest_sent(v.view_of(), name) }) {
             out.push(AppSeries { app: n.app.clone(), points: [(n.at_ms, n.value)] })
         }
-        out
+        SeriesPage { series: out, partial: false }
     }
 
     fn logs(q: LogQuery) -> Option<LogPage> {
@@ -377,7 +378,7 @@ pub layer MemorySink(reachable: bool): Sink, Collected, Readings {
             }
             lines.push(line)
         }
-        .Some(LogPage { lines, more })
+        .Some(LogPage { lines, more, partial: false })
     }
 
     fn spans(q: SpanQuery) -> Option<SpanPage> {
@@ -390,7 +391,7 @@ pub layer MemorySink(reachable: bool): Sink, Collected, Readings {
             if !q.trace.is_empty() && span.trace_id != q.trace { continue }
             if spans.len() < q.limit { spans.push(span) }
         }
-        .Some(SpanPage { spans, more: false })
+        .Some(SpanPage { spans, more: false, partial: false })
     }
 }
 

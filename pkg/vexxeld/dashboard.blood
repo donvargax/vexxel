@@ -20,7 +20,8 @@ pub struct AppRow {
 }
 
 @derive(std.Json)
-pub struct Overview { pub devour: str, pub apps: Vec<AppRow> }
+/// `partial` is Devour saying it did not finish counting the requests.
+pub struct Overview { pub devour: str, pub partial: bool, pub apps: Vec<AppRow> }
 
 /// The series' point for `app`, if it is under 10 s old.
 priv fn live(all: [Newest], app: str, now_ms: f64) -> Option<Newest> {
@@ -37,9 +38,14 @@ priv fn value_of(all: [Newest], app: str, now_ms: f64) -> Option<f64> {
 
 /// Every deployed app, whether or not Devour has heard of it, over the last `since`.
 pub fn overview(data: str, since: str) -> Overview needs { Readings, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
-    let answered: Option<Vec<ServiceNumbers>> = Readings.services(since)
+    let answered: Option<ServicePage> = Readings.services(since)
     let state: str = if answered is .None { "unreachable" } else { "ok" }
-    let services: Vec<ServiceNumbers> = answered ?? Vec.new<ServiceNumbers>()
+    let services: Vec<ServiceNumbers> = []
+    let partial: bool = false
+    if answered is .Some(page) {
+        services = page.services.clone()
+        partial = page.partial
+    }
     // A Devour that did not answer is not asked again: each question waits up to 2 s, and the
     // control door answers one request at a time.
     let fuel: Vec<Newest> = []
@@ -55,7 +61,7 @@ pub fn overview(data: str, since: str) -> Overview needs { Readings, std.sys.Fs,
     for app in apps.deployed(data)? {
         let row: AppRow = AppRow { app: app.clone(), requests: .None, failed: .None, per_second: .None, p50_ms: .None, p95_ms: .None, fuel_per_second: .None, busy_ms_per_second: .None, memory_peak_kib: .None, slots: Vec.new<u64>() }
         // Its counters arrive and Devour has no request of it in the last minute: a measured zero.
-        if state == "ok" && live(fuel.view_of(), app, now_ms) is .Some(_) {
+        if state == "ok" && !partial && live(fuel.view_of(), app, now_ms) is .Some(_) {
             row.requests = .Some(0)
             row.failed = .Some(0)
             row.per_second = .Some(0.0)
@@ -75,6 +81,6 @@ pub fn overview(data: str, since: str) -> Overview needs { Readings, std.sys.Fs,
         if value_of(memory.view_of(), app, now_ms) is .Some(v) { row.memory_peak_kib = .Some(v / 1024.0) }
         rows.push(move row)
     }
-    Overview { devour: state, apps: rows }
+    Overview { devour: state, partial, apps: rows }
 }
 

@@ -27,11 +27,24 @@ pub fn line_path(values: [Option<f64>], top: f64) -> str {
         if values[i] is .Some(v) {
             let x: str = tenths(x_of(i, values.len()))
             let y: str = tenths(y_of(v, top))
-            // A point alone still shows.
-            if drawing { out.push("L$x,$y ") } else { out.push("M$x,$y h0.1 ") }
+            if drawing { out.push("L$x,$y ") } else { out.push("M$x,$y ") }
             drawing = true
         } else {
             drawing = false
+        }
+    }
+    out
+}
+
+/// A round dot for each value with none beside it, which a line cannot show. It is a path with no
+/// length: with round ends and a stroke that does not stretch, it is a circle of the stroke's width.
+pub fn dot_path(values: [Option<f64>], top: f64) -> str {
+    let out: str = ""
+    for i in 0..values.len() {
+        if values[i] is .Some(v) {
+            let before: bool = i > 0 && values[i - 1] is .Some(_)
+            let after: bool = i + 1 < values.len() && values[i + 1] is .Some(_)
+            if !before && !after { out.push("M${tenths(x_of(i, values.len()))},${tenths(y_of(v, top))}h0 ") }
         }
     }
     out
@@ -73,6 +86,11 @@ pub fn plot(label: str, scale: str, marks: [f64], body: str) -> html.Html {
 
 /// The line of one series, in the colour `class` names.
 pub fn drawn(class: str, d: str) -> str { "<path class=\"$class\" d=\"$d\"/>" }
+
+/// A series' line and the dots of its lone values.
+pub fn traced(class: str, values: [Option<f64>], top: f64) -> str {
+    "${drawn(class, line_path(values, top))}${drawn("$class dot", dot_path(values, top))}"
+}
 
 pub fn nothing_to_draw(why: str) -> html.Html {
     html"""

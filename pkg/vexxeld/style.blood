@@ -30,6 +30,7 @@ priv const LAYOUT: str = """
     h1{font-size:30px;line-height:1.15;overflow-wrap:anywhere}h2{font-size:16px}
     p{margin:0}.sub,.small{color:var(--muted)}.small{font-size:12px}
     .note{color:var(--muted);font-size:13px}
+    .partial{color:var(--warn);font-weight:600;font-size:13px}
     .mono{font-family:var(--mono);font-size:13px}
     .card{background:var(--surface);border:1px solid var(--line);border-radius:10px;min-width:0}
     .pad{padding:18px 20px}
@@ -66,10 +67,11 @@ priv const LAYOUT: str = """
     .key{display:inline-block;width:14px;border-top:2px solid var(--s1);vertical-align:middle;margin-right:6px}
     .key.two{border-color:var(--s2)}.key.cap{border-top:2px dashed var(--warn)}
     .plot{position:relative}
-    .plot svg{width:100%;height:160px;display:block}
+    .plot svg{width:100%;height:160px;display:block;overflow:visible}
     .plot path,.plot line{fill:none;stroke-width:2;vector-effect:non-scaling-stroke}
     .plot .grid{stroke:var(--grid);stroke-width:1}
     .plot .one{stroke:var(--s1)}.plot .two{stroke:var(--s2)}
+    .plot .dot{stroke-linecap:round}.plot .two.dot{stroke-width:10}.plot .one.dot{stroke-width:6}
     .plot .bars{fill:var(--s1);stroke:none}.plot .fails{fill:var(--bad);stroke:none}
     .plot .cap{stroke:var(--warn);stroke-width:1.5;stroke-dasharray:6 4}
     .plot .mark{stroke:var(--muted);stroke-width:1;stroke-dasharray:4 4}
