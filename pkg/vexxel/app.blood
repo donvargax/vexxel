@@ -4,10 +4,10 @@
 namespace vexxel
 
 priv const VERSION: str = "vexxel 0.1.0"
-priv const DEFAULT_SERVER: str = "http://127.0.0.1:8081"
-priv const USAGE_TEXT: str = "usage: vexxel deploy FOLDER [--app NAME]\n       vexxel list\n       vexxel rollback APP\n\ndeploy    builds the Blood package in FOLDER and serves it under its package name\nlist      shows each app, what it serves now and what it served before\nrollback  serves an app's previous deployment again\n\n--app NAME    deploy under NAME instead of the package's name\n--server URL  the control door (default: VEXXEL_SERVER, else http://127.0.0.1:8081)\n--json        one JSON object for scripts and agents, on stdout\n--help, --version\n\n--json: {\"schema\":1,\"ok\":true,...} with app, id and previous (deploy, rollback) or\napps (list); on failure \"ok\":false and problems with rule, message, fix and exit.\nExit codes: 0 done, 1 refused or the build failed, 75 try again, 80 a bad command\nline or folder, 81 unknown command, 82 blood or a Vexxel is missing, 100 internal.\n\nexample: vexxel deploy examples/hello --json\n         vexxel rollback hello"
+priv const DEFAULT_SERVER: str = "https://127.0.0.1:8081"
+priv const USAGE_TEXT: str = "usage: vexxel deploy FOLDER [--app NAME]\n       vexxel list\n       vexxel rollback APP\n\ndeploy    builds the Blood package in FOLDER and serves it under its package name\nlist      shows each app, what it serves now and what it served before\nrollback  serves an app's previous deployment again\n\n--app NAME    deploy under NAME instead of the package's name\n--server URL  the control door (default: VEXXEL_SERVER, else https://127.0.0.1:8081)\n--key-file FILE  holds the server's shared key (default: VEXXEL_KEY_FILE)\n--ca FILE     trust the certificate that signed the server's (default: VEXXEL_CA,\n              else the system's roots)\n--json        one JSON object for scripts and agents, on stdout\n--help, --version\n\n--json: {\"schema\":1,\"ok\":true,...} with app, id and previous (deploy, rollback) or\napps (list); on failure \"ok\":false and problems with rule, message, fix and exit.\nExit codes: 0 done, 1 refused or the build failed, 75 try again, 80 a bad command\nline or folder, 81 unknown command, 82 blood or a Vexxel is missing, 100 internal.\n\nexample: vexxel deploy examples/hello --json\n         vexxel rollback hello"
 
-priv struct Line { words: Vec<str>, app: str, server: str, json: bool }
+priv struct Line { words: Vec<str>, app: str, server: str, key_file: str, ca: str, json: bool }
 
 @derive(std.Json)
 priv struct MovedOut { schema: u64, ok: bool, app: str, id: str, previous: str }
@@ -15,7 +15,7 @@ priv struct MovedOut { schema: u64, ok: bool, app: str, id: str, previous: str }
 @derive(std.Json)
 priv struct AppsOut { schema: u64, ok: bool, apps: Vec<App> }
 
-pub fn run(args: [str]) -> u8 needs { Door, Builder, std.sys.Env, std.sys.Stdio } {
+pub fn run(args: [str]) -> u8 needs { Door, Builder, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let json: bool = has(args, "--json")
     try {
         try {
@@ -44,7 +44,7 @@ priv fn has(args: [str], flag: str) -> bool {
     false
 }
 
-priv fn perform(args: [str]) needs { Door, Builder, std.sys.Env, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+priv fn perform(args: [str]) needs { Door, Builder, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     if has(args, "--help") || has(args, "-h") || (args.len() > 0 && args[0] == "help") {
         std.sys.Stdio.write_out("$USAGE_TEXT\n")?
         return
@@ -63,26 +63,38 @@ priv fn perform(args: [str]) needs { Door, Builder, std.sys.Env, std.sys.Stdio }
     if line.words.len() < operands + 1 { fail usage("args.missing", "$command needs an argument") }
     if line.words.len() > operands + 1 { fail usage("args.invalid", "unexpected argument: ${line.words[operands + 1]}") }
     if !line.app.is_empty() && command != "deploy" { fail usage("flags.unknown", "$command takes no --app") }
+    let to: Target = target(line)?
     if command == "list" {
-        show_apps(Door.apps(line.server)?, line.json)?
+        show_apps(Door.apps(to)?, line.json)?
     } else if command == "rollback" {
         let app: str = line.words[1].clone()
         check_name(app)?
-        let moved: Moved = Door.rollback(line.server, app)?
+        let moved: Moved = Door.rollback(to, app)?
         show_moved(moved, "rolled back", "was", line.json)?
     } else {
         if !line.app.is_empty() { check_name(line.app)? }
         let built: Built = Builder.build(line.words[1])?
         let app: str = if line.app.is_empty() { built.app.clone() } else { line.app.clone() }
         check_name(app)?
-        let moved: Moved = Door.deploy(line.server, app, built.artifact)?
+        let moved: Moved = Door.deploy(to, app, built.artifact)?
         show_moved(moved, "deployed", "previous", line.json)?
     }
 }
 
+/// The door the line names, with the key read from its file.
+priv fn target(line: Line) -> Target needs { std.sys.Fs } fails { Refused } {
+    let key: str = ""
+    if !line.key_file.is_empty() {
+        key = try { std.sys.Fs.read_text(line.key_file)?.trim().clone() } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => { fail refused("key.unreadable", "cannot read ${line.key_file}", "Point --key-file at a file holding the server's key.", bdd.exitcode.USAGE) }
+        }
+    }
+    Target { server: line.server.clone(), key, ca: line.ca.clone() }
+}
+
 /// Flags in any position, as `--flag value` or `--flag=value`; `--` ends them.
 priv fn parse(args: [str]) -> Line needs { std.sys.Env } fails { Refused } {
-    let line: Line = Line { words: Vec.new<str>(), app: "", server: "", json: false }
+    let line: Line = Line { words: Vec.new<str>(), app: "", server: "", key_file: "", ca: "", json: false }
     let flags: bool = true
     let i: u64 = 0
     while i < args.len() {
@@ -94,15 +106,22 @@ priv fn parse(args: [str]) -> Line needs { std.sys.Env } fails { Refused } {
             flags = false
         } else if args[i] == "--json" {
             line.json = true
-        } else if flag == "--app" || flag == "--server" {
-            let value: str = flag_value(args, mut i, flag)?
-            if flag == "--app" { set_once(mut line.app, value, flag)? } else { set_once(mut line.server, value, flag)? }
+        } else if flag == "--app" {
+            set_once(mut line.app, flag_value(args, mut i, flag)?, flag)?
+        } else if flag == "--server" {
+            set_once(mut line.server, flag_value(args, mut i, flag)?, flag)?
+        } else if flag == "--key-file" {
+            set_once(mut line.key_file, flag_value(args, mut i, flag)?, flag)?
+        } else if flag == "--ca" {
+            set_once(mut line.ca, flag_value(args, mut i, flag)?, flag)?
         } else {
             fail usage("flags.unknown", "unknown flag: ${args[i]}")
         }
         i = i + 1
     }
     if line.server.is_empty() { line.server = std.sys.Env.var_non_empty("VEXXEL_SERVER") ?? DEFAULT_SERVER.clone() }
+    if line.key_file.is_empty() { line.key_file = std.sys.Env.var_non_empty("VEXXEL_KEY_FILE") ?? "" }
+    if line.ca.is_empty() { line.ca = std.sys.Env.var_non_empty("VEXXEL_CA") ?? "" }
     while line.server.ends_with("/") { line.server = line.server[0..line.server.len() - 1].clone() }
     line
 }

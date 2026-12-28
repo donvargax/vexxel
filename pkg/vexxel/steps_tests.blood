@@ -4,6 +4,8 @@ namespace vexxel
 
 pub service Driver {
     fn folder(name: str, answer: str) fails { bdd.Failed }
+    /// A file `@NAME` holding `text`.
+    fn file(name: str, text: str) fails { bdd.Failed }
     /// Runs the command; a word `@NAME` stands for the folder of NAME.
     fn run_with(args: str) fails { bdd.Failed }
     fn status() -> u64
@@ -51,10 +53,21 @@ priv fn words(args: str, root: str) -> Vec<str> {
     out
 }
 
-pub layer InProcess: Driver needs { World, Door, Builder, std.sys.Env, std.sys.Stdio, std.sys.Stdio.CaptureControl } {
+priv fn put_file(path: str, text: str) needs { std.sys.Fs } fails { bdd.Failed } {
+    try {
+        std.sys.Fs.make_dir_all("/fake")?
+        std.sys.write_text(path, text)?
+    } catch { std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot write $path" } } }
+}
+
+pub layer InProcess: Driver needs { World, Door, Builder, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl } {
     let seen: std.sync.Shared<std.sync.Mutex<Seen>> = new_seen()
+    fn file(name: str, text: str) fails { bdd.Failed } { put_file("/fake/$name", text)? }
     fn folder(name: str, answer: str) fails { bdd.Failed } { World.put_folder(name, answer) }
     fn run_with(args: str) fails { bdd.Failed } {
+        // As an operator would: the key's file named in the environment.
+        put_file("/fake/key", "$FAKE_KEY\n")?
+        std.sys.Env.Test.set("VEXXEL_KEY_FILE", "/fake/key")
         let status: u8 = run(words(args, "/fake"))
         try {
             let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
@@ -70,7 +83,17 @@ pub layer InProcess: Driver needs { World, Door, Builder, std.sys.Env, std.sys.S
 }
 
 /// A `vexxeld` of the scenario's own, on ports the system picks.
-pub linear struct Server { child: std.sys.IoChild, public: str, control: str }
+pub linear struct Server { child: std.sys.IoChild, public: str, control: str, data: str }
+
+/// The server with its key and the certificate it made.
+pub fn target_of(server: Server) -> Target needs { std.sys.Fs } fails { bdd.Failed } {
+    try {
+        let key: str = std.sys.Fs.read_text("${server.data}/key")?.trim().clone()
+        Target { server: server.control.clone(), key, ca: "${server.data}/tls/ca.pem" }
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => { fail bdd.Failed { msg: "the server has no key" } }
+    }
+}
 
 pub fn temp_dir() -> std.test.TempDir needs { std.sys.Env, std.sys.Fs } fails { bdd.Failed } {
     try { std.r#test.TempDir.with_prefix("vexxel-test-")? } catch {
@@ -79,19 +102,22 @@ pub fn temp_dir() -> std.test.TempDir needs { std.sys.Env, std.sys.Fs } fails { 
 }
 
 /// The line the server prints when it listens, or what it said before it gave up.
-priv fn first_line(mut child: std.sys.IoChild) -> str {
+priv fn start_line(mut child: std.sys.IoChild) -> str {
     let heard: std.bytes.Bytes = std.bytes.Bytes.new()
-    let line: str = ""
-    while !line.contains("\n") {
+    let said: str = ""
+    while true {
+        for line in said.split("\n") {
+            if line.starts_with("vexxeld: public ") && said.ends_with("\n") { return line.trim().clone() }
+        }
         let got: u64 = try { child.read_stderr_within(mut heard, 20_000_000_000)? } catch {
             std.sys.IoError { kind, .. } => { return "cannot read its output: ${std.text.show(kind)}" }
         }
         if got == 0 { break }
-        line = try { std.text.from_utf8_slice(heard.view_of())? } catch {
+        said = try { std.text.from_utf8_slice(heard.view_of())? } catch {
             std.Malformed { .. } => { return "its output is not text" }
         }
     }
-    line.trim().clone()
+    said.trim().clone()
 }
 
 pub fn start_server(bin: str, data: str) -> Server needs { std.sys.Process } fails { bdd.Failed } {
@@ -102,17 +128,17 @@ pub fn start_server(bin: str, data: str) -> Server needs { std.sys.Process } fai
     let child: std.sys.IoChild = try { std.sys.spawn_io(command, std.sys.SpawnOptions.piped())? } catch {
         std.sys.IoError { kind, .. } => { fail bdd.Failed { msg: "cannot start vexxeld: ${std.text.show(kind)}" } }
     }
-    let line: str = first_line(mut child)
+    let line: str = start_line(mut child)
     let parts: Vec<str> = line.split(" ")
     if parts.len() < 5 || parts[1] != "public" || parts[3] != "control" {
         std.sys.IoChild.abort(move child)
         fail bdd.Failed { msg: "vexxeld did not start: $line" }
     }
-    Server { child, public: parts[2].clone(), control: parts[4].clone() }
+    Server { child, public: parts[2].clone(), control: parts[4].clone(), data: data.clone() }
 }
 
 pub fn stop_server(move server: Server) needs { std.sys.Process } {
-    let Server { child, public: _, control: _ } = move server
+    let Server { child, public: _, control: _, data: _ } = move server
     std.sys.IoChild.abort(move child)
 }
 
@@ -144,6 +170,9 @@ priv fn get(url: str) -> str needs { http.Client } fails { bdd.Failed } {
 
 pub layer Binary(move bin: str, move root: str, move public: str, move control: str): Driver needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let seen: std.sync.Shared<std.sync.Mutex<Seen>> = new_seen()
+    fn file(name: str, text: str) fails { bdd.Failed } {
+        try { std.sys.write_text("$root/$name", text)? } catch { std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot write $name" } } }
+    }
     fn folder(name: str, answer: str) fails { bdd.Failed } {
         write_guest("$root/$name", name, answer)?
     }
@@ -152,9 +181,12 @@ pub layer Binary(move bin: str, move root: str, move public: str, move control: 
         for arg in words(args, root) { command.args.push(arg.clone()) }
         let env: Vec<str> = Vec.new<str>()
         for (key, value) in std.sys.Env.vars() {
-            if key != "VEXXEL_SERVER" { env.push("$key=$value") }
+            if !key.starts_with("VEXXEL_") { env.push("$key=$value") }
         }
+        // The server's data folder is beside the folders that are deployed.
         env.push("VEXXEL_SERVER=${control}")
+        env.push("VEXXEL_KEY_FILE=$root/data/key")
+        env.push("VEXXEL_CA=$root/data/tls/ca.pem")
         command.env = .Some(env)
         let out: std.sys.Output = try { std.sys.Process.run_status(command)? } catch {
             std.sys.IoError { kind, .. } => { fail bdd.Failed { msg: "cannot run vexxel: ${std.text.show(kind)}" } }
@@ -175,7 +207,7 @@ pub fn built(variable: str) -> str needs { std.sys.Env } fails { bdd.Failed } {
 }
 
 // @driver in-process
-// provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld }
+// provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld }
 // provide { InProcess }
 // @end
 
@@ -219,4 +251,9 @@ pub fn says(line: str) needs { Driver } fails { bdd.Failed } {
 /// @step the app {string} answers {string}
 pub fn app_answers(app: str, answer: str) needs { Driver } fails { bdd.Failed } {
     bdd.expect_eq("the answer of $app", Driver.answer_of(app)?, answer)?
+}
+
+/// @step the file {string} holds {string}
+pub fn file_holds(name: str, text: str) needs { Driver } fails { bdd.Failed } {
+    Driver.file(name, text)?
 }

@@ -66,6 +66,16 @@ Feature: Deploying apps with the vexxel command
     When vexxel is run with "list"
     Then it says "nothing is deployed"
 
+  @ID-CLI-DEPLOY-08 @smoke
+  Scenario: Without the shared key nothing is deployed
+    Given the folder of "hello" answers "one"
+    And the file "wrong" holds "nope"
+    When vexxel is run with "deploy @hello --key-file @wrong --json"
+    Then it exits 1
+    And it says '"rule":"key.refused"'
+    When vexxel is run with "list"
+    Then it says "nothing is deployed"
+
   @ID-CLI-DEPLOY-07
   Scenario Outline: A command that cannot be done says why
     When vexxel is run with "<arguments>"
@@ -75,7 +85,9 @@ Feature: Deploying apps with the vexxel command
     Examples:
       | arguments                             | status | line                        |
       | rollback ghost --json                 | 1      | app.unknown                 |
-      | list --server http://127.0.0.1:1      | 75     | cannot reach                |
+      | list --server https://127.0.0.1:1     | 75     | cannot reach                |
+      | list --server http://127.0.0.1:1      | 80     | is not HTTPS                |
+      | list --key-file /nowhere --json       | 80     | key.unreadable              |
       | deploy /nowhere --json                | 80     | folder.invalid              |
       | rollback Bad_Name --json              | 80     | app.name-invalid            |
       | deploy --json                         | 80     | args.missing                |

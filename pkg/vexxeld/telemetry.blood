@@ -8,7 +8,7 @@ namespace vexxeld
 @derive(Copy, Eq)
 pub enum Delivery { Taken, Later, Refused }
 
-/// Where OTLP requests go: `signal` is `logs` or `traces`.
+/// Where OTLP requests go: `signal` is `logs` or `traces`, in protobuf, or `metrics`, in JSON.
 pub shareable service Sink {
     fn post(signal: str, body: [u8]) -> Delivery
 }
@@ -17,7 +17,8 @@ pub shareable service Sink {
 /// wait on a silent collector.
 priv fn status_of(url: str, signal: str, body: [u8]) -> u16 needs { http.Client } fails { http.InvalidHeader, http.ClientError } {
     let limit: http.ClientTimeout = http.ClientTimeout { connect_ms: 5000, headers_ms: 5000, total_ms: 5000, idle_ms: 5000 }
-    let req = http.ClientRequest.post("$url/v1/$signal").with_header("Content-Type", "application/x-protobuf")?.with_bytes_body(body.to_vec()).with_timeout(limit)
+    let kind: str = if signal == "metrics" { "application/json" } else { "application/x-protobuf" }
+    let req = http.ClientRequest.post("$url/v1/$signal").with_header("Content-Type", kind)?.with_bytes_body(body.to_vec()).with_timeout(limit)
     let response = http.Client.open(req)?
     let (status, _headers, handle) = http.OpenedResponse.into_parts(move response)
     http.Client.close_body_quiet(move handle)
@@ -106,12 +107,28 @@ pub fn deliver(mut waiting: std.VecDeque<Batch>) needs { Stats, Sink } {
     Stats.waiting(records)
 }
 
-/// Sends every 200 ms until `stop`, then drains once more and tries for 2 s.
+/// The counters are totals, so a push that is lost is made good by the next one.
+pub fn push_counters(began_ns: u64) needs { Stats, Sink, std.sys.Clock } {
+    let body: str = Stats.otlp(began_ns, wall_ns())
+    if !body.is_empty() { let _ = Sink.post("metrics", std.bytes.of_str(body).view_of()) }
+}
+
+priv fn wall_ns() -> u64 needs { std.sys.Clock } {
+    let wall: i64 = std.sys.Clock.wall().ns
+    if wall < 0 { 0 } else { wall.to_u64() }
+}
+
+/// Sends every 200 ms, and the counters every second, until `stop`, then drains once more and
+/// tries for 2 s.
 pub fn export_loop(buf: log.Ring.Buffer, stop: std.sync.WaitFlag) needs { Stats, Sink, std.sys.Clock, std.sys.Stdio } {
     let waiting: std.VecDeque<Batch> = std.VecDeque.new<Batch>()
+    let began: u64 = wall_ns()
+    let ticks: u64 = 0
     while !stop.wait_timeout(200000000) {
         encode(buf, mut waiting)
         deliver(mut waiting)
+        ticks += 1
+        if ticks % 5 == 0 { push_counters(began) }
     }
     encode(buf, mut waiting)
     let deadline: u64 = std.sys.Clock.now() + 2000000000

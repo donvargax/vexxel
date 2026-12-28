@@ -18,7 +18,7 @@ fn sc_id_cli_deploy_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-CLI-DEPLOY-01 A folder is deployed and answers [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_01(mut bdd_at)? } catch {
@@ -94,7 +94,7 @@ fn sc_id_cli_deploy_02(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-CLI-DEPLOY-02 A second version is listed and rolled back [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_02(mut bdd_at)? } catch {
@@ -170,7 +170,7 @@ fn sc_id_cli_deploy_03(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-CLI-DEPLOY-03 An agent reads the three commands as JSON [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_03(mut bdd_at)? } catch {
@@ -230,7 +230,7 @@ fn sc_id_cli_deploy_04(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-CLI-DEPLOY-04 A name other than the package's [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_04(mut bdd_at)? } catch {
@@ -292,7 +292,7 @@ fn sc_id_cli_deploy_05(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-CLI-DEPLOY-05 A first deployment cannot be rolled back [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_05(mut bdd_at)? } catch {
@@ -354,7 +354,7 @@ fn sc_id_cli_deploy_06(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-CLI-DEPLOY-06 A build that fails deploys nothing [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_06(mut bdd_at)? } catch {
@@ -397,12 +397,76 @@ test "ID-CLI-DEPLOY-06 A build that fails deploys nothing [binary]" {
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
-fn sc_id_cli_deploy_07_r1(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxel/features/deploy.feature:71: vexxel is run with \"rollback ghost --json\""
-    run_with("rollback ghost --json")?
-    bdd_at = "pkg/vexxel/features/deploy.feature:72: it exits 1"
+fn sc_id_cli_deploy_08(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxel/features/deploy.feature:71: the folder of \"hello\" answers \"one\""
+    folder_answers("hello", "one")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:72: the file \"wrong\" holds \"nope\""
+    file_holds("wrong", "nope")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:73: vexxel is run with \"deploy @hello --key-file @wrong --json\""
+    run_with("deploy @hello --key-file @wrong --json")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:74: it exits 1"
     exits(1)?
-    bdd_at = "pkg/vexxel/features/deploy.feature:73: it says \"app.unknown\""
+    bdd_at = "pkg/vexxel/features/deploy.feature:75: it says '\"rule\":\"key.refused\"'"
+    says("\"rule\":\"key.refused\"")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:76: vexxel is run with \"list\""
+    run_with("list")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:77: it says \"nothing is deployed\""
+    says("nothing is deployed")?
+}
+
+@tag("id-cli-deploy-08", "smoke", "in-process")
+test "ID-CLI-DEPLOY-08 Without the shared key nothing is deployed [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
+            provide { InProcess } {
+                let bdd_at: str = ""
+                try { sc_id_cli_deploy_08(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-cli-deploy-08", "smoke", "binary")
+test "ID-CLI-DEPLOY-08 Without the shared key nothing is deployed [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                let bin: str = built("VEXXEL_BIN")?
+                let server_bin: str = built("VEXXELD_BIN")?
+                let dir: std.test.TempDir = temp_dir()?
+                defer std.r#test.TempDir.close_quiet(move dir)
+                let server: Server = start_server(server_bin, std.path.join(dir.path(), "data"))?
+                defer stop_server(move server)
+                provide { Binary(move bin, dir.path().clone(), server.public.clone(), server.control.clone()) } {
+                    if false { let _ = main() }
+                    let bdd_at: str = ""
+                    try { sc_id_cli_deploy_08(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_cli_deploy_07_r1(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxel/features/deploy.feature:81: vexxel is run with \"rollback ghost --json\""
+    run_with("rollback ghost --json")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:82: it exits 1"
+    exits(1)?
+    bdd_at = "pkg/vexxel/features/deploy.feature:83: it says \"app.unknown\""
     says("app.unknown")?
 }
 
@@ -410,7 +474,7 @@ fn sc_id_cli_deploy_07_r1(mut bdd_at: str) needs { Driver } fails { bdd.Failed }
 test "ID-CLI-DEPLOY-07-r1 A command that cannot be done says why [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_07_r1(mut bdd_at)? } catch {
@@ -454,11 +518,11 @@ test "ID-CLI-DEPLOY-07-r1 A command that cannot be done says why [binary]" {
 }
 
 fn sc_id_cli_deploy_07_r2(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxel/features/deploy.feature:71: vexxel is run with \"list --server http://127.0.0.1:1\""
-    run_with("list --server http://127.0.0.1:1")?
-    bdd_at = "pkg/vexxel/features/deploy.feature:72: it exits 75"
+    bdd_at = "pkg/vexxel/features/deploy.feature:81: vexxel is run with \"list --server https://127.0.0.1:1\""
+    run_with("list --server https://127.0.0.1:1")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:82: it exits 75"
     exits(75)?
-    bdd_at = "pkg/vexxel/features/deploy.feature:73: it says \"cannot reach\""
+    bdd_at = "pkg/vexxel/features/deploy.feature:83: it says \"cannot reach\""
     says("cannot reach")?
 }
 
@@ -466,7 +530,7 @@ fn sc_id_cli_deploy_07_r2(mut bdd_at: str) needs { Driver } fails { bdd.Failed }
 test "ID-CLI-DEPLOY-07-r2 A command that cannot be done says why [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_07_r2(mut bdd_at)? } catch {
@@ -510,19 +574,19 @@ test "ID-CLI-DEPLOY-07-r2 A command that cannot be done says why [binary]" {
 }
 
 fn sc_id_cli_deploy_07_r3(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxel/features/deploy.feature:71: vexxel is run with \"deploy /nowhere --json\""
-    run_with("deploy /nowhere --json")?
-    bdd_at = "pkg/vexxel/features/deploy.feature:72: it exits 80"
+    bdd_at = "pkg/vexxel/features/deploy.feature:81: vexxel is run with \"list --server http://127.0.0.1:1\""
+    run_with("list --server http://127.0.0.1:1")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:82: it exits 80"
     exits(80)?
-    bdd_at = "pkg/vexxel/features/deploy.feature:73: it says \"folder.invalid\""
-    says("folder.invalid")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:83: it says \"is not HTTPS\""
+    says("is not HTTPS")?
 }
 
 @tag("id-cli-deploy-07", "id-cli-deploy-07-r3", "in-process")
 test "ID-CLI-DEPLOY-07-r3 A command that cannot be done says why [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_07_r3(mut bdd_at)? } catch {
@@ -566,19 +630,19 @@ test "ID-CLI-DEPLOY-07-r3 A command that cannot be done says why [binary]" {
 }
 
 fn sc_id_cli_deploy_07_r4(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxel/features/deploy.feature:71: vexxel is run with \"rollback Bad_Name --json\""
-    run_with("rollback Bad_Name --json")?
-    bdd_at = "pkg/vexxel/features/deploy.feature:72: it exits 80"
+    bdd_at = "pkg/vexxel/features/deploy.feature:81: vexxel is run with \"list --key-file /nowhere --json\""
+    run_with("list --key-file /nowhere --json")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:82: it exits 80"
     exits(80)?
-    bdd_at = "pkg/vexxel/features/deploy.feature:73: it says \"app.name-invalid\""
-    says("app.name-invalid")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:83: it says \"key.unreadable\""
+    says("key.unreadable")?
 }
 
 @tag("id-cli-deploy-07", "id-cli-deploy-07-r4", "in-process")
 test "ID-CLI-DEPLOY-07-r4 A command that cannot be done says why [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_07_r4(mut bdd_at)? } catch {
@@ -622,19 +686,19 @@ test "ID-CLI-DEPLOY-07-r4 A command that cannot be done says why [binary]" {
 }
 
 fn sc_id_cli_deploy_07_r5(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxel/features/deploy.feature:71: vexxel is run with \"deploy --json\""
-    run_with("deploy --json")?
-    bdd_at = "pkg/vexxel/features/deploy.feature:72: it exits 80"
+    bdd_at = "pkg/vexxel/features/deploy.feature:81: vexxel is run with \"deploy /nowhere --json\""
+    run_with("deploy /nowhere --json")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:82: it exits 80"
     exits(80)?
-    bdd_at = "pkg/vexxel/features/deploy.feature:73: it says \"args.missing\""
-    says("args.missing")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:83: it says \"folder.invalid\""
+    says("folder.invalid")?
 }
 
 @tag("id-cli-deploy-07", "id-cli-deploy-07-r5", "in-process")
 test "ID-CLI-DEPLOY-07-r5 A command that cannot be done says why [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_07_r5(mut bdd_at)? } catch {
@@ -678,19 +742,19 @@ test "ID-CLI-DEPLOY-07-r5 A command that cannot be done says why [binary]" {
 }
 
 fn sc_id_cli_deploy_07_r6(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxel/features/deploy.feature:71: vexxel is run with \"list --bogus\""
-    run_with("list --bogus")?
-    bdd_at = "pkg/vexxel/features/deploy.feature:72: it exits 80"
+    bdd_at = "pkg/vexxel/features/deploy.feature:81: vexxel is run with \"rollback Bad_Name --json\""
+    run_with("rollback Bad_Name --json")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:82: it exits 80"
     exits(80)?
-    bdd_at = "pkg/vexxel/features/deploy.feature:73: it says \"unknown flag: --bogus\""
-    says("unknown flag: --bogus")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:83: it says \"app.name-invalid\""
+    says("app.name-invalid")?
 }
 
 @tag("id-cli-deploy-07", "id-cli-deploy-07-r6", "in-process")
 test "ID-CLI-DEPLOY-07-r6 A command that cannot be done says why [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_07_r6(mut bdd_at)? } catch {
@@ -734,19 +798,19 @@ test "ID-CLI-DEPLOY-07-r6 A command that cannot be done says why [binary]" {
 }
 
 fn sc_id_cli_deploy_07_r7(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxel/features/deploy.feature:71: vexxel is run with \"list --server\""
-    run_with("list --server")?
-    bdd_at = "pkg/vexxel/features/deploy.feature:72: it exits 80"
+    bdd_at = "pkg/vexxel/features/deploy.feature:81: vexxel is run with \"deploy --json\""
+    run_with("deploy --json")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:82: it exits 80"
     exits(80)?
-    bdd_at = "pkg/vexxel/features/deploy.feature:73: it says \"--server needs a value\""
-    says("--server needs a value")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:83: it says \"args.missing\""
+    says("args.missing")?
 }
 
 @tag("id-cli-deploy-07", "id-cli-deploy-07-r7", "in-process")
 test "ID-CLI-DEPLOY-07-r7 A command that cannot be done says why [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_07_r7(mut bdd_at)? } catch {
@@ -790,19 +854,19 @@ test "ID-CLI-DEPLOY-07-r7 A command that cannot be done says why [binary]" {
 }
 
 fn sc_id_cli_deploy_07_r8(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxel/features/deploy.feature:71: vexxel is run with \"frobnicate --json\""
-    run_with("frobnicate --json")?
-    bdd_at = "pkg/vexxel/features/deploy.feature:72: it exits 81"
-    exits(81)?
-    bdd_at = "pkg/vexxel/features/deploy.feature:73: it says \"command.unknown\""
-    says("command.unknown")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:81: vexxel is run with \"list --bogus\""
+    run_with("list --bogus")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:82: it exits 80"
+    exits(80)?
+    bdd_at = "pkg/vexxel/features/deploy.feature:83: it says \"unknown flag: --bogus\""
+    says("unknown flag: --bogus")?
 }
 
 @tag("id-cli-deploy-07", "id-cli-deploy-07-r8", "in-process")
 test "ID-CLI-DEPLOY-07-r8 A command that cannot be done says why [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_07_r8(mut bdd_at)? } catch {
@@ -846,19 +910,19 @@ test "ID-CLI-DEPLOY-07-r8 A command that cannot be done says why [binary]" {
 }
 
 fn sc_id_cli_deploy_07_r9(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxel/features/deploy.feature:71: vexxel is run with \"--help\""
-    run_with("--help")?
-    bdd_at = "pkg/vexxel/features/deploy.feature:72: it exits 0"
-    exits(0)?
-    bdd_at = "pkg/vexxel/features/deploy.feature:73: it says \"usage: vexxel deploy FOLDER\""
-    says("usage: vexxel deploy FOLDER")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:81: vexxel is run with \"list --server\""
+    run_with("list --server")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:82: it exits 80"
+    exits(80)?
+    bdd_at = "pkg/vexxel/features/deploy.feature:83: it says \"--server needs a value\""
+    says("--server needs a value")?
 }
 
 @tag("id-cli-deploy-07", "id-cli-deploy-07-r9", "in-process")
 test "ID-CLI-DEPLOY-07-r9 A command that cannot be done says why [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_07_r9(mut bdd_at)? } catch {
@@ -902,19 +966,19 @@ test "ID-CLI-DEPLOY-07-r9 A command that cannot be done says why [binary]" {
 }
 
 fn sc_id_cli_deploy_07_r10(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxel/features/deploy.feature:71: vexxel is run with \"--version\""
-    run_with("--version")?
-    bdd_at = "pkg/vexxel/features/deploy.feature:72: it exits 0"
-    exits(0)?
-    bdd_at = "pkg/vexxel/features/deploy.feature:73: it says \"vexxel 0.1.0\""
-    says("vexxel 0.1.0")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:81: vexxel is run with \"frobnicate --json\""
+    run_with("frobnicate --json")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:82: it exits 81"
+    exits(81)?
+    bdd_at = "pkg/vexxel/features/deploy.feature:83: it says \"command.unknown\""
+    says("command.unknown")?
 }
 
 @tag("id-cli-deploy-07", "id-cli-deploy-07-r10", "in-process")
 test "ID-CLI-DEPLOY-07-r10 A command that cannot be done says why [in-process]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, FakeWorld } {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
             provide { InProcess } {
                 let bdd_at: str = ""
                 try { sc_id_cli_deploy_07_r10(mut bdd_at)? } catch {
@@ -945,6 +1009,118 @@ test "ID-CLI-DEPLOY-07-r10 A command that cannot be done says why [binary]" {
                     if false { let _ = main() }
                     let bdd_at: str = ""
                     try { sc_id_cli_deploy_07_r10(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_cli_deploy_07_r11(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxel/features/deploy.feature:81: vexxel is run with \"--help\""
+    run_with("--help")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:82: it exits 0"
+    exits(0)?
+    bdd_at = "pkg/vexxel/features/deploy.feature:83: it says \"usage: vexxel deploy FOLDER\""
+    says("usage: vexxel deploy FOLDER")?
+}
+
+@tag("id-cli-deploy-07", "id-cli-deploy-07-r11", "in-process")
+test "ID-CLI-DEPLOY-07-r11 A command that cannot be done says why [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
+            provide { InProcess } {
+                let bdd_at: str = ""
+                try { sc_id_cli_deploy_07_r11(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-cli-deploy-07", "id-cli-deploy-07-r11", "binary")
+test "ID-CLI-DEPLOY-07-r11 A command that cannot be done says why [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                let bin: str = built("VEXXEL_BIN")?
+                let server_bin: str = built("VEXXELD_BIN")?
+                let dir: std.test.TempDir = temp_dir()?
+                defer std.r#test.TempDir.close_quiet(move dir)
+                let server: Server = start_server(server_bin, std.path.join(dir.path(), "data"))?
+                defer stop_server(move server)
+                provide { Binary(move bin, dir.path().clone(), server.public.clone(), server.control.clone()) } {
+                    if false { let _ = main() }
+                    let bdd_at: str = ""
+                    try { sc_id_cli_deploy_07_r11(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_cli_deploy_07_r12(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxel/features/deploy.feature:81: vexxel is run with \"--version\""
+    run_with("--version")?
+    bdd_at = "pkg/vexxel/features/deploy.feature:82: it exits 0"
+    exits(0)?
+    bdd_at = "pkg/vexxel/features/deploy.feature:83: it says \"vexxel 0.1.0\""
+    says("vexxel 0.1.0")?
+}
+
+@tag("id-cli-deploy-07", "id-cli-deploy-07-r12", "in-process")
+test "ID-CLI-DEPLOY-07-r12 A command that cannot be done says why [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
+            provide { InProcess } {
+                let bdd_at: str = ""
+                try { sc_id_cli_deploy_07_r12(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-cli-deploy-07", "id-cli-deploy-07-r12", "binary")
+test "ID-CLI-DEPLOY-07-r12 A command that cannot be done says why [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                let bin: str = built("VEXXEL_BIN")?
+                let server_bin: str = built("VEXXELD_BIN")?
+                let dir: std.test.TempDir = temp_dir()?
+                defer std.r#test.TempDir.close_quiet(move dir)
+                let server: Server = start_server(server_bin, std.path.join(dir.path(), "data"))?
+                defer stop_server(move server)
+                provide { Binary(move bin, dir.path().clone(), server.public.clone(), server.control.clone()) } {
+                    if false { let _ = main() }
+                    let bdd_at: str = ""
+                    try { sc_id_cli_deploy_07_r12(mut bdd_at)? } catch {
                         bdd.Failed { msg } => {
                             bdd_failure = "$bdd_at: $msg"
                             let _ = dbg(bdd_failure.clone())

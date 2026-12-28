@@ -1,19 +1,36 @@
 /// The steps of `features/`, one set for both drivers. `InProcess` hands requests to the server's
-/// own `Public` and `Control` layers (real routes, no socket, files in `std.sys.MemFs`) and keeps
-/// what would be sent to a collector. `Built` runs the program in `VEXXELD_BIN` with, when a
-/// scenario asks for a collector, the Devour in `DEVOUR_BIN`, and reads Devour back. Both take the
+/// own `Public` and `Control` layers (real routes, no socket, files in `std.sys.MemFs`), keeps
+/// what would be sent to a collector and reads that back as Devour would. `Built` runs the program
+/// in `VEXXELD_BIN` with, when a scenario asks for a collector, the Devour in `DEVOUR_BIN`
+/// (`serve` and `web`), trusts the certificate the server made, and reads Devour back. Both take the
 /// apps from `GUESTS_DIR` (`.github/scripts/build-guests.sh`).
 namespace vexxeld
 
 /// `status` 0 before any request.
-pub struct Answer { status: u64, body: str, deployment: str }
+pub struct Answer { status: u64, body: str, deployment: str, cookie: str }
 
 pub service Driver {
     /// The limits the next `start` is given for `app`.
     fn limit(app: str, fuel: u64, per_sec: u64)
     fn start(collector: bool) fails { bdd.Failed }
-    /// A request at the control door, or else the public one.
+    /// A request at the control door with the key, or else at the public one.
     fn send(control: bool, post: bool, path: str, body: Vec<u8>) -> Answer fails { bdd.Failed }
+    /// A request at the control door with this header only, none when `name` is empty.
+    fn ask(post: bool, path: str, name: str, value: str, body: Vec<u8>) -> Answer fails { bdd.Failed }
+    /// The shared key as it is now.
+    fn key() -> str fails { bdd.Failed }
+    fn replace_key() fails { bdd.Failed }
+    /// What a step keeps for a later one: the browser's cookie or a replaced key.
+    fn keep(name: str, value: str)
+    fn kept(name: str) -> str
+    fn start_with_certificate() fails { bdd.Failed }
+    fn restart() fails { bdd.Failed }
+    /// Whether the control door answers a request made in plain HTTP.
+    fn answers_plain_http() -> bool fails { bdd.Failed }
+    /// The fingerprint the last start printed, and that of the certificate it should serve.
+    fn printed_fingerprint() -> str fails { bdd.Failed }
+    fn expected_fingerprint() -> str fails { bdd.Failed }
+    fn made_certificate() -> bool fails { bdd.Failed }
     fn guest(name: str) -> Vec<u8> fails { bdd.Failed }
     /// Whether the collector has, or (with `wait`) gets, a `log` or `span` of `app` with `text`.
     fn holds(span: bool, app: str, text: str, wait: bool) -> bool fails { bdd.Failed }
@@ -74,8 +91,84 @@ pub service Collected {
 
 priv struct Posted { signal: str, body: str }
 
-/// The fake `Sink`. `sink_tests.blood` holds it to the same contract as `HttpSink`.
-pub layer MemorySink(reachable: bool): Sink, Collected {
+@derive(std.Json)
+priv struct SentValue { stringValue: str }
+
+@derive(std.Json)
+priv struct SentAttribute { value: SentValue }
+
+@derive(std.Json)
+priv struct SentPoint { attributes: Vec<SentAttribute>, timeUnixNano: str, asInt: str }
+
+@derive(std.Json)
+priv struct SentData { dataPoints: Vec<SentPoint> }
+
+@derive(std.Json)
+priv struct SentMetric { name: str, sum: Option<SentData>, gauge: Option<SentData> }
+
+@derive(std.Json)
+priv struct SentScope { metrics: Vec<SentMetric> }
+
+@derive(std.Json)
+priv struct SentResource { scopeMetrics: Vec<SentScope> }
+
+@derive(std.Json)
+priv struct SentMetrics { resourceMetrics: Vec<SentResource> }
+
+priv fn number_of(text: str) -> u64 {
+    try { std.text.parse_u64(text)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+}
+
+/// The points of `name` in the newest metrics request kept.
+priv fn newest_sent(all: [Posted], name: str) -> Vec<Newest> {
+    let out: Vec<Newest> = []
+    let i: u64 = all.len()
+    while i > 0 {
+        i -= 1
+        if all[i].signal != "metrics" { continue }
+        try {
+            for r in std.json.decode<SentMetrics>(all[i].body)?.resourceMetrics {
+                for sc in r.scopeMetrics {
+                    for m in sc.metrics {
+                        if m.name != name { continue }
+                        let data: SentData = match m.sum {
+                            .Some(d) => d.clone(),
+                            .None => match m.gauge { .Some(d) => d.clone(), .None => SentData { dataPoints: Vec.new<SentPoint>() } },
+                        }
+                        for point in data.dataPoints {
+                            out.push(Newest {
+                                app: point.attributes[0].value.stringValue.clone(),
+                                at_ms: (number_of(point.timeUnixNano) / 1000000).to_f64(),
+                                value: .Some(number_of(point.asInt).to_f64()),
+                            })
+                        }
+                    }
+                }
+            }
+        } catch {
+            // Seen by a step as an app nobody deployed, so it cannot pass for "no numbers".
+            std.json.Bad { .. } => out.push(Newest { app: "metrics that are not JSON", at_ms: 0.0, value: .None }),
+        }
+        break
+    }
+    out
+}
+
+/// What Devour would say of each app: here from the counters, Devour's own from the spans.
+priv fn services_sent(all: [Posted]) -> Vec<ServiceNumbers> {
+    let failed: Vec<Newest> = newest_sent(all, "vexxel_failed_total")
+    let out: Vec<ServiceNumbers> = []
+    for n in newest_sent(all, "vexxel_requests_total") {
+        let row: ServiceNumbers = ServiceNumbers { service: n.app.clone(), requests: (n.value ?? 0.0).to_u64(), failed: 0, requests_per_second: .None, p50_ms_at_most: .None, p95_ms_at_most: .None, requests_by_slot: Vec.new<u64>() }
+        for f in failed { if f.app == n.app { row.failed = (f.value ?? 0.0).to_u64() } }
+        out.push(move row)
+    }
+    out
+}
+
+/// The fake `Sink`, and the fake `Readings` of what it holds. `sink_tests.blood` holds both to
+/// the same contracts as `HttpSink` and `HttpReadings`.
+pub layer MemorySink(reachable: bool): Sink, Collected, Readings {
     let all: std.sync.Shared<std.sync.Mutex<Vec<Posted>>> = std.sync.Shared.new_mutex<Vec<Posted>>(Vec.new<Posted>())
 
     fn post(signal: str, body: [u8]) -> Delivery {
@@ -96,6 +189,15 @@ pub layer MemorySink(reachable: bool): Sink, Collected {
             false
         })
     }
+
+    fn services() -> Option<Vec<ServiceNumbers>> {
+        if !reachable { return .None }
+        .Some(std.sync.Shared.with_mutex<Vec<Posted>, Vec<ServiceNumbers>>(all, |mut v: Vec<Posted>| -> Vec<ServiceNumbers> { services_sent(v.view_of()) }))
+    }
+
+    fn newest(name: str) -> Vec<Newest> {
+        std.sync.Shared.with_mutex<Vec<Posted>, Vec<Newest>>(all, |mut v: Vec<Posted>| -> Vec<Newest> { newest_sent(v.view_of(), name) })
+    }
 }
 
 priv const DATA: str = "/data"
@@ -106,14 +208,15 @@ priv fn get_or_post(post: bool, path: str, body: [u8]) -> http.TestReq {
 
 priv fn answer_of(res: http.TestRes) -> Answer fails { std.Malformed } {
     let id: str = match res.header("x-deployment") { .Some(v) => v.to_owned(), .None => "" }
-    Answer { status: res.status.to_u64(), body: res.body_text()?, deployment: id }
+    let cookie: str = match res.header("set-cookie") { .Some(v) => v.to_owned(), .None => "" }
+    Answer { status: res.status.to_u64(), body: res.body_text()?, deployment: id, cookie }
 }
 
 priv fn site_of(limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>) -> Site fails { std.json.Bad } {
     Site { data: DATA, limits: apps.parse_limits(limits_text(limits))? }
 }
 
-priv fn at_control(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
+priv fn at_control(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, NoSource, Control(site) } {
         answer_of(http.call_exchange(req))?
     }
@@ -131,21 +234,94 @@ priv fn flush(buf: log.Ring.Buffer) needs { Stats, Sink } {
     deliver(mut waiting)
 }
 
-pub layer InProcess(buf: log.Ring.Buffer, hello: Vec<u8>, hog: Vec<u8>): Driver needs { apps.Runner, apps.Meter, Stats, Sink, Collected, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn new_kept() -> std.sync.Shared<std.sync.Mutex<Map<str, str>>> {
+    std.sync.Shared.new_mutex<Map<str, str>>(Map.new<str, str>())
+}
+
+priv fn put_kept(all: std.sync.Shared<std.sync.Mutex<Map<str, str>>>, name: str, value: str) {
+    std.sync.Shared.with_mutex<Map<str, str>, ()>(all, |mut m: Map<str, str>| -> () { m.insert(name.clone(), value.clone()) })
+}
+
+priv fn get_kept(all: std.sync.Shared<std.sync.Mutex<Map<str, str>>>, name: str) -> str {
+    std.sync.Shared.with_mutex<Map<str, str>, str>(all, |mut m: Map<str, str>| -> str { m.lookup(name) ?? "" })
+}
+
+priv fn read_key(data: str) -> str needs { std.sys.Fs } fails { bdd.Failed } {
+    try { std.sys.Fs.read_text(key_path(data))?.trim().clone() } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => { fail bdd.Failed { msg: "no key" } }
+    }
+}
+
+priv fn only_binary() fails { bdd.Failed } { fail bdd.Failed { msg: "needs the built program" } }
+
+pub layer InProcess(buf: log.Ring.Buffer, hello: Vec<u8>, hog: Vec<u8>): Driver needs { apps.Runner, apps.Meter, Stats, Sink, Collected, Readings, std.Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> = new_limits()
+    let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
 
     fn limit(app: str, fuel: u64, per_sec: u64) { add_limit(limits, app, fuel, per_sec) }
 
-    fn start(_collector: bool) fails { bdd.Failed } {
-        try { std.sys.Fs.make_dir_all("$DATA/apps")? } catch { _ => { fail bdd.Failed { msg: "no data folder" } } }
+    fn start(collector: bool) fails { bdd.Failed } {
+        try {
+            std.sys.Fs.make_dir_all("$DATA/apps")?
+            first_key(DATA)?
+        } catch { _ => { fail bdd.Failed { msg: "no data folder" } } }
+        // Without a collector there is no Devour to read.
+        put_kept(notes, "collector", if collector { "yes" } else { "" })
     }
 
     fn send(control: bool, post: bool, path: str, body: Vec<u8>) -> Answer fails { bdd.Failed } {
         try {
             let site: Site = site_of(limits)?
             let req: http.TestReq = get_or_post(post, path, body.view_of())
-            if control { at_control(site, req)? } else { at_public(site, req)? }
+            if !control { return at_public(site, req)? }
+            let authed: http.TestReq = req.bearer(read_key(DATA)?)
+            if get_kept(notes, "collector").is_empty() {
+                return provide { NoReadings } { at_control(site, authed)? }
+            }
+            flush(buf)
+            push_counters(0)
+            at_control(site, authed)?
+        } catch {
+            bdd.Failed { msg } => { fail bdd.Failed { msg } },
+            _ => { fail bdd.Failed { msg: "request $path failed" } },
+        }
+    }
+
+    fn ask(post: bool, path: str, name: str, value: str, body: Vec<u8>) -> Answer fails { bdd.Failed } {
+        try {
+            let site: Site = site_of(limits)?
+            let req: http.TestReq = get_or_post(post, path, body.view_of())
+            if !name.is_empty() { req = req.header(name, value) }
+            at_control(site, req)?
         } catch { _ => { fail bdd.Failed { msg: "request $path failed" } } }
+    }
+
+    fn key() -> str fails { bdd.Failed } { read_key(DATA)? }
+
+    fn replace_key() fails { bdd.Failed } {
+        try { new_key(DATA)? } catch { std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot replace the key" } } }
+    }
+
+    fn keep(name: str, value: str) { put_kept(notes, name, value) }
+    fn kept(name: str) -> str { get_kept(notes, name) }
+
+    fn start_with_certificate() fails { bdd.Failed } { only_binary()? }
+    fn restart() fails { bdd.Failed } { only_binary()? }
+    fn answers_plain_http() -> bool fails { bdd.Failed } {
+        only_binary()?
+        false
+    }
+    fn printed_fingerprint() -> str fails { bdd.Failed } {
+        only_binary()?
+        ""
+    }
+    fn expected_fingerprint() -> str fails { bdd.Failed } {
+        only_binary()?
+        ""
+    }
+    fn made_certificate() -> bool fails { bdd.Failed } {
+        only_binary()?
+        false
     }
 
     fn guest(name: str) -> Vec<u8> fails { bdd.Failed } {
@@ -166,10 +342,14 @@ pub layer InProcess(buf: log.Ring.Buffer, hello: Vec<u8>, hog: Vec<u8>): Driver 
 
 // The built program.
 
-priv struct Running { public_url: str, control_url: str, server: u64, devour: u64, data: str, devour_data: str }
+priv struct Running { public_url: str, control_url: str, server: u64, devour: u64, web: u64, data: str, devour_data: str, said: str, ca: str, args: Vec<str> }
+
+priv fn nothing_running() -> Running {
+    Running { public_url: "", control_url: "", server: 0, devour: 0, web: 0, data: "", devour_data: "", said: "", ca: "", args: Vec.new<str>() }
+}
 
 priv fn new_running() -> std.sync.Shared<std.sync.Mutex<Running>> {
-    std.sync.Shared.new_mutex<Running>(Running { public_url: "", control_url: "", server: 0, devour: 0, data: "", devour_data: "" })
+    std.sync.Shared.new_mutex<Running>(nothing_running())
 }
 
 priv fn running(r: std.sync.Shared<std.sync.Mutex<Running>>) -> Running {
@@ -183,7 +363,7 @@ priv fn set_running(r: std.sync.Shared<std.sync.Mutex<Running>>, move to: Runnin
 /// Stops what `start` started. Signals that fail find the process already gone.
 pub fn stop_built(r: std.sync.Shared<std.sync.Mutex<Running>>) needs { std.sys.Process } {
     let now: Running = running(r)
-    for pid in [now.server, now.devour] {
+    for pid in [now.server, now.devour, now.web] {
         if pid != 0 { let _ = try std.sys.Process.kill(pid, 15) }
     }
 }
@@ -196,8 +376,16 @@ priv fn free_port() -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
     port
 }
 
-/// Starts `cmd` on its own, so that it outlives this call; its pid and its first line of stderr,
-/// when `line` asks for one.
+/// Whether the server has written its whole start line, the last it writes before serving.
+priv fn started(said: str) -> bool {
+    let at: Vec<str> = []
+    for line in said.split("\n") { at.push(line.clone()) }
+    for i in 0..at.len() { if i + 1 < at.len() && at[i].starts_with("vexxeld: public ") { return true } }
+    false
+}
+
+/// Starts `cmd` on its own, so that it outlives this call; its pid and its stderr up to the start
+/// line, when `line` asks for it.
 priv fn spawn(cmd: std.sys.Command, line: bool) -> (u64, str) needs { std.sys.Process } fails { bdd.Failed, std.sys.IoError } {
     let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
         stdin: std.sys.StdinMode.Null,
@@ -211,7 +399,7 @@ priv fn spawn(cmd: std.sys.Command, line: bool) -> (u64, str) needs { std.sys.Pr
     let said: std.bytes.Bytes = std.bytes.Bytes.new()
     if line {
         for _ in 0..200 {
-            if std.text.from_utf8_lossy(said.view_of()).contains("\n") { break }
+            if started(std.text.from_utf8_lossy(said.view_of())) { break }
             let _ = try { child.read_stderr_within(mut said, 100000000)? } catch { std.sys.IoError { .. } => 0 }
         }
     }
@@ -230,7 +418,9 @@ priv fn spawn(cmd: std.sys.Command, line: bool) -> (u64, str) needs { std.sys.Pr
 /// The URL that follows `word` in the server's start line.
 priv fn url_after(line: str, word: str) -> str fails { bdd.Failed } {
     let words: Vec<str> = []
-    for w in line.trim().split(" ") { words.push(w.clone()) }
+    for l in line.split("\n") {
+        if l.starts_with("vexxeld: public ") { for w in l.trim().split(" ") { words.push(w.clone()) } }
+    }
     for i in 0..words.len() {
         if words[i] == word && i + 1 < words.len() { return words[i + 1].clone() }
     }
@@ -266,52 +456,164 @@ priv fn newest(json: str, app: str) -> u64 {
     } catch { std.json.Bad { .. } => 0 }
 }
 
-pub layer Built(bin: str, devour: str, root: str, hello: Vec<u8>, hog: Vec<u8>, run: std.sync.Shared<std.sync.Mutex<Running>>): Driver needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+/// The certificates of one file in place of the system's.
+priv layer TestRoots(pem: Vec<u8>): std.sys.TlsRoots {
+    fn system_roots() -> std.sys.RootSource {
+        let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+        bytes.push_bytes(pem.view_of())
+        std.sys.RootSource.Pem { bytes }
+    }
+}
+
+priv fn fetch(url: str, post: bool, name: str, value: str, move body: Vec<u8>) -> Answer needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { http.InvalidHeader, http.ClientError } {
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let req: http.ClientRequest = if post { http.ClientRequest.post(url).with_bytes_body(move body) } else { http.ClientRequest.get(url) }
+        if !name.is_empty() { req = req.with_header(name, value)? }
+        // A redirect is the sign-in's answer, and is looked at, not followed.
+        let res: http.ClientResponse = http.Client.execute(req)?
+        let id: str = match res.header("x-deployment") { .Some(v) => v.clone(), .None => "" }
+        let cookie: str = match res.header("set-cookie") { .Some(v) => v.clone(), .None => "" }
+        Answer { status: res.status.to_u64(), body: res.text()?, deployment: id, cookie }
+    }
+}
+
+pub layer Built(bin: str, devour: str, root: str, hello: Vec<u8>, hog: Vec<u8>, run: std.sync.Shared<std.sync.Mutex<Running>>): Driver needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Process, std.sys.Clock } {
     let limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> = new_limits()
+    let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
 
     fn limit(app: str, fuel: u64, per_sec: u64) { add_limit(limits, app, fuel, per_sec) }
 
     fn start(collector: bool) fails { bdd.Failed } {
+        let args: Vec<str> = []
         try {
-            std.sys.write_text("$root/limits.json", limits_text(limits))?
-            let cmd: std.sys.Command = std.sys.command(bin)
-            for a in ["serve", "--data", "$root/data", "--public", "127.0.0.1:0", "--control", "127.0.0.1:0", "--limits", "$root/limits.json"] { cmd.args.push(a.clone()) }
-            let port: u64 = 0
             if collector {
                 if devour.is_empty() { fail bdd.Failed { msg: "DEVOUR_BIN is not set" } }
-                port = free_port()?
-                cmd.args.push("--devour")
-                cmd.args.push("http://127.0.0.1:$port")
-            }
-            let (pid, line) = spawn(cmd, true)?
-            let now: Running = Running { public_url: "", control_url: "", server: pid, devour: 0, data: "$root/data", devour_data: "$root/devour" }
-            set_running(run, now.clone())
-            now.public_url = url_after(line, "public")?
-            now.control_url = url_after(line, "control")?
-            if collector {
-                // Devour scrapes the counters; 5 s is the shortest it takes.
-                std.sys.write_text("$root/uptime.json", "{\"allow_private_addresses\":true,\"scrape\":[{\"name\":\"vexxel\",\"url\":\"${now.control_url}/metrics\",\"every_seconds\":5}]}")?
+                let ingest: u64 = free_port()?
+                let api: u64 = free_port()?
                 let d: std.sys.Command = std.sys.command(devour)
-                for a in ["serve", "--listen", "127.0.0.1:$port", "--data-dir", "$root/devour", "--uptime", "$root/uptime.json"] { d.args.push(a.clone()) }
+                for a in ["serve", "--listen", "127.0.0.1:$ingest", "--data-dir", "$root/devour"] { d.args.push(a.clone()) }
                 let (devour_pid, _) = spawn(d, false)?
+                let w: std.sys.Command = std.sys.command(devour)
+                for a in ["web", "--port", "$api", "--data-dir", "$root/devour"] { w.args.push(a.clone()) }
+                // `web` reads what `serve` has made.
+                for _ in 0..100 {
+                    if std.sys.Fs.exists("$root/devour")? { break }
+                    std.sys.Clock.sleep(std.time.millis(100))
+                }
+                let (web_pid, _) = spawn(w, false)?
+                let now: Running = running(run)
                 now.devour = devour_pid
+                now.web = web_pid
+                now.devour_data = "$root/devour"
+                set_running(run, now)
+                for a in ["--devour", "http://127.0.0.1:$ingest", "--devour-api", "http://127.0.0.1:$api"] { args.push(a.clone()) }
             }
-            set_running(run, now)
         } catch {
             bdd.Failed { msg } => { fail bdd.Failed { msg } },
-            std.sys.IoError { path, .. } => { fail bdd.Failed { msg: "cannot start: $path" } },
+            std.sys.IoError { path, .. } => { fail bdd.Failed { msg: "cannot start devour: $path" } },
         }
+        let now: Running = running(run)
+        now.args = args
+        now.data = "$root/data"
+        now.ca = "$root/data/tls/ca.pem"
+        set_running(run, now)
+        start_server(run, bin, root, limits_text(limits))?
+    }
+
+    /// The operator's files: a CA and leaf of their own, made in another folder.
+    fn start_with_certificate() fails { bdd.Failed } {
+        let files: str = "$root/operator"
+        try { let _ = certificate(files, CertFiles { cert: "", key: "", host: "127.0.0.1" })? } catch {
+            _ => { fail bdd.Failed { msg: "cannot make the operator's certificate" } }
+        }
+        let now: Running = nothing_running()
+        now.args = ["--tls-cert", "$files/tls/chain.pem", "--tls-key", "$files/tls/key.pem"]
+        now.data = "$root/data"
+        now.ca = "$files/tls/ca.pem"
+        set_running(run, now)
+        start_server(run, bin, root, limits_text(limits))?
+    }
+
+    fn restart() fails { bdd.Failed } {
+        let now: Running = running(run)
+        try {
+            std.sys.Process.kill(now.server, 15)?
+            for _ in 0..100 {
+                if !std.sys.Fs.exists("/proc/${now.server}/cmdline")? || std.sys.Fs.read("/proc/${now.server}/cmdline")?.is_empty() { break }
+                std.sys.Clock.sleep(std.time.millis(100))
+            }
+        } catch { _ => { fail bdd.Failed { msg: "cannot stop the server" } } }
+        start_server(run, bin, root, limits_text(limits))?
     }
 
     fn send(control: bool, post: bool, path: str, body: Vec<u8>) -> Answer fails { bdd.Failed } {
         let now: Running = running(run)
         let url: str = "${if control { now.control_url } else { now.public_url }}$path"
         try {
-            let req = if post { http.ClientRequest.post(url).with_bytes_body(body.clone()) } else { http.ClientRequest.get(url) }
-            let res: http.ClientResponse = http.Client.execute(req)?
-            let id: str = match res.header("x-deployment") { .Some(v) => v.clone(), .None => "" }
-            Answer { status: res.status.to_u64(), body: res.text()?, deployment: id }
+            if !control { return fetch(url, post, "", "", body.clone())? }
+            let pem: Vec<u8> = std.sys.Fs.read(now.ca)?
+            let key: str = read_key(now.data)?
+            provide { TestRoots(pem) } { fetch(url, post, "Authorization", "Bearer $key", body.clone())? }
+        } catch {
+            bdd.Failed { msg } => { fail bdd.Failed { msg } },
+            _ => { fail bdd.Failed { msg: "request $url failed" } },
+        }
+    }
+
+    fn ask(post: bool, path: str, name: str, value: str, body: Vec<u8>) -> Answer fails { bdd.Failed } {
+        let now: Running = running(run)
+        let url: str = "${now.control_url}$path"
+        try {
+            let pem: Vec<u8> = std.sys.Fs.read(now.ca)?
+            provide { TestRoots(pem) } { fetch(url, post, name, value, body.clone())? }
         } catch { _ => { fail bdd.Failed { msg: "request $url failed" } } }
+    }
+
+    fn key() -> str fails { bdd.Failed } { read_key(running(run).data)? }
+
+    fn replace_key() fails { bdd.Failed } {
+        let cmd: std.sys.Command = std.sys.command(bin)
+        for a in ["key", "--data", running(run).data.clone()] { cmd.args.push(a.clone()) }
+        try {
+            let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+            let .Code(code) = out.status else { fail bdd.Failed { msg: "vexxeld key ended with ${out.status}" } }
+            bdd.expect_eq("vexxeld key (${out.stderr})", code.to_u64(), 0)?
+        } catch {
+            bdd.Failed { msg } => { fail bdd.Failed { msg } },
+            std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot run vexxeld key" } },
+        }
+    }
+
+    fn keep(name: str, value: str) { put_kept(notes, name, value) }
+    fn kept(name: str) -> str { get_kept(notes, name) }
+
+    fn answers_plain_http() -> bool fails { bdd.Failed } {
+        let url: str = running(run).control_url.replace("https://", "http://")
+        let got: Option<Answer> = try fetch("$url/control/apps", false, "", "", Vec.new<u8>())
+        got is .Some(_)
+    }
+
+    fn printed_fingerprint() -> str fails { bdd.Failed } {
+        for line in running(run).said.split("\n") {
+            if line.starts_with("vexxeld: certificate SHA-256 ") {
+                let rest: str = line["vexxeld: certificate SHA-256 ".len()..line.len()].clone()
+                for part in rest.split(";") { return part.trim().clone() }
+            }
+        }
+        fail bdd.Failed { msg: "no fingerprint was printed" }
+    }
+
+    fn expected_fingerprint() -> str fails { bdd.Failed } {
+        let chain: str = running(run).ca.replace("ca.pem", "chain.pem")
+        try { fingerprint(std.sys.Fs.read(chain)?.view_of())? } catch {
+            _ => { fail bdd.Failed { msg: "cannot read $chain" } }
+        }
+    }
+
+    fn made_certificate() -> bool fails { bdd.Failed } {
+        try { std.sys.Fs.exists("${running(run).data}/tls")? } catch {
+            std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot look for the certificate" } }
+        }
     }
 
     fn guest(name: str) -> Vec<u8> fails { bdd.Failed } {
@@ -338,11 +640,31 @@ pub layer Built(bin: str, devour: str, root: str, hello: Vec<u8>, hog: Vec<u8>, 
         for _ in 0..150 {
             let json: str = run_devour(devour, ["metrics", "--name", name.clone(), "--json", "--data-dir", data.clone()])?
             seen = newest(json, app)
-            // A zero also needs the scrape to have happened.
+            // A zero also needs the push to have happened.
             if seen == want && json.contains("\"value\":\"$app\"") { return seen }
             std.sys.Clock.sleep(std.time.millis(100))
         }
         seen
+    }
+}
+
+priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, root: str, limits: str) needs { std.sys.Fs, std.sys.Process } fails { bdd.Failed } {
+    let now: Running = running(run)
+    try {
+        std.sys.write_text("$root/limits.json", limits)?
+        let cmd: std.sys.Command = std.sys.command(bin)
+        for a in ["serve", "--data", now.data.clone(), "--public", "127.0.0.1:0", "--control", "127.0.0.1:0", "--limits", "$root/limits.json"] { cmd.args.push(a.clone()) }
+        for a in now.args { cmd.args.push(a.clone()) }
+        let (pid, said) = spawn(cmd, true)?
+        now.server = pid
+        now.said = said.clone()
+        set_running(run, now.clone())
+        now.public_url = url_after(said, "public")?
+        now.control_url = url_after(said, "control")?
+        set_running(run, now)
+    } catch {
+        bdd.Failed { msg } => { fail bdd.Failed { msg } },
+        std.sys.IoError { path, .. } => { fail bdd.Failed { msg: "cannot start: $path" } },
     }
 }
 
@@ -361,7 +683,7 @@ pub layer Built(bin: str, devour: str, root: str, hello: Vec<u8>, hog: Vec<u8>, 
 // @end
 
 // @driver binary
-// provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) }
+// provide { std.sys.Host, http.DnsLookup }
 // let bin: str = env_of("VEXXELD_BIN")?
 // let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
 // let hello: Vec<u8> = guest_bytes("hello")?
@@ -465,4 +787,188 @@ pub fn has_no_log(text: str, app: str) needs { Driver } fails { bdd.Failed } {
 /// @step the collector counts {int} {string} for {string}
 pub fn counts(want: u64, name: str, app: str) needs { Driver } fails { bdd.Failed } {
     bdd.expect_eq("$name of $app", Driver.counted(app, name, want)?, want)?
+}
+
+/// @step a running server with the operator's certificate
+pub fn a_server_with_certificate() needs { Driver } fails { bdd.Failed } { Driver.start_with_certificate()? }
+
+/// A module for a deploy; a rollback takes no body.
+priv fn body_for(path: str) -> Vec<u8> needs { Driver } fails { bdd.Failed } {
+    if path.ends_with("/deploy") { Driver.guest("hog")? } else { Vec.new<u8>() }
+}
+
+/// The control door's reading and changing routes, all answering `want`.
+priv fn every_route(name: str, value: str, want: u64) needs { Driver } fails { bdd.Failed } {
+    for path in ["/", "/api/apps", "/metrics", "/control/apps", "/nowhere"] {
+        let status: u64 = if want == 200 && path == "/nowhere" { 404 } else { want }
+        let got: Answer = Driver.ask(false, path, name, value, Vec.new<u8>())?
+        bdd.expect_eq("status of GET $path (${got.body})", got.status, status)?
+    }
+    if want == 200 { return }
+    for path in ["/control/apps/web/deploy", "/control/apps/web/rollback"] {
+        let got: Answer = Driver.ask(true, path, name, value, body_for(path)?)?
+        bdd.expect_eq("status of POST $path (${got.body})", got.status, want)?
+    }
+}
+
+/// @step without a key the control door answers {int}
+pub fn without_key(status: u64) needs { Driver } fails { bdd.Failed } { every_route("", "", status)? }
+
+/// @step with a wrong key the control door answers {int}
+pub fn with_wrong_key(status: u64) needs { Driver } fails { bdd.Failed } {
+    let key: str = Driver.key()?
+    every_route("Authorization", "Bearer wrong", status)?
+    every_route("Authorization", "Bearer ${key[0..key.len() - 1]}", status)?
+    every_route("Authorization", "Bearer ${key}0", status)?
+    every_route("Cookie", "vexxel_key=wrong", status)?
+}
+
+/// @step with the key the control door answers {int}
+pub fn with_key(status: u64) needs { Driver } fails { bdd.Failed } {
+    every_route("Authorization", "Bearer ${Driver.key()?}", status)?
+}
+
+/// @step the apps' door serves no control page
+pub fn no_control_on_public() needs { Driver } fails { bdd.Failed } {
+    for path in ["/", "/control/apps", "/api/apps", "/metrics"] {
+        let got: Answer = Driver.send(false, false, path, Vec.new<u8>())?
+        bdd.expect_eq("public status of $path", got.status, 404)?
+    }
+}
+
+priv fn sign_in(key: str) -> Answer needs { Driver } fails { bdd.Failed } {
+    Driver.ask(true, "/login", "Content-Type", "application/x-www-form-urlencoded", std.bytes.of_str("key=$key"))?
+}
+
+/// @step signing in with a wrong key is refused
+pub fn wrong_sign_in() needs { Driver } fails { bdd.Failed } {
+    let got: Answer = sign_in("wrong")?
+    bdd.expect_eq("status (${got.body})", got.status, 401)?
+    bdd.expect_eq("cookie", got.cookie, "")?
+}
+
+/// @step the browser signs in with the key
+pub fn signs_in() needs { Driver } fails { bdd.Failed } {
+    let got: Answer = sign_in(Driver.key()?)?
+    bdd.expect_eq("status (${got.body})", got.status, 303)?
+    Driver.keep("set-cookie", got.cookie)
+    for part in got.cookie.split(";") {
+        Driver.keep("cookie", part)
+        break
+    }
+}
+
+/// @step the browser's cookie is kept from scripts, plain HTTP and other sites
+pub fn cookie_is_guarded() needs { Driver } fails { bdd.Failed } {
+    for flag in ["; HttpOnly", "; Secure", "; SameSite=Strict"] {
+        bdd.expect_eq("the cookie has $flag", Driver.kept("set-cookie").contains(flag), true)?
+    }
+}
+
+/// @step the browser reads the dashboard
+pub fn browser_reads() needs { Driver } fails { bdd.Failed } {
+    for path in ["/", "/api/apps"] {
+        let got: Answer = Driver.ask(false, path, "Cookie", Driver.kept("cookie"), Vec.new<u8>())?
+        bdd.expect_eq("status of $path", got.status, 200)?
+        bdd.expect_contains("body of $path", got.body, "web")?
+    }
+}
+
+/// @step the browser's cookie cannot deploy, roll back or list
+pub fn cookie_cannot_change() needs { Driver } fails { bdd.Failed } {
+    let cookie: str = Driver.kept("cookie")
+    for path in ["/control/apps/web/deploy", "/control/apps/web/rollback"] {
+        let got: Answer = Driver.ask(true, path, "Cookie", cookie, body_for(path)?)?
+        bdd.expect_eq("status of POST $path", got.status, 401)?
+    }
+    bdd.expect_eq("status of GET /control/apps", Driver.ask(false, "/control/apps", "Cookie", cookie, Vec.new<u8>())?.status, 401)?
+}
+
+/// @step the key is replaced
+pub fn key_replaced() needs { Driver } fails { bdd.Failed } {
+    let old: str = Driver.key()?
+    Driver.keep("old key", old)
+    Driver.replace_key()?
+    bdd.expect_eq("the key changed", Driver.key()? != old, true)?
+}
+
+/// @step the old key is refused
+pub fn old_key_refused() needs { Driver } fails { bdd.Failed } {
+    every_route("Authorization", "Bearer ${Driver.kept("old key")}", 401)?
+}
+
+/// @step the browser's session is refused
+pub fn session_refused() needs { Driver } fails { bdd.Failed } {
+    every_route("Cookie", Driver.kept("cookie"), 401)?
+}
+
+/// @step plain HTTP to the control door gets no answer
+pub fn no_plain_http() needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("plain HTTP answered", Driver.answers_plain_http()?, false)?
+}
+
+/// @step it has printed the fingerprint of the certificate it made
+pub fn printed_made() needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("a certificate was made", Driver.made_certificate()?, true)?
+    let printed: str = Driver.printed_fingerprint()?
+    bdd.expect_eq("fingerprint", printed, Driver.expected_fingerprint()?)?
+    Driver.keep("fingerprint", printed)
+}
+
+/// @step the server is restarted
+pub fn restarted() needs { Driver } fails { bdd.Failed } { Driver.restart()? }
+
+/// @step it has printed the same fingerprint again
+pub fn printed_again() needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("fingerprint", Driver.printed_fingerprint()?, Driver.kept("fingerprint"))?
+}
+
+/// @step it has printed the fingerprint of the operator's certificate
+pub fn printed_operators() needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("fingerprint", Driver.printed_fingerprint()?, Driver.expected_fingerprint()?)?
+}
+
+/// @step it has made no certificate
+pub fn made_none() needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("a certificate was made", Driver.made_certificate()?, false)?
+}
+
+/// `requests` and `failed` of `app` on `/api/apps`, as text.
+priv fn row_of(app: str) -> str needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(true, false, "/api/apps", Vec.new<u8>())?
+    try {
+        for a in std.json.decode<Overview>(got.body)?.apps {
+            if a.app == app { return "${a.requests ?? 999} requests, ${a.failed ?? 999} failed" }
+        }
+    } catch { std.json.Bad { .. } => { fail bdd.Failed { msg: "not an overview: ${got.body}" } } }
+    fail bdd.Failed { msg: "$app is not listed: ${got.body}" }
+}
+
+/// Devour takes a moment to hold what was sent to it.
+/// @step the dashboard shows {int} requests and {int} failed for {string}
+pub fn dashboard_shows(requests: u64, failed: u64, app: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    let want: str = "$requests requests, $failed failed"
+    let seen: str = row_of(app)?
+    for _ in 0..100 {
+        if seen == want { break }
+        std.sys.Clock.sleep(std.time.millis(100))
+        seen = row_of(app)?
+    }
+    bdd.expect_eq("numbers of $app", seen, want)?
+}
+
+priv fn page() -> str needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(true, false, "/", Vec.new<u8>())?
+    bdd.expect_eq("status of the dashboard", got.status, 200)?
+    got.body.clone()
+}
+
+/// @step the dashboard page lists {string}
+pub fn page_lists(app: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_contains("dashboard", page()?, "data-app=\"$app\"")?
+}
+
+/// @step the dashboard page says {string}
+pub fn page_says(text: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_contains("dashboard", page()?, text)?
 }

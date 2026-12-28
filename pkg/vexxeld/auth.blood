@@ -1,0 +1,124 @@
+/// The control door's one shared key and its certificate. Every comparison with the key goes
+/// through `key_matches`, which uses `std.crypto.ct_eq`: the header, the cookie and the sign-in
+/// form. The key is a file read for every request, so a replaced one stops working at once.
+/// Never print or log it. The routes that call these are `operate` in `server.blood`.
+namespace vexxeld
+
+pub fn key_path(data: str) -> str { "$data/key" }
+
+priv fn random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { std.sys.IoError } {
+    try { std.sys.Random.bytes(n)? } catch { _ => { fail std.sys.io(std.sys.IoKind.Invalid, "random bytes") } }
+}
+
+priv fn random32() -> [u8; 32] needs { std.sys.Random } fails { std.sys.IoError } {
+    let got: Vec<u8> = random(32)?
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 { out[i] = got[i] }
+    out
+}
+
+/// Writes a new key over any old one, whole or not at all.
+pub fn new_key(data: str) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let text: str = std.enc.hex_str(random(32)?.view_of())
+    let path: str = key_path(data)
+    std.sys.write_text("$path.new", "$text\n")?
+    std.sys.Fs.rename("$path.new", path)?
+}
+
+/// Makes the key at first start; a key that is there is kept.
+pub fn first_key(data: str) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(key_path(data))? { new_key(data)? }
+}
+
+/// Whether `sent` is the key as it is now. Nothing matches a key that cannot be read.
+priv fn key_matches(data: str, sent: str) -> bool needs { std.sys.Fs } {
+    try {
+        let key: str = std.sys.Fs.read_text(key_path(data))?.trim().clone()
+        !key.is_empty() && std.crypto.ct_eq(std.bytes.of_str(sent).view_of(), std.bytes.of_str(key).view_of())
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => false,
+    }
+}
+
+priv fn by_header(data: str, req: http.Request) -> bool needs { std.sys.Fs } {
+    let .Some(value) = req.header("authorization") else { return false }
+    let sent: str = value.clone()
+    sent.starts_with("Bearer ") && key_matches(data, sent[7..sent.len()].clone())
+}
+
+priv const COOKIE: str = "vexxel_key"
+
+/// The browser's copy. `HttpOnly` keeps it from scripts, `Secure` off plain HTTP and
+/// `SameSite=Strict` out of other sites' requests; it opens the reading pages only.
+priv fn cookie_of(key: str) -> str { "$COOKIE=$key; Path=/; Secure; HttpOnly; SameSite=Strict" }
+
+priv fn by_cookie(data: str, req: http.Request) -> bool needs { std.sys.Fs } {
+    let .Some(value) = req.header("cookie") else { return false }
+    let sent: str = value.clone()
+    let prefix: str = "$COOKIE="
+    for part in sent.split(";") {
+        let one: str = part.trim().clone()
+        if one.starts_with(prefix) && key_matches(data, one[prefix.len()..one.len()].clone()) { return true }
+    }
+    false
+}
+
+/// Where the certificate comes from: the operator's two files, or when both are empty one made
+/// for `host` at first start and kept in `DATA/tls`.
+pub struct CertFiles { pub cert: str, pub key: str, pub host: str }
+
+/// The server's chain and private key as PEM. A made certificate is a CA, whose own key is never
+/// written, and one leaf for `host`, both valid a year. `chain.pem` is written last and marks
+/// the set as whole.
+priv fn certificate(data: str, files: CertFiles) -> (Vec<u8>, Vec<u8>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, tls.CertWriteError } {
+    if !files.cert.is_empty() { return (std.sys.Fs.read(files.cert)?, std.sys.Fs.read(files.key)?) }
+    let dir: str = "$data/tls"
+    if !std.sys.Fs.exists("$dir/chain.pem")? {
+        std.sys.Fs.make_dir_all(dir)?
+        let now: i64 = std.sys.Clock.wall().ns
+        let hour: i64 = 3600000000000
+        let validity: tls.CertValidity = tls.CertValidity {
+            not_before: std.time.Timestamp { ns: now - hour },
+            not_after: std.time.Timestamp { ns: now + hour * 24 * 365 },
+        }
+        let ca_key: [u8; 32] = random32()?
+        let leaf_key: [u8; 32] = random32()?
+        let serials: Vec<u8> = random(32)?
+        let ca_serial: [u8; 16] = [0u8; 16]
+        let serial: [u8; 16] = [0u8; 16]
+        for i in 0..16 {
+            ca_serial[i] = serials[i]
+            serial[i] = serials[i + 16]
+        }
+        let ca: Vec<u8> = tls.cert_ca_p256(tls.CertAuthority { common_name: "Vexxel ${files.host}", key: ca_key, serial: ca_serial, validity })?
+        let leaf: Vec<u8> = tls.cert_leaf_p256(files.host, validity, ca.view_of(), ca_key, leaf_key, serial)?
+        let chain: Vec<u8> = tls.cert_pem(leaf.view_of())
+        chain.push_bytes(tls.cert_pem(ca.view_of()).view_of())
+        std.sys.Fs.write("$dir/ca.pem", tls.cert_pem(ca.view_of()))?
+        std.sys.Fs.write("$dir/key.pem", tls.p256_pkcs8_pem(leaf_key)?)?
+        std.sys.Fs.write("$dir/chain.pem", chain)?
+    }
+    (std.sys.Fs.read("$dir/chain.pem")?, std.sys.Fs.read("$dir/key.pem")?)
+}
+
+/// The SHA-256 of the chain's first certificate, written as `openssl x509 -fingerprint` and
+/// browsers show it.
+pub fn fingerprint(chain_pem: [u8]) -> str fails { tls.ServerConfigError } {
+    let chain: Vec<Vec<u8>> = tls.cfg_chain_pem(chain_pem)?
+    let hex: str = std.enc.hex_str_in(std.crypto.sha256(chain[0].view_of()), .Upper)
+    let out: str = ""
+    for i in 0..32 {
+        if i > 0 { out.push(":") }
+        out.push(hex[i * 2..i * 2 + 2])
+    }
+    out
+}
+
+/// The control door's TLS, and the line that says which certificate it serves.
+priv fn control_tls(data: str, files: CertFiles) -> tls.TlsServer needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, tls.CertWriteError, tls.ServerConfigError } {
+    let (chain, key) = certificate(data, files)?
+    let trust: str = if files.cert.is_empty() { "; clients trust it with $data/tls/ca.pem" } else { "" }
+    std.sys.Stdio.eprintln("vexxeld: certificate SHA-256 ${fingerprint(chain.view_of())?}$trust")
+    let identity: tls.ServerIdentity = tls.ServerIdentity.from_pem(chain.view_of(), key.view_of(), [])?
+    tls.TlsServer.from_config(tls.ServerConfig { identities: [identity], fallback: .Some(0), alpn: ["http/1.1"] })?
+}

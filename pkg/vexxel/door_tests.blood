@@ -9,7 +9,13 @@ priv fn refusal(result: Result<Moved, Refused>) -> str {
     }
 }
 
-priv fn door_contract(server: str, one: Vec<u8>, two: Vec<u8>) needs { Door } fails { Refused } {
+priv fn door_contract(server: Target, one: Vec<u8>, two: Vec<u8>) needs { Door } fails { Refused } {
+    let without: Target = Target { server: server.server.clone(), key: "", ca: server.ca.clone() }
+    let wrong: Target = Target { server: server.server.clone(), key: "wrong", ca: server.ca.clone() }
+    let plain: Target = Target { server: server.server.replace("https://", "http://"), key: server.key.clone(), ca: server.ca.clone() }
+    assert refusal(try Door.deploy(without, "hello", one)) == "key.refused"
+    assert refusal(try Door.deploy(wrong, "hello", one)) == "key.refused"
+    assert refusal(try Door.deploy(plain, "hello", one)) == "server.insecure"
     assert Door.apps(server)?.apps.is_empty()
     assert refusal(try Door.rollback(server, "hello")) == "app.unknown"
 
@@ -35,27 +41,26 @@ priv fn door_contract(server: str, one: Vec<u8>, two: Vec<u8>) needs { Door } fa
 @tag("smoke")
 test "the fake control door keeps the contract" {
     provide { FakeWorld } {
-        door_contract(FAKE_SERVER, std.bytes.of_str("one"), std.bytes.of_str("two"))?
+        let to: Target = Target { server: FAKE_SERVER.clone(), key: FAKE_KEY.clone(), ca: "" }
+        door_contract(to, std.bytes.of_str("one"), std.bytes.of_str("two"))?
     }
 }
 
 test "the server's control door keeps the contract" {
     provide { std.sys.Host, http.DnsLookup } {
-        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
-            let dir: std.test.TempDir = temp_dir()?
-            defer std.r#test.TempDir.close_quiet(move dir)
-            let modules: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
-            provide { BloodBuilder } {
-                for answer in ["one", "two"] {
-                    write_guest("${dir.path()}/$answer", "hello", answer)?
-                    modules.push(Builder.build("${dir.path()}/$answer")?.artifact.clone())
-                }
+        let dir: std.test.TempDir = temp_dir()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let modules: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+        provide { BloodBuilder } {
+            for answer in ["one", "two"] {
+                write_guest("${dir.path()}/$answer", "hello", answer)?
+                modules.push(Builder.build("${dir.path()}/$answer")?.artifact.clone())
             }
-            let server: Server = start_server(built("VEXXELD_BIN")?, std.path.join(dir.path(), "data"))?
-            defer stop_server(move server)
-            provide { HttpDoor } {
-                door_contract(server.control, modules[0].clone(), modules[1].clone())?
-            }
+        }
+        let server: Server = start_server(built("VEXXELD_BIN")?, std.path.join(dir.path(), "data"))?
+        defer stop_server(move server)
+        provide { HttpDoor } {
+            door_contract(target_of(server)?, modules[0].clone(), modules[1].clone())?
         }
     }
 }

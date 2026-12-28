@@ -1,6 +1,7 @@
 /// The two doors. The public one serves the apps: `GET /APP/PATH`, run by the app's module
-/// inside its limits. The control one deploys, rolls back, lists and counts, and asks for no
-/// key: sign-in belongs in front of `Control`. Every log and span is filed under its app.
+/// inside its limits. The control one deploys, rolls back, lists, counts and shows the dashboard,
+/// over HTTPS, to whoever has the shared key: who gets what is decided in `operate`. Every log and
+/// span is filed under its app.
 namespace vexxeld
 
 pub struct Site {
@@ -134,28 +135,63 @@ priv fn control_act(site: Site, req_path: str, app: str, body: [u8]) -> http.Res
         if req_path.ends_with("/deploy") { return deploy(site, app, body)? }
         rollback(site, app)?
     } catch {
-        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => problem(503, "server.io", "the server's storage failed"),
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => storage_failed(),
     }
+}
+
+priv fn storage_failed() -> http.Response { problem(503, "server.io", "the server's storage failed") }
+
+priv fn denied(path: str) -> http.Response {
+    if path == "/" { return login_page("") }
+    problem(401, "key.refused", "the shared key is needed").with_header("www-authenticate", "Bearer")
+}
+
+priv fn to_dashboard(cookie: str) -> http.Response {
+    http.Response.text(303, "").with_header("location", "/").with_header("set-cookie", cookie)
+}
+
+/// One control request. The sign-in form is the only thing served without the key. `/control`
+/// takes it in the header only; the reading pages also take the browser's cookie.
+priv fn operate(site: Site, mut req: http.Request) -> http.Response needs { Source, apps.Runner, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
+    let path: str = std.text.from_utf8_slice(req.path()) ?? ""
+    if path == "/login" && http.unmatched_response(req) is .None {
+        let form: Vec<(str, str)> = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
+        let sent: str = http.Form.get_cloned(form, "key") ?? ""
+        if !key_matches(site.data, sent) { return login_page("That is not the key.") }
+        return to_dashboard(cookie_of(sent))
+    }
+    let reading: bool = !path.starts_with("/control/")
+    if !by_header(site.data, req) && !(reading && by_cookie(site.data, req)) { return denied(path) }
+    if http.unmatched_response(req) is .Some(res) { return res.clone() }
+    if path == "/logout" { return to_dashboard("${cookie_of("")}; Max-Age=0") }
+    if path == "/" || path == "/api/apps" {
+        return try {
+            let seen: Overview = overview(site.data)?
+            if path == "/" { dashboard_page(seen) } else { http.Response.json(200, seen) }
+        } catch { std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => storage_failed() }
+    }
+    control_act(site, path, req.param(0) ?? "", req.body_bytes())
 }
 
 /// The most the control door reads; each app's `max_wasm` is checked after.
 priv const BODY_MAX: u64 = 16777216
 
-pub layer Control(site: Site): http.Exchange needs { Source, apps.Runner, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+pub layer Control(site: Site): http.Exchange needs { Source, apps.Runner, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, "/metrics", 0, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
         b.add_with_plan(.Get, "/control/apps", 1, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
         b.add_with_plan(.Post, "/control/apps/{app}/deploy", 2, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
         b.add_with_plan(.Post, "/control/apps/{app}/rollback", 3, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Get, "/", 4, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Post, "/login", 5, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Get, "/logout", 6, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Get, "/api/apps", 7, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
         b.add_with_plan(.Post, "/control/more/{op}", 8, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
     }
 
-    /// The control door has no worker lane, so its acts run one at a time on the accept loop.
+    /// The control door has no worker lane, so its requests run one at a time on the accept loop.
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if http.unmatched_response(req) is .Some(res) { return http.Outcome.Reply(move res) }
-        let path: str = std.text.from_utf8_slice(req.path()) ?? ""
-        let app: str = req.param(0) ?? ""
-        http.Outcome.Reply(control_act(site, path, app, req.body_bytes()))
+        http.Outcome.Reply(operate(site, mut req))
     }
 }
 
