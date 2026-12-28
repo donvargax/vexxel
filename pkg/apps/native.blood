@@ -129,7 +129,6 @@ pub layer PatchedCompiler(toolchain: str, data: str, env: Vec<str>): NativeCompi
             let copied: std.sys.Output = std.sys.Process.run_status(copy)?
             if copied.status != .Code(0) { return .Some("the server could not build: ${copied.stderr}") }
             std.sys.write_text("$work/package.blood", std.sys.Fs.read_text("$toolchain/repo/package.blood")?)?
-            std.sys.write_text("$work/workspace.blood", "Workspace { members: [\"std\", \"pkg/**\", \"app\"] }\n")?
             if lay_out(work, files)? is .Some(why) { return .Some(why) }
             let own: Vec<str> = []
             for line in env { if !line.starts_with("BLOOD_") { own.push(line.clone()) } }
@@ -163,13 +162,17 @@ priv fn lay_out(work: str, files: Vec<SourceFile>) -> Option<str> needs { std.sy
     }
     let .Some(entry) = quoted_field(manifest, "entry") else { return .Some("the app's package.blood names no entry") }
     if !entry.ends_with(".main") { return .Some("the app's entry is not a `main`") }
-    if manifest.contains("ffi:") { return .Some("the app's package declares ffi, which is not supported yet") }
+    if manifest.contains("Ffi") { return .Some("the app's package declares ffi, which is not supported yet") }
     let source_root: str = quoted_field(manifest, "src") ?? "."
+    // The app is a member of the build's workspace, so what Blood takes only from a root moves
+    // there, its grants, or goes, its compiler pin. Its Blood packages are the ones shipped here.
+    let (member, grants) = without_root_fields(manifest)
+    std.sys.write_text("$work/workspace.blood", "Workspace { members: [\"std\", \"pkg/**\", \"app\"] $grants}\n")?
     let space: str = entry[0..entry.len() - ".main".len()].clone()
     let marked: bool = false
     for f in files {
         let text: str = f.text.clone()
-        if f.path == "package.blood" { text = with_export_allowed(manifest) }
+        if f.path == "package.blood" { text = with_export_allowed(member) }
         if in_namespace(text, space) && with_main_kept(text) is .Some(kept) {
             text = kept
             marked = true
@@ -182,6 +185,54 @@ priv fn lay_out(work: str, files: Vec<SourceFile>) -> Option<str> needs { std.sy
     let export: str = "namespace $space\n\n@export(\"t_start\")\nfn t_start() -> u32 {\n    provide { std.sys.Host } { main().to_u32() }\n}\n"
     std.sys.write_text("$work/app/$source_root/vexxel.blood", export)?
     .None
+}
+
+/// A standalone package file as a member's: the file without its grants, its `toolchain` line and
+/// its `source: .Blood`s, and the grants as a field of the workspace file.
+priv fn without_root_fields(manifest: str) -> (str, str) {
+    let lines: Vec<str> = []
+    for line in manifest.split("\n") {
+        if !line.trim().starts_with("toolchain:") { lines.push(line.clone()) }
+    }
+    let kept: str = std.text.join(lines, "\n").replace("source: .Blood, ", "").replace(", source: .Blood", "")
+    let (from, to) = grants_span(kept)
+    if from == to { return (kept, "") }
+    let rest: str = "${kept[0..from]}${kept[to..kept.len()]}"
+    (rest, ", ${kept[from..to]}\n")
+}
+
+/// Where `grants: [...]` starts and ends, comments and strings passed over; both 0 when the file
+/// has none.
+priv fn grants_span(text: str) -> (u64, u64) {
+    let at: u64 = 0
+    let from: u64 = 0
+    let found: bool = false
+    let depth: u64 = 0
+    while at < text.len() {
+        let b: u8 = text.byte(at)
+        if b == '/' && at + 1 < text.len() && text.byte(at + 1) == '/' {
+            while at < text.len() && text.byte(at) != '\n' { at += 1 }
+        } else if b == '"' {
+            at += 1
+            while at < text.len() && text.byte(at) != '"' {
+                if text.byte(at) == '\\' { at += 1 }
+                at += 1
+            }
+            at += 1
+        } else {
+            if !found && b == 'g' && at + 7 <= text.len() && text[at..at + 7] == "grants:" {
+                found = true
+                from = at
+            }
+            if found && b == '[' { depth += 1 }
+            if found && b == ']' && depth > 0 {
+                depth -= 1
+                if depth == 0 { return (from, at + 1) }
+            }
+            at += 1
+        }
+    }
+    (0, 0)
 }
 
 /// Whether a source file is in namespace `space`.

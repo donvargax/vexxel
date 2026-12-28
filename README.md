@@ -444,6 +444,8 @@ running version keeps answering.
 - An app gets no command-line arguments, and has no program file of its own to start again.
 - Relative paths are the app's folder, `DATA/apps/APP/files`, only while `main` sets up: open the
   database there. Its files are not copied before a deploy, and a rollback leaves them as they are.
+- The app's `package.blood` may be a standalone one: its `grants` apply, its `toolchain` pin is
+  ignored, and its `.Blood` packages are the ones Vexxel ships.
 - No third-party Git dependencies, and no `ffi` in the app's `package.blood`.
 - A `main` that fails to start shows at the first request, not at deploy.
 - What the app logs goes to the server's standard error, not to Devour.

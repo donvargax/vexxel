@@ -2,8 +2,12 @@
 /// one is the serving thread's own: the server sets it before it enters an app. The key it uses is
 /// the first word of a page at a fixed address, since a library has no globals.
 ///
-/// A block: the current machine (0), the kept bytes' offset (16), the mailbox's address (32), the
-/// return value (64), and the kept bytes (128).
+/// A block: the current machine (0), the kept bytes' offset (16), the mailbox's address (32), a
+/// descriptor to wait on (40), a zero time (48), the return value (64), and the kept bytes (128).
+///
+/// Only `serve`'s wait for a request pauses the app. Every other wait is made here, on the serving
+/// thread: after the hook the app's own call no longer blocks. These waits use calls the link pass
+/// does not know, or this library would itself be made to pause.
 namespace shim
 
 priv const KEY_AT: u64 = 0x500000000000u64
@@ -11,6 +15,8 @@ priv const KEY_AT: u64 = 0x500000000000u64
 priv shareable extern service Thread {
     fn get(key: u32) -> u64 = "pthread_getspecific";
     fn fsync(fd: i32) -> i32 = "fsync";
+    fn ppoll(fds: u64, nfds: u64, @ptr timeout: [u8], mask: u64) -> i32 = "ppoll";
+    fn nanosleep(clock: i32, flags: i32, @ptr time: [u8], left: u64) -> i32 = "clock_nanosleep";
 }
 
 priv fn block() -> u64 needs { Thread, std.Unsafe } {
@@ -41,15 +47,76 @@ fn keep(n: u64) -> u64 { provide { std.Unsafe } { provide { Thread } {
     block() + 128 + at
 } } }
 
-/// `serve` waiting for a request: always suspend, and note where its mailbox is.
+/// A `struct timespec`.
+priv fn time(seconds: u64, nanos: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0u64..8 { out.push(((seconds >> (8 * i)) & 255).to_u8()) }
+    for i in 0u64..8 { out.push(((nanos >> (8 * i)) & 255).to_u8()) }
+    out
+}
+
+/// Waits as `poll` would; a timeout below zero is for ever.
+priv fn wait_for(fds: u64, nfds: u64, millis: u64) needs { Thread } {
+    let forever: bool = millis > 0x7FFFFFFFFFFFFFFFu64
+    let limit: Vec<u8> = if forever { time(0x40000000, 0) } else { time(millis / 1000, (millis % 1000) * 1000000) }
+    let _ = Thread.ppoll(fds, nfds, limit.view_of(), 0)
+}
+
+/// Whether `poll`'s one descriptor is the mailbox of Vexxel's `serve`: -1, and its mark.
+priv fn is_mailbox(fds: u64, nfds: u64) -> bool needs { std.Unsafe } {
+    nfds == 1 &&
+        std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u32>(fds)) == 0xFFFFFFFFu32 &&
+        // "VEXXEL01"
+        std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u64>(fds + 8)) == 0x31304C4558584556u64
+}
+
 @export("blood_sm_wait_poll")
-fn wait_poll(fds: u64, _nfds: u64, _timeout: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
-    poke(32, fds)
-    1u8
+fn wait_poll(fds: u64, nfds: u64, timeout: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
+    if is_mailbox(fds, nfds) {
+        poke(32, fds)
+        1u8
+    } else {
+        wait_for(fds, nfds, timeout)
+        0u8
+    }
 } } }
 
+/// An epoll set is itself readable once it has something to give.
+priv fn wait_set(set: u64, millis: u64) needs { Thread, std.Unsafe } {
+    // fd, events = POLLIN
+    poke(40, (set & 4294967295) | (1u64 << 32))
+    wait_for(block() + 40, 1, millis)
+}
+
+@export("blood_sm_wait_epoll")
+fn wait_epoll(set: u64, timeout: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
+    wait_set(set, timeout)
+    0u8
+} } }
+
+@export("blood_sm_wait_epoll2")
+fn wait_epoll2(set: u64, limit: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
+    let millis: u64 = if limit == 0 {
+        std.u64.MAX
+    } else {
+        let seconds: u64 = std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u64>(limit))
+        let nanos: u64 = std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u64>(limit + 8))
+        seconds * 1000 + (nanos + 999999) / 1000000
+    }
+    wait_set(set, millis)
+    0u8
+} } }
+
+@export("blood_sm_zero_timespec")
+fn zero_timespec() -> u64 { provide { std.Unsafe } { provide { Thread } { block() + 48 } } }
+
 @export("blood_sm_wait_sleep")
-fn wait_sleep(_ns: u64) -> u8 { 1u8 }
+fn wait_sleep(nanos: u64) -> u8 { provide { Thread } {
+    let limit: Vec<u8> = time(nanos / 1000000000, nanos % 1000000000)
+    // CLOCK_MONOTONIC
+    let _ = Thread.nanosleep(1, 0, limit.view_of(), 0)
+    0u8
+} }
 
 /// The write to disk is made when the call is entered again, on the serving thread.
 @export("blood_sm_wait_sync")
