@@ -35,7 +35,8 @@ RUN mkdir /out && blood pkg fetch && \
     sh live/workspace.sh /tmp/live build live.main --release -o /out/vexxeld
 RUN cd examples/hello && BLOOD_CPU=-mno-simd128 blood build hello.main --target wasm32-wasip1 -o /out/hello.wasm
 RUN curl -sSfL -o /out/devour https://github.com/fahmiirsyadk/devour/releases/download/v0.1.3/devour-linux-x86_64 && \
-    chmod +x /out/devour
+    chmod +x /out/devour && \
+    curl -sSfL -o /out/devour.LICENSE https://raw.githubusercontent.com/fahmiirsyadk/devour/v0.1.3/LICENSE
 
 # The live way's scenarios, both ways, with the compiler the image ships. A failure stops the build.
 FROM build AS live-test
@@ -46,7 +47,7 @@ FROM llvm
 COPY --from=compiler /opt/vexxel /opt/vexxel
 COPY --from=toolchain /opt/blood/LICENSE /opt/blood/THIRD-PARTY-NOTICES.md /opt/blood/UNICODE-LICENSE.txt /opt/vexxel/compiler/
 COPY --from=build /out/vexxeld /out/devour /usr/local/bin/
-COPY --from=build /out/hello.wasm /usr/share/vexxel/
+COPY --from=build /out/hello.wasm /out/devour.LICENSE /src/LICENSE /usr/share/vexxel/
 COPY live/examples/greet /usr/share/vexxel/greet
 # From the test stage, so that no image is made without it.
 COPY --from=live-test /out/live-tests-passed /usr/share/vexxel/

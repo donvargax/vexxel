@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs the README's quick start as written, the live edit that follows it included, then checks that
+# Builds the image as the README's "from source" says, then runs its quick start as written on that
+# image, the live edit that follows it included, then checks that
 # the sample app answers, that the edit is served and is still there after a restart, that no
 # process in the container runs as root, that Devour holds the app's log, that the
 # control door wants the key, and that the server never wrote the key to its log. It takes the
@@ -10,10 +11,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 block() { sed -n "/^<!-- $1 -->\$/,/^\`\`\`\$/p" README.md | sed '1,2d;$d'; }
+source=$(block from-source)
 quickstart=$(block quick-start)
 live=$(block live-quick-start)
-if [ -z "$quickstart" ] || [ -z "$live" ]; then echo "README.md has no quick start" >&2; exit 1; fi
-quickstart+=$'\n'$live
+if [ -z "$source" ] || [ -z "$quickstart" ] || [ -z "$live" ]; then
+    echo "README.md lacks the source build or the quick start" >&2
+    exit 1
+fi
+quickstart=$source$'\n'$quickstart$'\n'$live
 there=
 if docker container inspect vexxel >/dev/null 2>&1; then there+=' the container vexxel,'; fi
 if docker volume inspect vexxel-data >/dev/null 2>&1; then there+=' the volume vexxel-data,'; fi
