@@ -10,15 +10,20 @@ you do not trust can reach it: see [Limits](#limits).
 You need Docker, `curl` and a checkout of this repository. No image is published, so you build it
 yourself; Blood does not need to be installed. From the repository's folder:
 
+The quick start uses ports 8080 and 8081 on `127.0.0.1`. If either is taken, pick others first, for
+example `export VEXXEL_PORT=18080 VEXXEL_CONTROL_PORT=18081`, and use them wherever this page names
+8080 or 8081.
+
 <!-- quick-start -->
 ```sh
+port=${VEXXEL_PORT:-8080} control=${VEXXEL_CONTROL_PORT:-8081}
 docker build -t vexxel:local .
-docker run -d --name vexxel -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 -v vexxel-data:/data vexxel:local
+docker run -d --name vexxel -p 127.0.0.1:$port:8080 -p 127.0.0.1:$control:8081 -v vexxel-data:/data vexxel:local
 # The sample app, built into the image from examples/hello.
 docker cp vexxel:/usr/share/vexxel/hello.wasm .
-curl -sS --retry 10 --retry-all-errors --data-binary @hello.wasm http://127.0.0.1:8081/control/apps/hello/deploy
+curl -sS --retry 10 --retry-all-errors --data-binary @hello.wasm http://127.0.0.1:$control/control/apps/hello/deploy
 echo
-curl -i http://127.0.0.1:8080/hello
+curl -i http://127.0.0.1:$port/hello
 echo
 # What Devour has stored about the app.
 sleep 2

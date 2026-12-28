@@ -20,6 +20,6 @@ finish() {
 }
 trap finish EXIT
 bash -euxo pipefail -c "$quickstart"
-answer=$(curl -sS -o - -w '\n%{http_code}' http://127.0.0.1:8080/hello)
+answer=$(curl -sS -o - -w '\n%{http_code}' "http://127.0.0.1:${VEXXEL_PORT:-8080}/hello")
 echo "GET /hello: $answer"
 [ "$answer" = $'hi\n200' ]
