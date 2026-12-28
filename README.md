@@ -3,9 +3,9 @@
 A self-hosted platform for apps written in [Blood](https://github.com/anomalyco/blood).
 
 **Pre-alpha, for trying out and internal testing.** It hosts small apps, deploys them by hash, rolls
-them back and sends their logs, traces and counters to a collector. There is no sign-in, HTTPS,
-dashboard or database yet. Do not run it where it matters, or where anyone you do not trust can
-reach it: see [Limits](#limits).
+them back, sends their logs, traces and counters to a collector and shows them on a dashboard page.
+Deploys and the dashboard are behind one shared key over HTTPS ([Sign in](#sign-in)). There is no
+database yet. Do not run it where it matters: see [Limits](#limits).
 
 ## Quick start
 
@@ -19,22 +19,38 @@ example `export VEXXEL_PORT=18080 VEXXEL_CONTROL_PORT=18081`, and use them where
 <!-- quick-start -->
 ```sh
 port=${VEXXEL_PORT:-8080} control=${VEXXEL_CONTROL_PORT:-8081}
+keep=$(mktemp -d)
 docker build -t vexxel:local .
 docker run -d --name vexxel -p 127.0.0.1:$port:8080 -p 127.0.0.1:$control:8081 -v vexxel-data:/data vexxel:local
 # The sample app, built into the image from examples/hello.
 docker cp vexxel:/usr/share/vexxel/hello.wasm .
-curl -sS --retry 10 --retry-all-errors --data-binary @hello.wasm http://127.0.0.1:$control/control/apps/hello/deploy
+# The server made its shared key and its certificate at first start. The key stays in files.
+sleep 3
+docker cp vexxel:/data/vexxel/key "$keep/key"
+docker cp vexxel:/data/vexxel/tls/ca.pem "$keep/ca.pem"
+{ printf 'Authorization: Bearer '; cat "$keep/key"; } > "$keep/header"
+curl -sS --retry 10 --retry-all-errors --cacert "$keep/ca.pem" -H @"$keep/header" \
+    --data-binary @hello.wasm https://127.0.0.1:$control/control/apps/hello/deploy
 echo
 curl -i http://127.0.0.1:$port/hello
 echo
 # What Devour has stored about the app.
 sleep 2
 docker exec vexxel devour logs --data-dir /data/devour --service hello
+# The same numbers the dashboard page shows.
+curl -sS --cacert "$keep/ca.pem" -H @"$keep/header" https://127.0.0.1:$control/api/apps
+echo
+echo "dashboard: https://127.0.0.1:$control/ (the key is in $keep/key)"
 ```
 
 The app answers `200` with the body `hi`.
 
-Port 8080 serves the apps; port 8081 is the control door, where apps are deployed and rolled back.
+Port 8080 serves the apps; port 8081 is the control door, where apps are deployed and rolled back
+and the dashboard is. To open the dashboard, visit the address the last line prints, and paste the
+contents of the key file it names. Your browser does not know the server's certificate: import
+`ca.pem` from the same folder, or check the fingerprint it shows against the one in
+`docker logs vexxel` before you go on. That folder holds your key: delete it when you are done.
+
 To stop, and then to remove what was stored:
 
 ```sh
@@ -44,19 +60,67 @@ docker volume rm vexxel-data
 
 Arguments after the image name go to `vexxeld serve`, for example `--limits /data/limits.json`.
 
+## Sign in
+
+Everything but the hosted apps needs one shared key. The server makes it at first start, keeps it
+in `DATA/key` (`/data/vexxel/key` in the container) and never prints it. Whoever has it controls
+the server and every app.
+
+- **Commands and scripts** send it as `Authorization: Bearer <key>`; the `vexxel` command reads it
+  from the file named by `--key-file` or `VEXXEL_KEY_FILE`.
+- **A browser** gets a form at the control door's address. The cookie it then holds opens the
+  reading pages only (`/`, `/api/apps`, `/metrics`), never `/control`, is not readable by scripts,
+  is not sent over plain HTTP or from other sites, and ends with the browser session.
+- **Replace the key** with `vexxeld key --data DATA`, in the container
+  `docker exec vexxel vexxeld key --data /data/vexxel`. The old key and open browser sessions stop
+  working at once; the server keeps running.
+
+The control door speaks HTTPS only (TLS 1.3). Without `--tls-cert` and `--tls-key` the server makes
+a certificate authority and a certificate for `--host` at first start, keeps them in `DATA/tls`,
+and prints the certificate's SHA-256 fingerprint at every start. Give clients `DATA/tls/ca.pem`
+(`vexxel --ca FILE` or `VEXXEL_CA`, `curl --cacert FILE`), or compare the fingerprint. With your
+own files, give the chain and an unencrypted private key; clients then check it as usual.
+
+### From another machine
+
+Publish the control door on an address the other machine reaches, and tell the server that
+address, so the certificate it makes is for it (here `192.0.2.10`; use your own):
+
+```sh
+docker run -d --name vexxel -p 127.0.0.1:8080:8080 -p 192.0.2.10:8081:8081 -v vexxel-data:/data \
+    vexxel:local --host 192.0.2.10
+```
+
+Copy `/data/vexxel/key` and `/data/vexxel/tls/ca.pem` out of the container and across to the other
+machine by a way you trust, such as `scp`. Then, there:
+
+```sh
+export VEXXEL_SERVER=https://192.0.2.10:8081 VEXXEL_KEY_FILE=$PWD/key VEXXEL_CA=$PWD/ca.pem
+vexxel list
+```
+
+The certificate is made once. To change `--host` on a server that already has one, remove
+`DATA/tls` and restart.
+
 ## Limits
 
 This is an internal build, and much of what the platform is meant to be is not there.
 
-- **No sign-in and no HTTPS.** Anyone who reaches the control door (port 8081) can deploy, replace
-  and roll back any app. The quick start publishes both ports to your own machine only; keep it
-  that way. Other containers on the same Docker network can reach them too.
-- Sign-in is planned around one shared key, and HTTPS on Blood's own TLS, which has not been
-  audited. Neither is in this build. Blood itself is pre-alpha.
+- **One key for everyone.** No accounts, roles or keys per person or agent, so nothing says who did
+  what, and replacing the key cuts everyone off. Whoever holds it controls the server.
+- **No limit on guesses** at the key (it is 32 random bytes).
+- **The TLS is Blood's own, pre-alpha and unaudited**, and anyone who reaches the control port
+  talks to it before the key is checked. Blood itself is pre-alpha.
+- **A self-made certificate protects only a client that checks it** (by `ca.pem` or the
+  fingerprint): one that does not can be fooled by someone who alters the traffic.
+- **No certificate renewal**, and no Let's Encrypt yet. A made certificate lasts a year.
+- Sign-in for a hosted app's own users is that app's business; the apps' door is open and plain HTTP.
+- The quick start publishes both ports to your own machine only. Other containers on the same
+  Docker network can reach them too.
 - The server and Devour run as root inside the container.
 - One machine and one server process: no replication, failover or backup.
-- No dashboard: logs and traces are read with the `devour` command in the container. Devour keeps
-  everything it stores until you remove it.
+- The dashboard is one page, the list of apps. Logs and traces are read with the `devour` command
+  in the container. Devour keeps everything it stores until you remove it.
 - The image is built for x86-64 Linux only.
 - **An app is a small Wasm module, not an ordinary Blood program.** Read
   [what a hosted app can do](#what-a-hosted-app-can-do), [its limits](#limits-of-each-app) and the
@@ -68,7 +132,8 @@ This is an internal build, and much of what the platform is meant to be is not t
 an app back. The folder is a Blood package with a `name` and an `entry`. `vexxel` builds it to Wasm
 with the `blood` on your `PATH` (which needs LLVM's `wasm-ld` to link Wasm), and the app takes the
 package's name unless you pass `--app`. It talks to the server's control door: `--server`, or
-`VEXXEL_SERVER`, or `http://127.0.0.1:8081`.
+`VEXXEL_SERVER`, or `https://127.0.0.1:8081`, with the key from `--key-file` or `VEXXEL_KEY_FILE`,
+trusting `--ca` or `VEXXEL_CA` (else the system's roots).
 
 ### Try it
 
@@ -80,13 +145,19 @@ blood build vexxeld.main -o vexxeld
 blood build vexxel.main -o vexxel
 ```
 
-Start a server with an empty data folder, and leave it running:
+Start a server with a data folder outside the repository, and leave it running:
 
 ```sh
-./vexxeld serve --data "$(mktemp -d)"
+./vexxeld serve --data "${TMPDIR:-/tmp}/vexxel-try"
 ```
 
-In another terminal, at the same root, deploy the sample, which answers `hi`. Then deploy a second
+In another terminal, at the same root, point the command at that server's key and certificate:
+
+```sh
+export VEXXEL_KEY_FILE="${TMPDIR:-/tmp}/vexxel-try/key" VEXXEL_CA="${TMPDIR:-/tmp}/vexxel-try/tls/ca.pem"
+```
+
+Then deploy the sample, which answers `hi`. Then deploy a second
 version of it, a copy changed to answer `yo`, and roll back:
 
 ```sh
@@ -123,14 +194,12 @@ above, where `hello` answers `hi` again and `$second` still holds the other vers
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Done. |
-| 1 | The server refused, or the build failed. |
+| 1 | The server refused (a wrong or missing key is `key.refused`), or the build failed. |
 | 75 | The server cannot be reached or is busy: try again. |
 | 80 | A bad command line or folder. |
 | 81 | Unknown command. |
-| 82 | `blood` is missing, or the address is not a Vexxel control door. |
+| 82 | `blood` is missing, the address is not a Vexxel control door, or its certificate is not trusted (`server.certificate`). |
 | 100 | An internal error. |
-
-The control door has no sign-in yet and speaks plain HTTP: use it on the server's own machine.
 
 ## Set up
 
@@ -148,16 +217,19 @@ mise run ci   # everything CI checks, for this system; `mise run pr` for a pull 
 ```sh
 blood build vexxeld.main -o vexxeld
 (cd examples/hello && BLOOD_CPU=-mno-simd128 blood build hello.main --target wasm32-wasip1 -o hello.wasm)
-./vexxeld serve --data ./data
+./vexxeld serve --data "${TMPDIR:-/tmp}/vexxel-server"
 ```
 
 and, from another terminal:
 
 ```sh
-curl --data-binary @examples/hello/hello.wasm http://127.0.0.1:8081/control/apps/hello/deploy
+data=${TMPDIR:-/tmp}/vexxel-server
+{ printf 'Authorization: Bearer '; cat "$data/key"; } > "$data/header"
+control() { curl --cacert "$data/tls/ca.pem" -H @"$data/header" "$@"; }
+control --data-binary @examples/hello/hello.wasm https://127.0.0.1:8081/control/apps/hello/deploy
 curl http://127.0.0.1:8080/hello/ana     # hi ana
-curl http://127.0.0.1:8081/control/apps
-curl -X POST http://127.0.0.1:8081/control/apps/hello/rollback   # refused: rollback.nothing
+control https://127.0.0.1:8081/control/apps
+control -X POST https://127.0.0.1:8081/control/apps/hello/rollback   # refused: rollback.nothing
 ```
 
 That last request is refused with `rollback.nothing`: after one deployment there is no earlier
@@ -169,9 +241,9 @@ version to go back to. [The command's example](#try-it) deploys two versions and
   `x-deployment`, the id of what served it. It is 500 when the app exits with an error, 503 when
   the server stops it (instructions, a fault), 429 when the app is over its limits and 404 when
   no app has the name.
-- **Control** (`127.0.0.1:8081`): deploy (the module is the request's body), roll back, list and
-  `GET /metrics`. **It asks for no key: anyone who can reach it can replace any app.** Keep it on
-  loopback.
+- **Control** (`127.0.0.1:8081`, HTTPS): deploy (the module is the request's body), roll back,
+  list, `GET /metrics`, the dashboard page at `/` and its numbers at `/api/apps`. Everything but the
+  sign-in form needs the [shared key](#sign-in).
 
 A deploy names the module by the SHA-256 of its bytes and points the app at it; a rollback
 points it back at what it served before. An app's name is 1 to 64 of `a-z`, `0-9` and `-`, not
@@ -223,20 +295,23 @@ floating-point arithmetic.
 
 With `--devour http://127.0.0.1:4318` the server sends each app's logs and traces to
 [Devour](https://github.com/fahmiirsyadk/devour) (or another OTLP/HTTP collector) with the app's
-name as the service. The counters on `/metrics` (requests, failures, refusals, instructions,
-time, peak memory, each labelled `app`) reach Devour when it scrapes them; start it with
-`devour serve --uptime up.json`, where `up.json` is:
+name as the service, and every second the counters that are on `/metrics` (requests, failures,
+refusals, instructions, time, peak memory, each labelled `app`). They are pushed rather than
+scraped, so the collector needs no key.
 
-```json
-{"allow_private_addresses": true,
- "scrape": [{"name": "vexxel", "url": "http://127.0.0.1:8081/metrics", "every_seconds": 15}]}
-```
+The dashboard reads them back from `devour web`: give its address as
+`--devour-api http://127.0.0.1:4319`. Requests, failures and latency are Devour's over the last
+minute; fuel and request time are per second now; memory is the largest a request's guest has had.
+`no data` means Devour holds nothing, and 0 is a measured zero.
 
 ### Known limits
 
 - Apps share the server's process. The interpreter does not validate a module, so a module no
   compiler would write could stop the whole server.
 - Apps share 4 request threads: a few apps running long together delay the others.
+- The control door answers one request at a time, and a Devour that is slow to answer the dashboard
+  holds up deploys, up to about 8 seconds a page. A deploy's body (up to 16 MiB) is read before its
+  key is checked.
 - Telemetry waiting for a collector that is away is kept in memory **with no bound**, and is lost
   if the server is killed or stops while the collector is still away (it tries for 2 seconds).
   A batch can arrive twice if an answer is lost. Nothing caps the spans an app opens.
@@ -250,7 +325,7 @@ time, peak memory, each labelled `app`) reach Devour when it scrapes them; start
 | Folder | What it is |
 | --- | --- |
 | `pkg/` | One folder per package. `workspace.blood` takes them all. |
-| `pkg/vexxeld/` | The server: its two doors, telemetry, counters and scenarios. |
+| `pkg/vexxeld/` | The server: its two doors, sign-in, dashboard, telemetry, counters and scenarios. |
 | `pkg/vexxeldgen/` | Writes the scenario tests of `vexxeld`. |
 | `pkg/apps/` | Deployments, rollback, each app's limits, and the runner that executes a module. |
 | `pkg/wasm/` | The Wasm interpreter. |
