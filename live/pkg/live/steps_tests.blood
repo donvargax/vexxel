@@ -1,0 +1,360 @@
+/// The steps of `features/live.feature`, one set for both drivers, both with the real patched
+/// compiler. `InProcess` hands requests to the server's `Public` and `Control` layers with
+/// `LiveSource` behind them; `Built` runs the program in `LIVE_BIN` and talks HTTPS to it.
+/// `LIVE_COMPILER` names the compiler and `LIVE_EXAMPLE` the folder that is imported:
+/// `live/test.sh` sets all three.
+namespace live
+
+pub struct Got { status: u64, body: str, deployment: str }
+
+pub service Driver {
+    fn start() fails { bdd.Failed }
+    /// A request at the control door, with the key when `keyed`, or else at the public one.
+    fn send(control: bool, keyed: bool, post: bool, path: str, body: str) -> Got fails { bdd.Failed }
+    /// A file under the server's data folder.
+    fn data_file(name: str) -> str fails { bdd.Failed }
+    fn example() -> str
+    fn keep(name: str, value: str)
+    fn kept(name: str) -> str
+}
+
+priv fn new_kept() -> std.sync.Shared<std.sync.Mutex<Map<str, str>>> {
+    std.sync.Shared.new_mutex<Map<str, str>>(Map.new<str, str>())
+}
+
+priv fn put_kept(all: std.sync.Shared<std.sync.Mutex<Map<str, str>>>, name: str, value: str) {
+    std.sync.Shared.with_mutex<Map<str, str>, ()>(all, |mut m: Map<str, str>| -> () { m.insert(name.clone(), value.clone()) })
+}
+
+priv fn get_kept(all: std.sync.Shared<std.sync.Mutex<Map<str, str>>>, name: str) -> str {
+    std.sync.Shared.with_mutex<Map<str, str>, str>(all, |mut m: Map<str, str>| -> str { m.lookup(name) ?? "" })
+}
+
+pub fn env_of(name: str) -> str needs { std.sys.Env } fails { bdd.Failed } {
+    let .Some(v) = std.sys.Env.var(name) else { fail bdd.Failed { msg: "$name is not set: run `live/test.sh`" } }
+    v
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { bdd.Failed } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => { fail bdd.Failed { msg: "cannot read $path" } }
+    }
+}
+
+priv fn answer_of(res: http.TestRes) -> Got fails { std.Malformed } {
+    let id: str = match res.header("x-deployment") { .Some(v) => v.to_owned(), .None => "" }
+    Got { status: res.status.to_u64(), body: res.body_text()?, deployment: id }
+}
+
+priv fn request(post: bool, path: str, body: str) -> http.TestReq {
+    if post { http.TestReq.post(path).body_bytes(std.bytes.of_str(body).view_of()) } else { http.TestReq.get(path) }
+}
+
+priv fn at_control(site: vexxeld.Site, req: http.TestReq) -> Got needs { vexxeld.Source, apps.Runner, apps.Gate, vexxeld.Stats, vexxeld.Readings, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
+    provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, vexxeld.Control(site) } {
+        answer_of(http.call_exchange(req))?
+    }
+}
+
+priv fn at_public(site: vexxeld.Site, req: http.TestReq) -> Got needs { apps.Runner, apps.Gate, apps.Meter, vexxeld.Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
+    provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, vexxeld.Public(site) } {
+        answer_of(http.call_exchange(req))?
+    }
+}
+
+/// The compiler starts with the scenario and leaves with the test's process.
+pub layer InProcess(data: str, compiler: str, example_dir: str): Driver needs { Pipe, apps.Meter, apps.Gate, vexxeld.Stats, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
+
+    fn start() fails { bdd.Failed } {
+        try {
+            std.sys.Fs.make_dir_all("$data/apps")?
+            vexxeld.first_key(data)?
+        } catch { std.sys.IoError { .. } => { fail bdd.Failed { msg: "no data folder" } } }
+        let fd: u64 = start_compiler(compiler, "$data/live")
+        if fd == 0 { fail bdd.Failed { msg: "cannot start $compiler" } }
+        put_kept(notes, "fd", "$fd")
+    }
+
+    fn send(control: bool, keyed: bool, post: bool, path: str, body: str) -> Got fails { bdd.Failed } {
+        try {
+            let fd: u64 = std.text.parse_u64(get_kept(notes, "fd"))?
+            let site: vexxeld.Site = vexxeld.Site { data: data.clone(), limits: apps.no_limits_file() }
+            let req: http.TestReq = request(post, path, body)
+            if keyed { req = req.bearer(read_text(vexxeld.key_path(data))?.trim().clone()) }
+            provide { std.Log.Null, apps.WasmRunner, vexxeld.NoReadings, LiveSource(fd, "$data/live") } {
+                if control { at_control(site, req)? } else { at_public(site, req)? }
+            }
+        } catch {
+            bdd.Failed { msg } => { fail bdd.Failed { msg } },
+            _ => { fail bdd.Failed { msg: "request $path failed" } },
+        }
+    }
+
+    fn data_file(name: str) -> str fails { bdd.Failed } { read_text("$data/$name")? }
+    fn example() -> str { example_dir.clone() }
+    fn keep(name: str, value: str) { put_kept(notes, name, value) }
+    fn kept(name: str) -> str { get_kept(notes, name) }
+}
+
+// The built program.
+
+priv fn started(said: str) -> bool {
+    let lines: Vec<str> = []
+    for line in said.split("\n") { lines.push(line.clone()) }
+    for i in 0..lines.len() { if i + 1 < lines.len() && lines[i].starts_with("vexxeld: public ") { return true } }
+    false
+}
+
+/// The URL that follows `word` in the server's start line.
+priv fn url_after(said: str, word: str) -> str fails { bdd.Failed } {
+    let words: Vec<str> = []
+    for l in said.split("\n") {
+        if l.starts_with("vexxeld: public ") { for w in l.trim().split(" ") { words.push(w.clone()) } }
+    }
+    for i in 0..words.len() {
+        if words[i] == word && i + 1 < words.len() { return words[i + 1].clone() }
+    }
+    fail bdd.Failed { msg: "the server did not start: $said" }
+}
+
+/// The certificates of one file in place of the system's.
+priv layer TestRoots(pem: Vec<u8>): std.sys.TlsRoots {
+    fn system_roots() -> std.sys.RootSource {
+        let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+        bytes.push_bytes(pem.view_of())
+        std.sys.RootSource.Pem { bytes }
+    }
+}
+
+priv fn fetch(url: str, post: bool, key: str, body: str) -> Got needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { http.InvalidHeader, http.ClientError } {
+    // A first build of an app for Wasm takes longer than the client would wait.
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let req: http.ClientRequest = if post { http.ClientRequest.post(url).with_bytes_body(std.bytes.of_str(body)) } else { http.ClientRequest.get(url) }
+        req = req.with_timeout(http.ClientTimeout { headers_ms: 300000, total_ms: 300000, idle_ms: 300000 })
+        if !key.is_empty() { req = req.with_header("Authorization", "Bearer $key")? }
+        let res: http.ClientResponse = http.Client.execute(req)?
+        let id: str = match res.header("x-deployment") { .Some(v) => v.clone(), .None => "" }
+        Got { status: res.status.to_u64(), body: res.text()?, deployment: id }
+    }
+}
+
+/// Stops the server `Built` started; its compiler leaves when the server's socket closes.
+pub fn stop_built(pid: std.sync.Shared<std.sync.Mutex<Map<str, str>>>) needs { std.sys.Process } {
+    let text: str = get_kept(pid, "pid")
+    let id: u64 = try { std.text.parse_u64(text)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+    if id != 0 { let _ = try std.sys.Process.kill(id, 15) }
+}
+
+pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>>): Driver needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Process, std.sys.Clock, http.HostLookup } {
+    fn start() fails { bdd.Failed } {
+        let cmd: std.sys.Command = std.sys.command(bin)
+        for a in ["serve", "--data", "data", "--compiler", compiler.clone(), "--public", "127.0.0.1:0", "--control", "127.0.0.1:0"] { cmd.args.push(a.clone()) }
+        // A relative data folder, as the README's: the compiler needs it made absolute.
+        std.sys.in_dir(mut cmd, root.clone())
+        let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
+            stdin: std.sys.StdinMode.Null,
+            stdout: std.sys.Stream.Null,
+            stderr: std.sys.Stream.Capture,
+            own_group: false,
+            reset_sigpipe: true,
+            detached: true,
+        }
+        try {
+            let child: std.sys.IoChild = std.sys.spawn_io(cmd, options)?
+            let said: std.bytes.Bytes = std.bytes.Bytes.new()
+            for _ in 0..300 {
+                if started(std.text.from_utf8_lossy(said.view_of())) { break }
+                let _ = try { child.read_stderr_within(mut said, 100000000)? } catch { std.sys.IoError { .. } => 0 }
+            }
+            put_kept(notes, "pid", "${child.pid()}")
+            match child.detach() {
+                .Ok(_) => {},
+                .Err(e) => {
+                    let std.sys.IoDetachError { child: left, error: _ } = move e
+                    left.abort()
+                    fail bdd.Failed { msg: "cannot leave the program running" }
+                },
+            }
+            let line: str = std.text.from_utf8_lossy(said.view_of())
+            put_kept(notes, "public", url_after(line, "public")?)
+            put_kept(notes, "control", url_after(line, "control")?)
+        } catch {
+            bdd.Failed { msg } => { fail bdd.Failed { msg } },
+            std.sys.IoError { path, .. } => { fail bdd.Failed { msg: "cannot start: $path" } },
+        }
+    }
+
+    fn send(control: bool, keyed: bool, post: bool, path: str, body: str) -> Got fails { bdd.Failed } {
+        let url: str = "${get_kept(notes, if control { "control" } else { "public" })}$path"
+        try {
+            let key: str = if keyed { read_text("$root/data/key")?.trim().clone() } else { "" }
+            // The public door is plain HTTP and needs no roots.
+            let pem: Vec<u8> = std.sys.Fs.read("$root/data/tls/ca.pem")?
+            provide { TestRoots(pem) } { fetch(url, post, key, body)? }
+        } catch {
+            bdd.Failed { msg } => { fail bdd.Failed { msg } },
+            _ => { fail bdd.Failed { msg: "request $url failed" } },
+        }
+    }
+
+    fn data_file(name: str) -> str fails { bdd.Failed } { read_text("$root/data/$name")? }
+    fn example() -> str { example_dir.clone() }
+    fn keep(name: str, value: str) { put_kept(notes, name, value) }
+    fn kept(name: str) -> str { get_kept(notes, name) }
+}
+
+// @driver in-process
+// provide { std.sys.Host }
+// let compiler: str = env_of("LIVE_COMPILER")?
+// let example: str = env_of("LIVE_EXAMPLE")?
+// let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+// let root: str = folder.path()
+// defer std.r#test.TempDir.close_quiet(move folder)
+// provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters }
+// provide { InProcess(root, compiler, example) }
+// @end
+
+// @driver binary
+// provide { std.sys.Host, http.DnsLookup }
+// let bin: str = env_of("LIVE_BIN")?
+// let compiler: str = env_of("LIVE_COMPILER")?
+// let example: str = env_of("LIVE_EXAMPLE")?
+// let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+// let root: str = folder.path()
+// defer std.r#test.TempDir.close_quiet(move folder)
+// let notes = new_notes()
+// defer std.sync.Shared.release_mutex(move notes)
+// defer stop_built(notes)
+// provide { Built(bin, compiler, example, root, notes) }
+// @end
+
+pub fn new_notes() -> std.sync.Shared<std.sync.Mutex<Map<str, str>>> { new_kept() }
+
+priv fn act(op: str, body: str) -> Got needs { Driver } fails { bdd.Failed } {
+    Driver.send(true, true, true, "/control/more/$op", body)?
+}
+
+priv fn named(app: str, dir: str) -> str {
+    "{\"app\":\"$app\",\"file\":\"\",\"label\":\"\",\"dir\":\"$dir\"}"
+}
+
+priv fn expect(got: Got, status: u64, text: str) fails { bdd.Failed } {
+    bdd.expect_eq("status (${got.body})", got.status, status)?
+    bdd.expect_contains("answer", got.body, text)?
+}
+
+/// The body that replaces the example's one definition of the greeting.
+priv fn greeting(body: str, base: str) -> str {
+    let op: Op = Op { kind: "update", file: "greetcore/text.blood", label: "pub fn greeting", after: "", text: "pub fn greeting() -> str { $body }\n" }
+    let ops: Vec<Op> = [op]
+    std.json.encode(Change { base: base.clone(), ops: move ops, targets: ["greetcore"] })
+}
+
+priv fn quoted(text: str) -> str { "\"$text\"" }
+
+priv fn head() -> str needs { Driver } fails { bdd.Failed } {
+    let got: Got = act("head", "")?
+    expect(got, 200, "")?
+    got.body.trim().clone()
+}
+
+priv fn served(app: str) -> str needs { Driver } fails { bdd.Failed } {
+    let got: Got = Driver.send(false, false, false, "/$app", "")?
+    bdd.expect_eq("status of /$app (${got.body})", got.status, 200)?
+    got.deployment.clone()
+}
+
+/// @step a running live server
+pub fn a_live_server() needs { Driver } fails { bdd.Failed } { Driver.start()? }
+
+/// @step the example is imported and {string} is deployed
+pub fn imported(app: str) needs { Driver } fails { bdd.Failed } {
+    expect(act("import", named("", Driver.example()))?, 200, "imported")?
+    expect(act("deploy", named(app, ""))?, 200, "\"app\":\"$app\"")?
+}
+
+/// @step the served deployment of {string} is noted
+pub fn note_served(app: str) needs { Driver } fails { bdd.Failed } { Driver.keep("served", served(app)?) }
+
+/// @step the store's head is noted
+pub fn note_head() needs { Driver } fails { bdd.Failed } { Driver.keep("head", head()?) }
+
+/// @step the greeting is published as {string}
+pub fn published(text: str) needs { Driver } fails { bdd.Failed } {
+    expect(act("publish", greeting(quoted(text), ""))?, 200, "\"ok\":true")?
+}
+
+/// @step {string} answers {int} with {string}
+pub fn answers(path: str, status: u64, text: str) needs { Driver } fails { bdd.Failed } {
+    expect(Driver.send(false, false, false, path, "")?, status, text)?
+}
+
+/// @step {string} serves another deployment
+pub fn serves_another(app: str) needs { Driver } fails { bdd.Failed } {
+    let now: str = served(app)?
+    if now.is_empty() || now == Driver.kept("served") { fail bdd.Failed { msg: "$app serves $now still" } }
+}
+
+/// @step {string} serves the noted deployment
+pub fn serves_noted(app: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("served by $app", served(app)?, Driver.kept("served"))?
+}
+
+/// @step the server has counted requests for {string}
+pub fn counted(app: str) needs { Driver } fails { bdd.Failed } {
+    expect(Driver.send(true, true, false, "/metrics", "")?, 200, "{app=\"$app\"}")?
+}
+
+/// @step the file {string} has {string}
+pub fn file_has(name: str, text: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_contains(name, Driver.data_file(name)?, text)?
+}
+
+/// @step publishing a greeting that returns a number is refused with {string}
+pub fn number_refused(why: str) needs { Driver } fails { bdd.Failed } {
+    expect(act("publish", greeting("7u64", ""))?, 409, why)?
+}
+
+/// @step the store's head has not moved
+pub fn head_still() needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("the store's head", head()?, Driver.kept("head"))?
+}
+
+/// @step publishing {string} over the noted head is refused with {string}
+pub fn stale_refused(text: str, why: str) needs { Driver } fails { bdd.Failed } {
+    let got: Got = act("publish", greeting(quoted(text), Driver.kept("head")))?
+    expect(got, 409, why)?
+    bdd.expect_contains("what the definition holds now", got.body, "hello again, ")?
+}
+
+/// @step a try of the greeting {string} fails with {string}
+pub fn try_fails(text: str, why: str) needs { Driver } fails { bdd.Failed } {
+    let got: Got = act("try", greeting(quoted(text), ""))?
+    expect(got, 409, why)?
+    expect(got, 409, "published=false")?
+}
+
+/// @step a try of the greeting {string} passes
+pub fn try_passes(text: str) needs { Driver } fails { bdd.Failed } {
+    let body: str = greeting(quoted(text), "")
+    let got: Got = act("try", body)?
+    expect(got, 200, "published=false")?
+    expect(got, 200, "passed=1")?
+    Driver.keep("tried", body)
+}
+
+/// @step the body that passed is published
+pub fn publish_tried() needs { Driver } fails { bdd.Failed } {
+    expect(act("publish", Driver.kept("tried"))?, 200, "\"ok\":true")?
+}
+
+/// @step {string} is rolled back
+pub fn rolled_back(app: str) needs { Driver } fails { bdd.Failed } {
+    expect(Driver.send(true, true, true, "/control/apps/$app/rollback", "")?, 200, app)?
+}
+
+/// @step a live act without the key answers {int}
+pub fn needs_key(status: u64) needs { Driver } fails { bdd.Failed } {
+    expect(Driver.send(true, false, true, "/control/more/head", "")?, status, "key.refused")?
+}

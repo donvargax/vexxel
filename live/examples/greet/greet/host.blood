@@ -1,0 +1,8 @@
+namespace greet
+
+pub extern service Http {
+    fn read(mut data: [u8]) -> u32 = "request_read"
+    fn respond(data: [u8]) -> u32 = "respond"
+}
+
+pub extern service Log { fn line(data: [u8]) -> u32 = "log_line" }

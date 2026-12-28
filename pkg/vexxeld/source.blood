@@ -1,0 +1,18 @@
+/// Where an app's module can come from besides a deploy's body: whatever answers
+/// `POST /control/more/{op}`, behind the control door's sign-in like every other act. The modules
+/// it hands back are deployed as a push's are. This server has no such source.
+namespace vexxeld
+
+/// A module built for `app`.
+pub struct Module { pub app: str, pub bytes: Vec<u8> }
+
+/// The answer of an act, and the modules to deploy after it.
+pub struct Done { pub status: u16, pub body: str, pub ship: Vec<Module> }
+
+pub service Source {
+    fn act(op: str, body: str) -> Done
+}
+
+pub layer NoSource: Source {
+    fn act(_op: str, _body: str) -> Done { Done { status: 404, body: "no such op\n", ship: [] } }
+}

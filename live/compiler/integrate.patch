@@ -1,0 +1,92 @@
+diff --git a/compiler/drive/session/edit.blood b/compiler/drive/session/edit.blood
+index 0398f5a..66530cf 100644
+--- a/compiler/drive/session/edit.blood
++++ b/compiler/drive/session/edit.blood
+@@ -281,12 +281,19 @@ priv fn qv2_mentions(raw: [u8], word: str) -> bool {
+     }
+ }
+ 
++priv fn qv2_born_hit(raw: [u8], path: str, needles: [BornNeedle]) -> bool {
++    for n in needles {
++        if qv2_mentions(raw, n.leaf) && (n.near.contains(path) || qv2_mentions(raw, n.tail)) { return true }
++    }
++    false
++}
++
+ /// The unedited checkout files that spell a born name, as the units to bind beside the edit.
+ /// `.None` when a born namespace holds sealed names from outside the checkout (a mounted library,
+ /// whose files cannot be bound here), or a file cannot be read back with its captured digest.
+ priv fn qv2_born_hits(
+     root: str, units: [CheckoutUnit], needles: [BornNeedle], edited: Set<str>,
+-    files: Map<str, blood_core.ContentDigest>,
++    files: Map<str, blood_core.ContentDigest>, tree: Map<str, blood.drive_core.TreeFile>,
+ ) -> Option<Vec<blood.ingest.SourceUnit>> needs { std.sys.Fs } {
+     let out: Vec<blood.ingest.SourceUnit> = []
+     if needles.len() == 0u64 { return .Some(move out) }
+@@ -299,21 +306,18 @@ priv fn qv2_born_hits(
+     }
+     for unit in units {
+         if edited.contains(unit.path) { continue }
+-        let raw = (try std.sys.Fs.read("$root/${unit.path}")).ok() ?? return .None
+-        let hit = false
+-        for n in needles {
+-            if qv2_mentions(raw.view_of(), n.leaf)
+-                && (n.near.contains(unit.path) || qv2_mentions(raw.view_of(), n.tail))
+-            {
+-                hit = true
+-                break
++        // A checkout held in memory is read from memory; otherwise from the file under the root.
++        let text = if tree.get_view_str(unit.path) is .Some(held) {
++            if !qv2_born_hit(std.bytes.of_str(held.text), unit.path, needles) { continue }
++            held.text.clone()
++        } else {
++            let raw = (try std.sys.Fs.read("$root/${unit.path}")).ok() ?? return .None
++            if !qv2_born_hit(raw.view_of(), unit.path, needles) { continue }
++            match qv2_text(raw, unit.path) {
++                .Ok(s) => s
++                .Err(_) => return .None
+             }
+         }
+-        if !hit { continue }
+-        let text = match qv2_text(raw, unit.path) {
+-            .Ok(s) => s
+-            .Err(_) => return .None
+-        }
+         let want = files.get_cloned(unit.path) ?? return .None
+         if blood.query.as_digest(blood.ingest.source_digest(text)) != want { return .None }
+         out.push(blood.ingest.SourceUnit { path: unit.path.clone(), batch: unit.batch.clone(), text: move text })
+@@ -475,7 +479,7 @@ priv fn checkout_edit(mut owner: blood.store_v2.Session, cmd: Command, request:
+         delta_files.ops.push(op)
+     }
+     checkout_edit_finish(
+-        mut owner, .None, cmd, .None, request, move base, now.units.view_of(),
++        mut owner, .None, [], cmd, .None, request, move base, now.units.view_of(),
+         move delta_files, added, move touched, rule, lib, std_cache, demand,
+         files, mut changed, mut prof, mut fallback, mut registry, mut sites,
+     )
+@@ -594,7 +598,7 @@ priv fn checkout_edit_with_disk(
+     } else { .None }
+     let root_opt: Option<str> = if disk.is_system() { .Some(root.clone()) } else { .None }
+     checkout_edit_finish(
+-        mut owner, root_opt, cmd, file, request, move base, now.units.view_of(),
++        mut owner, root_opt, disk.tree, cmd, file, request, move base, now.units.view_of(),
+         move delta_files, added, move touched, rule, lib, std_cache, demand,
+         files, mut changed, mut prof, mut fallback, mut registry, mut sites,
+     )
+@@ -1521,6 +1525,7 @@ priv fn qv2_unpack_catalog_decls(
+ priv fn checkout_edit_finish(
+     mut owner: blood.store_v2.Session,
+     root_opt: Option<str>,
++    tree: Map<str, blood.drive_core.TreeFile>,
+     cmd: Command,
+     file: Option<str>,
+     request: blood.query.QueryRequest,
+@@ -1760,7 +1765,7 @@ priv fn checkout_edit_finish(
+     // Files that could look a born name up are bound beside the edit, as a full stage binds them.
+     if draft_out is .Draft(d) && d.reach.len() != 0 {
+         let root = root_opt ?? return .Fallback
+-        let hits = qv2_born_hits(root, units, d.reach.view_of(), qv2_edited_paths(delta_files), files)
++        let hits = qv2_born_hits(root, units, d.reach.view_of(), qv2_edited_paths(delta_files), files, tree)
+             ?? return .Fallback
+         if hits.len() != 0 {
+             for unit in move hits { delta_files.ops.push(.Upsert { unit: move unit }) }

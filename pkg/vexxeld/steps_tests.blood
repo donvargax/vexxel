@@ -217,7 +217,7 @@ priv fn site_of(limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>) 
 }
 
 priv fn at_control(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
-    provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Control(site) } {
+    provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, NoSource, Control(site) } {
         answer_of(http.call_exchange(req))?
     }
 }

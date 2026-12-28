@@ -1,0 +1,7 @@
+Package {
+    name: "greet"
+    entry: "greet.main"
+    deps: [Dep { name: "greetcore", caps: [] }]
+    caps: []
+    ffi: Ffi { symbols: ["request_read", "respond", "log_line"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

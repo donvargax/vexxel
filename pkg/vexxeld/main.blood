@@ -134,7 +134,7 @@ priv fn tell(ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>
 
 /// The control door, HTTPS only. It has no worker lane: its requests are answered on this task,
 /// one at a time, so a Devour that is slow to answer the dashboard holds them up.
-priv fn run_control(o: Options, site: Site, ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>>, stop: std.sync.WaitFlag) needs { apps.Runner, apps.Gate, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+priv fn run_control(o: Options, site: Site, ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>>, stop: std.sync.WaitFlag) needs { Source, apps.Runner, apps.Gate, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     try {
         let files: CertFiles = CertFiles { cert: o.tls_cert.clone(), key: o.tls_key.clone(), host: o.host.clone() }
         let secured: tls.TlsServer = control_tls(site.data, files)?
@@ -194,7 +194,7 @@ priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.Wai
     }
 }
 
-priv fn serve(o: Options, site: Site) needs { apps.Runner, apps.Gate, apps.Meter, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+priv fn serve(o: Options, site: Site) needs { Source, apps.Runner, apps.Gate, apps.Meter, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
     std.sys.Fs.make_dir_all("${site.data}/apps")?
     first_key(site.data)?
     let stop = std.sync.WaitFlag.new()
@@ -213,7 +213,7 @@ priv fn serve(o: Options, site: Site) needs { apps.Runner, apps.Gate, apps.Meter
 }
 
 /// The dashboard's numbers, from `--devour-api` when one is given.
-priv fn read_and_serve(o: Options, site: Site) needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+priv fn read_and_serve(o: Options, site: Site) needs { Source, apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
     if o.devour_api.is_empty() {
         provide { NoReadings } { serve(o, site)? }
     } else {
@@ -222,7 +222,7 @@ priv fn read_and_serve(o: Options, site: Site) needs { apps.Runner, apps.Gate, a
 }
 
 /// With a collector, `std.Log` goes into a ring that a forked task sends to it every 200 ms.
-priv fn observe(o: Options, site: Site) needs { apps.Meter, apps.Gate, Stats, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+priv fn observe(o: Options, site: Site) needs { Source, apps.Meter, apps.Gate, Stats, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
     if o.devour.is_empty() {
         provide { std.Log.Null } {
             provide { apps.WasmRunner } { read_and_serve(o, site)? }
@@ -272,7 +272,7 @@ priv fn replace_key(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Random, std.s
     }
 }
 
-pub fn start(args: Vec<str>) -> u8 needs { http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } {
+pub fn start(args: Vec<str>) -> u8 needs { Source, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         std.sys.Stdio.eprintln(USAGE)
         return 0
@@ -312,5 +312,6 @@ pub fn main() -> u8 {
         std.tasks.Tasks = std.tasks.PoolTasks,
         http.DnsLookup,
         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        NoSource,
     } { start(args) }
 }

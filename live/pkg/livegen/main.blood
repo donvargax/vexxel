@@ -1,0 +1,13 @@
+/// Writes the live way's scenario tests; with `-- --check` it fails when they are stale.
+/// `live/test.sh --generate` runs it and copies the file back.
+namespace livegen
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    bdd.project_main(std.os.args(), bdd.Project {
+        steps: ["pkg/live/steps_tests.blood"],
+        features: ["pkg/live/features"],
+        out: "pkg/live/scenarios_tests.blood",
+        ns: "live",
+        program: "main()",
+    })
+}
