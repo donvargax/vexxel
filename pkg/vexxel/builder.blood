@@ -1,0 +1,67 @@
+/// A folder with a Blood app, turned into what the control door takes: a Wasm module and a name.
+/// A later runner that takes something else changes this file and the body `Door.deploy` sends.
+namespace vexxel
+
+pub struct Built { pub app: str, pub artifact: Vec<u8> }
+
+pub service Builder {
+    /// The package's own name, and the module built from it.
+    fn build(folder: str) -> Built fails { Refused }
+}
+
+/// Builds with the `blood` on `PATH`, leaving the module in the folder's `.blood/`.
+pub layer BloodBuilder: Builder needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    fn build(folder: str) -> Built fails { Refused } {
+        let manifest: str = try { std.sys.Fs.read_text(std.path.join(folder, "package.blood"))? } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => {
+                fail refused("folder.invalid", "$folder has no readable package.blood",
+                    "Give the folder of a Blood package.", bdd.exitcode.USAGE)
+            }
+        }
+        let .Some(name) = quoted(manifest, "name") else { fail incomplete(folder, "name") }
+        let .Some(entry) = quoted(manifest, "entry") else { fail incomplete(folder, "entry") }
+        let command: std.sys.Command = std.sys.command("blood")
+        for arg in ["build", entry, "--target", "wasm32-wasip1", "-o", ".blood/vexxel.wasm"] { command.args.push(arg.clone()) }
+        command.cwd = folder.clone()
+        // The server's Wasm runtime has no SIMD.
+        let env: Vec<str> = Vec.new<str>()
+        for (key, value) in std.sys.Env.vars() {
+            if key != "BLOOD_CPU" { env.push("$key=$value") }
+        }
+        env.push("BLOOD_CPU=-mno-simd128")
+        command.env = .Some(env)
+        let out: std.sys.Output = try { std.sys.Process.run_status(command)? } catch {
+            std.sys.IoError { kind, .. } => {
+                fail refused("blood.missing", "cannot run blood: ${std.text.show(kind)}",
+                    "Install Blood and put it on PATH.", bdd.exitcode.REQUIREMENT)
+            }
+        }
+        if out.status != .Code(0) {
+            fail refused("build.failed", "blood build failed:\n${out.stderr}${out.stdout}",
+                "Fix what blood reports, then deploy again.", bdd.exitcode.FAILED)
+        }
+        let artifact: Vec<u8> = try { std.sys.Fs.read(std.path.join(folder, ".blood/vexxel.wasm"))? } catch {
+            std.sys.IoError { .. } => {
+                fail refused("build.failed", "blood build left no module", "Report this as a bug.", bdd.exitcode.INTERNAL)
+            }
+        }
+        Built { app: name, artifact }
+    }
+}
+
+priv fn incomplete(folder: str, field: str) -> Refused {
+    refused("folder.invalid", "$folder/package.blood has no $field",
+        "A deployed package needs a name and an entry.", bdd.exitcode.USAGE)
+}
+
+/// The text of the manifest's first `field: "..."`.
+priv fn quoted(manifest: str, field: str) -> Option<str> {
+    for line in manifest.split("\n") {
+        let parts: Vec<str> = line.split("\"")
+        if parts.len() >= 3 {
+            let before: str = parts[0].trim().clone()
+            if before == "$field:" || before.ends_with(" $field:") { return .Some(parts[1].clone()) }
+        }
+    }
+    .None
+}

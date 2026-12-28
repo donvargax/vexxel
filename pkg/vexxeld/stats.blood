@@ -1,0 +1,125 @@
+/// The counters `GET /metrics` serves, in Prometheus' text format. Devour scrapes them. They are
+/// held in memory and start at nothing when the server does.
+namespace vexxeld
+
+@derive(Copy)
+pub struct AppCount {
+    pub requests: u64,
+    pub failed: u64,
+    pub refused: u64,
+    pub fuel: u64,
+    pub busy_ns: u64,
+    pub memory_peak: u64,
+}
+
+pub shareable service Stats {
+    /// A request the app ran: whether it failed, the instructions and time it took, and the
+    /// guest's memory at the end.
+    fn request(app: str, failed: bool, fuel: u64, busy_ns: u64, memory: u64)
+    /// A request turned away because the app was at its slots or its budget.
+    fn refused(app: str)
+    fn sent(records: u64, failed: u64)
+    fn dropped(total: u64)
+    fn retried()
+    fn waiting(records: u64)
+    fn render() -> str
+}
+
+struct Counts {
+    apps: Map<str, AppCount>,
+    sent: u64,
+    send_failed: u64,
+    lost: u64,
+    retries: u64,
+    pending: u64,
+}
+
+priv fn none_yet() -> AppCount { AppCount { requests: 0, failed: 0, refused: 0, fuel: 0, busy_ns: 0, memory_peak: 0 } }
+
+priv fn series(mut out: str, name: str, kind: str, apps: Vec<(str, u64)>) {
+    out = "$out# TYPE $name $kind\n"
+    for row in apps { out = "$out$name{app=\"${row.0}\"} ${row.1}\n" }
+}
+
+priv fn single(mut out: str, name: str, kind: str, value: u64) { out = "$out# TYPE $name $kind\n$name $value\n" }
+
+priv fn text_of(c: Counts) -> str {
+    let names: Vec<str> = []
+    for key in c.apps.keys() { names.push(key.clone()) }
+    names.sort()
+    let requests: Vec<(str, u64)> = []
+    let failed: Vec<(str, u64)> = []
+    let refused: Vec<(str, u64)> = []
+    let fuel: Vec<(str, u64)> = []
+    let busy: Vec<(str, u64)> = []
+    let memory: Vec<(str, u64)> = []
+    for name in names {
+        let a: AppCount = c.apps.lookup(name) ?? none_yet()
+        requests.push((name.clone(), a.requests))
+        failed.push((name.clone(), a.failed))
+        refused.push((name.clone(), a.refused))
+        fuel.push((name.clone(), a.fuel))
+        busy.push((name.clone(), a.busy_ns))
+        memory.push((name.clone(), a.memory_peak))
+    }
+    let out: str = ""
+    series(mut out, "vexxel_requests_total", "counter", requests)
+    series(mut out, "vexxel_failed_total", "counter", failed)
+    series(mut out, "vexxel_refused_total", "counter", refused)
+    series(mut out, "vexxel_fuel_total", "counter", fuel)
+    series(mut out, "vexxel_busy_ns_total", "counter", busy)
+    series(mut out, "vexxel_guest_memory_peak_bytes", "gauge", memory)
+    single(mut out, "vexxel_records_sent_total", "counter", c.sent)
+    single(mut out, "vexxel_records_send_failed_total", "counter", c.send_failed)
+    single(mut out, "vexxel_records_dropped_total", "counter", c.lost)
+    single(mut out, "vexxel_send_retries_total", "counter", c.retries)
+    single(mut out, "vexxel_records_waiting", "gauge", c.pending)
+    out
+}
+
+pub layer Counters: Stats {
+    let all: std.sync.Shared<std.sync.Mutex<Counts>> = std.sync.Shared.new_mutex<Counts>(Counts { apps: Map.new<str, AppCount>(), sent: 0, send_failed: 0, lost: 0, retries: 0, pending: 0 })
+
+    fn request(app: str, failed: bool, fuel: u64, busy_ns: u64, memory: u64) {
+        std.sync.Shared.with_mutex<Counts, ()>(all, |mut c: Counts| -> () {
+            let a: AppCount = c.apps.lookup(app) ?? none_yet()
+            a.requests += 1
+            if failed { a.failed += 1 }
+            a.fuel += fuel
+            a.busy_ns += busy_ns
+            if memory > a.memory_peak { a.memory_peak = memory }
+            c.apps.insert(app.clone(), a)
+        })
+    }
+
+    fn refused(app: str) {
+        std.sync.Shared.with_mutex<Counts, ()>(all, |mut c: Counts| -> () {
+            let a: AppCount = c.apps.lookup(app) ?? none_yet()
+            a.refused += 1
+            c.apps.insert(app.clone(), a)
+        })
+    }
+
+    fn sent(records: u64, failed: u64) {
+        std.sync.Shared.with_mutex<Counts, ()>(all, |mut c: Counts| -> () {
+            c.sent += records
+            c.send_failed += failed
+        })
+    }
+
+    fn dropped(total: u64) {
+        std.sync.Shared.with_mutex<Counts, ()>(all, |mut c: Counts| -> () { c.lost = total })
+    }
+
+    fn retried() {
+        std.sync.Shared.with_mutex<Counts, ()>(all, |mut c: Counts| -> () { c.retries += 1 })
+    }
+
+    fn waiting(records: u64) {
+        std.sync.Shared.with_mutex<Counts, ()>(all, |mut c: Counts| -> () { c.pending = records })
+    }
+
+    fn render() -> str {
+        std.sync.Shared.with_mutex<Counts, str>(all, |mut c: Counts| -> str { text_of(c) })
+    }
+}

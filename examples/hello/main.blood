@@ -1,0 +1,50 @@
+/// The sample app. `GET /hello` answers "hi" and `GET /hello/NAME` "hi NAME". It logs the path it
+/// served, inside a span of its own, and counts its visits in its key-value storage.
+namespace hello
+
+/// The request and the reply.
+pub extern service Http {
+    fn read(mut data: [u8]) -> u32 = "request_read"
+    fn respond(data: [u8]) -> u32 = "respond"
+}
+
+pub extern service Log { fn line(data: [u8]) -> u32 = "log_line" }
+
+pub extern service Trace {
+    fn start(name: [u8]) -> u32 = "span_start"
+    fn end(failed: u32) -> u32 = "span_end"
+}
+
+/// Storage of this app alone.
+pub extern service Kv {
+    fn get(key: [u8], mut into: [u8]) -> u32 = "kv_get"
+    fn put(key: [u8], value: [u8]) -> u32 = "kv_put"
+}
+
+pub fn main() -> u8 { provide { Http, Log, Trace, Kv } { handle() } }
+
+priv fn handle() -> u8 needs { Http, Log, Trace, Kv } {
+    let path: [u8; 256] = [0; 256]
+    let n: u64 = Http.read(mut path).to_u64()
+
+    let _ = Trace.start(b"count visit")
+    let count: [u8; 1] = [0; 1]
+    // Kept as one byte that wraps: an example, not a counter to rely on.
+    if Kv.get(b"visits", mut count) != 1 { count[0] = 0 }
+    count[0] = if count[0] == 255 { 0 } else { count[0] + 1 }
+    let _ = Kv.put(b"visits", count[..])
+    let _ = Trace.end(0)
+
+    let out: [u8; 259] = [0; 259]
+    out[0] = 104
+    out[1] = 105
+    let len: u64 = 2
+    if n > 0 {
+        out[2] = 32
+        for i in 0..n { out[3 + i] = path[i] }
+        len = 3 + n
+    }
+    let _ = Log.line(out[..len])
+    let _ = Http.respond(out[..len])
+    0
+}

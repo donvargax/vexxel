@@ -1,0 +1,468 @@
+/// The steps of `features/`, one set for both drivers. `InProcess` hands requests to the server's
+/// own `Public` and `Control` layers (real routes, no socket, files in `std.sys.MemFs`) and keeps
+/// what would be sent to a collector. `Built` runs the program in `VEXXELD_BIN` with, when a
+/// scenario asks for a collector, the Devour in `DEVOUR_BIN`, and reads Devour back. Both take the
+/// apps from `GUESTS_DIR` (`.github/scripts/build-guests.sh`).
+namespace vexxeld
+
+/// `status` 0 before any request.
+pub struct Answer { status: u64, body: str, deployment: str }
+
+pub service Driver {
+    /// The limits the next `start` is given for `app`.
+    fn limit(app: str, fuel: u64, per_sec: u64)
+    fn start(collector: bool) fails { bdd.Failed }
+    /// A request at the control door, or else the public one.
+    fn send(control: bool, post: bool, path: str, body: Vec<u8>) -> Answer fails { bdd.Failed }
+    fn guest(name: str) -> Vec<u8> fails { bdd.Failed }
+    /// Whether the collector has, or (with `wait`) gets, a `log` or `span` of `app` with `text`.
+    fn holds(span: bool, app: str, text: str, wait: bool) -> bool fails { bdd.Failed }
+    /// The counter's value for `app`, waiting until it is `want` or time is up.
+    fn counted(app: str, name: str, want: u64) -> u64 fails { bdd.Failed }
+}
+
+/// The last answer, which a step may look at after the one that got it.
+priv fn new_limits() -> std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> {
+    std.sync.Shared.new_mutex<Map<str, apps.Change>>(Map.new<str, apps.Change>())
+}
+
+priv fn change(fuel: u64, per_sec: u64) -> apps.Change {
+    apps.Change { fuel: .Some(fuel), fuel_per_sec: .Some(per_sec), max_pages: .None, slots: .None, kv_keys: .None, kv_value: .None, max_wasm: .None, max_deployments: .None }
+}
+
+priv fn add_limit(all: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>, app: str, fuel: u64, per_sec: u64) {
+    std.sync.Shared.with_mutex<Map<str, apps.Change>, ()>(all, |mut m: Map<str, apps.Change>| -> () {
+        m.insert(app.clone(), change(fuel, per_sec))
+    })
+}
+
+priv fn limits_text(all: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>) -> str {
+    std.sync.Shared.with_mutex<Map<str, apps.Change>, str>(all, |mut m: Map<str, apps.Change>| -> str {
+        std.json.encode(apps.LimitsFile { default: .None, apps: .Some(m.clone()) })
+    })
+}
+
+/// The value of `name{app="APP"} N` in a page of counters.
+priv fn counter_in(page: str, app: str, name: str) -> u64 {
+    let want: str = "$name{app=\"$app\"} "
+    for line in page.split("\n") {
+        if line.starts_with(want) {
+            try { return std.text.parse_u64(line[want.len()..line.len()])? } catch { std.Malformed { .. } | std.Overflow { .. } => return 0 }
+        }
+    }
+    0
+}
+
+pub fn env_of(name: str) -> str needs { std.sys.Env } fails { bdd.Failed } {
+    let .Some(v) = std.sys.Env.var(name) else {
+        fail bdd.Failed { msg: "$name is not set: run the tests with `mise run test`" }
+    }
+    v
+}
+
+pub fn guest_bytes(name: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails { bdd.Failed } {
+    let dir: str = env_of("GUESTS_DIR")?
+    try { std.sys.Fs.read("$dir/$name.wasm")? } catch {
+        _ => { fail bdd.Failed { msg: "cannot read $dir/$name.wasm: run .github/scripts/build-guests.sh" } }
+    }
+}
+
+/// What the telemetry sender would post, kept.
+pub service Collected {
+    fn holds(signal: str, app: str, text: str) -> bool
+}
+
+priv struct Posted { signal: str, body: str }
+
+/// The fake `Sink`. `sink_tests.blood` holds it to the same contract as `HttpSink`.
+pub layer MemorySink(reachable: bool): Sink, Collected {
+    let all: std.sync.Shared<std.sync.Mutex<Vec<Posted>>> = std.sync.Shared.new_mutex<Vec<Posted>>(Vec.new<Posted>())
+
+    fn post(signal: str, body: [u8]) -> Delivery {
+        if !reachable { return Delivery.Later }
+        let text: str = std.text.from_utf8_lossy(body)
+        std.sync.Shared.with_mutex<Vec<Posted>, ()>(all, |mut v: Vec<Posted>| -> () {
+            v.push(Posted { signal: signal.clone(), body: text.clone() })
+        })
+        Delivery.Taken
+    }
+
+    fn holds(signal: str, app: str, text: str) -> bool {
+        std.sync.Shared.with_mutex<Vec<Posted>, bool>(all, |mut v: Vec<Posted>| -> bool {
+            for p in v {
+                // A posted request is one app's, so its name marks whose the text is.
+                if p.signal == signal && p.body.contains(app) && p.body.contains(text) { return true }
+            }
+            false
+        })
+    }
+}
+
+priv const DATA: str = "/data"
+
+priv fn get_or_post(post: bool, path: str, body: [u8]) -> http.TestReq {
+    if post { http.TestReq.post(path).body_bytes(body) } else { http.TestReq.get(path) }
+}
+
+priv fn answer_of(res: http.TestRes) -> Answer fails { std.Malformed } {
+    let id: str = match res.header("x-deployment") { .Some(v) => v.to_owned(), .None => "" }
+    Answer { status: res.status.to_u64(), body: res.body_text()?, deployment: id }
+}
+
+priv fn site_of(limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>) -> Site fails { std.json.Bad } {
+    Site { data: DATA, limits: apps.parse_limits(limits_text(limits))? }
+}
+
+priv fn at_control(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
+    provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Control(site) } {
+        answer_of(http.call_exchange(req))?
+    }
+}
+
+priv fn at_public(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
+    provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Public(site) } {
+        answer_of(http.call_exchange(req))?
+    }
+}
+
+priv fn flush(buf: log.Ring.Buffer) needs { Stats, Sink } {
+    let waiting: std.VecDeque<Batch> = std.VecDeque.new<Batch>()
+    encode(buf, mut waiting)
+    deliver(mut waiting)
+}
+
+pub layer InProcess(buf: log.Ring.Buffer, hello: Vec<u8>, hog: Vec<u8>): Driver needs { apps.Runner, apps.Meter, Stats, Sink, Collected, std.Log, std.sys.Fs, std.sys.Clock } {
+    let limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> = new_limits()
+
+    fn limit(app: str, fuel: u64, per_sec: u64) { add_limit(limits, app, fuel, per_sec) }
+
+    fn start(_collector: bool) fails { bdd.Failed } {
+        try { std.sys.Fs.make_dir_all("$DATA/apps")? } catch { _ => { fail bdd.Failed { msg: "no data folder" } } }
+    }
+
+    fn send(control: bool, post: bool, path: str, body: Vec<u8>) -> Answer fails { bdd.Failed } {
+        try {
+            let site: Site = site_of(limits)?
+            let req: http.TestReq = get_or_post(post, path, body.view_of())
+            if control { at_control(site, req)? } else { at_public(site, req)? }
+        } catch { _ => { fail bdd.Failed { msg: "request $path failed" } } }
+    }
+
+    fn guest(name: str) -> Vec<u8> fails { bdd.Failed } {
+        if name == "hello" { return hello.clone() }
+        if name == "hog" { return hog.clone() }
+        fail bdd.Failed { msg: "no guest $name" }
+    }
+
+    fn holds(span: bool, app: str, text: str, _wait: bool) -> bool fails { bdd.Failed } {
+        flush(buf)
+        Collected.holds(if span { "traces" } else { "logs" }, app, text)
+    }
+
+    fn counted(app: str, name: str, _want: u64) -> u64 fails { bdd.Failed } {
+        counter_in(Stats.render(), app, name)
+    }
+}
+
+// The built program.
+
+priv struct Running { public_url: str, control_url: str, server: u64, devour: u64, data: str, devour_data: str }
+
+priv fn new_running() -> std.sync.Shared<std.sync.Mutex<Running>> {
+    std.sync.Shared.new_mutex<Running>(Running { public_url: "", control_url: "", server: 0, devour: 0, data: "", devour_data: "" })
+}
+
+priv fn running(r: std.sync.Shared<std.sync.Mutex<Running>>) -> Running {
+    std.sync.Shared.with_mutex<Running, Running>(r, |mut s: Running| -> Running { s.clone() })
+}
+
+priv fn set_running(r: std.sync.Shared<std.sync.Mutex<Running>>, move to: Running) {
+    std.sync.Shared.with_mutex<Running, ()>(r, |mut s: Running| -> () { s = to.clone() })
+}
+
+/// Stops what `start` started. Signals that fail find the process already gone.
+pub fn stop_built(r: std.sync.Shared<std.sync.Mutex<Running>>) needs { std.sys.Process } {
+    let now: Running = running(r)
+    for pid in [now.server, now.devour] {
+        if pid != 0 { let _ = try std.sys.Process.kill(pid, 15) }
+    }
+}
+
+priv fn free_port() -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig {})?
+    let port: u64 = server.port().to_u64()
+    handle.release()
+    http.BoundServer.close(move server)
+    port
+}
+
+/// Starts `cmd` on its own, so that it outlives this call; its pid and its first line of stderr,
+/// when `line` asks for one.
+priv fn spawn(cmd: std.sys.Command, line: bool) -> (u64, str) needs { std.sys.Process } fails { bdd.Failed, std.sys.IoError } {
+    let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Null,
+        stderr: if line { std.sys.Stream.Capture } else { std.sys.Stream.Null },
+        own_group: false,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    let child: std.sys.IoChild = std.sys.spawn_io(cmd, options)?
+    let said: std.bytes.Bytes = std.bytes.Bytes.new()
+    if line {
+        for _ in 0..200 {
+            if std.text.from_utf8_lossy(said.view_of()).contains("\n") { break }
+            let _ = try { child.read_stderr_within(mut said, 100000000)? } catch { std.sys.IoError { .. } => 0 }
+        }
+    }
+    let pid: u64 = child.pid().to_u64()
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(e) => {
+            let std.sys.IoDetachError { child: left, error: _ } = move e
+            left.abort()
+            fail bdd.Failed { msg: "cannot leave the program running" }
+        },
+    }
+    (pid, std.text.from_utf8_lossy(said.view_of()))
+}
+
+/// The URL that follows `word` in the server's start line.
+priv fn url_after(line: str, word: str) -> str fails { bdd.Failed } {
+    let words: Vec<str> = []
+    for w in line.trim().split(" ") { words.push(w.clone()) }
+    for i in 0..words.len() {
+        if words[i] == word && i + 1 < words.len() { return words[i + 1].clone() }
+    }
+    fail bdd.Failed { msg: "the server did not start: $line" }
+}
+
+priv fn run_devour(bin: str, args: Vec<str>) -> str needs { std.sys.Process } fails { bdd.Failed } {
+    let cmd: std.sys.Command = std.sys.command(bin)
+    for a in args { cmd.args.push(a.clone()) }
+    try {
+        let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+        "${out.stdout}"
+    } catch { std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot run devour" } } }
+}
+
+@derive(std.Json)
+struct Label { key: str, value: str }
+
+@derive(std.Json)
+struct Point { value: f64, attributes: Vec<Label> }
+
+@derive(std.Json)
+struct Points { metrics: Vec<Point> }
+
+priv fn newest(json: str, app: str) -> u64 {
+    try {
+        for p in std.json.decode<Points>(json)?.metrics {
+            for l in p.attributes {
+                if l.key == "app" && l.value == app { return p.value.to_u64() }
+            }
+        }
+        0
+    } catch { std.json.Bad { .. } => 0 }
+}
+
+pub layer Built(bin: str, devour: str, root: str, hello: Vec<u8>, hog: Vec<u8>, run: std.sync.Shared<std.sync.Mutex<Running>>): Driver needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> = new_limits()
+
+    fn limit(app: str, fuel: u64, per_sec: u64) { add_limit(limits, app, fuel, per_sec) }
+
+    fn start(collector: bool) fails { bdd.Failed } {
+        try {
+            std.sys.write_text("$root/limits.json", limits_text(limits))?
+            let cmd: std.sys.Command = std.sys.command(bin)
+            for a in ["serve", "--data", "$root/data", "--public", "127.0.0.1:0", "--control", "127.0.0.1:0", "--limits", "$root/limits.json"] { cmd.args.push(a.clone()) }
+            let port: u64 = 0
+            if collector {
+                if devour.is_empty() { fail bdd.Failed { msg: "DEVOUR_BIN is not set" } }
+                port = free_port()?
+                cmd.args.push("--devour")
+                cmd.args.push("http://127.0.0.1:$port")
+            }
+            let (pid, line) = spawn(cmd, true)?
+            let now: Running = Running { public_url: "", control_url: "", server: pid, devour: 0, data: "$root/data", devour_data: "$root/devour" }
+            set_running(run, now.clone())
+            now.public_url = url_after(line, "public")?
+            now.control_url = url_after(line, "control")?
+            if collector {
+                // Devour scrapes the counters; 5 s is the shortest it takes.
+                std.sys.write_text("$root/uptime.json", "{\"allow_private_addresses\":true,\"scrape\":[{\"name\":\"vexxel\",\"url\":\"${now.control_url}/metrics\",\"every_seconds\":5}]}")?
+                let d: std.sys.Command = std.sys.command(devour)
+                for a in ["serve", "--listen", "127.0.0.1:$port", "--data-dir", "$root/devour", "--uptime", "$root/uptime.json"] { d.args.push(a.clone()) }
+                let (devour_pid, _) = spawn(d, false)?
+                now.devour = devour_pid
+            }
+            set_running(run, now)
+        } catch {
+            bdd.Failed { msg } => { fail bdd.Failed { msg } },
+            std.sys.IoError { path, .. } => { fail bdd.Failed { msg: "cannot start: $path" } },
+        }
+    }
+
+    fn send(control: bool, post: bool, path: str, body: Vec<u8>) -> Answer fails { bdd.Failed } {
+        let now: Running = running(run)
+        let url: str = "${if control { now.control_url } else { now.public_url }}$path"
+        try {
+            let req = if post { http.ClientRequest.post(url).with_bytes_body(body.clone()) } else { http.ClientRequest.get(url) }
+            let res: http.ClientResponse = http.Client.execute(req)?
+            let id: str = match res.header("x-deployment") { .Some(v) => v.clone(), .None => "" }
+            Answer { status: res.status.to_u64(), body: res.text()?, deployment: id }
+        } catch { _ => { fail bdd.Failed { msg: "request $url failed" } } }
+    }
+
+    fn guest(name: str) -> Vec<u8> fails { bdd.Failed } {
+        if name == "hello" { return hello.clone() }
+        if name == "hog" { return hog.clone() }
+        fail bdd.Failed { msg: "no guest $name" }
+    }
+
+    fn holds(span: bool, app: str, text: str, wait: bool) -> bool fails { bdd.Failed } {
+        let data: str = running(run).devour_data
+        let command: str = if span { "spans" } else { "logs" }
+        let want: str = if span { "\"name\":\"$text\"" } else { "\"body\":\"$text\"" }
+        for _ in 0..100 {
+            if run_devour(devour, [command.clone(), "--service", app.clone(), "--json", "--data-dir", data.clone()])?.contains(want) { return true }
+            if !wait { return false }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        false
+    }
+
+    fn counted(app: str, name: str, want: u64) -> u64 fails { bdd.Failed } {
+        let data: str = running(run).devour_data
+        let seen: u64 = 0
+        for _ in 0..150 {
+            let json: str = run_devour(devour, ["metrics", "--name", name.clone(), "--json", "--data-dir", data.clone()])?
+            seen = newest(json, app)
+            // A zero also needs the scrape to have happened.
+            if seen == want && json.contains("\"value\":\"$app\"") { return seen }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        seen
+    }
+}
+
+// @driver in-process
+// provide { std.sys.Host }
+// let hello: Vec<u8> = guest_bytes("hello")?
+// let hog: Vec<u8> = guest_bytes("hog")?
+// let buf = log.Ring.Buffer.new(4096)
+// defer log.Ring.Buffer.close(move buf)
+// provide { std.Log.Null }
+// provide { SeededIds }
+// provide { log.Ring(buf) }
+// provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) }
+// provide { apps.WasmRunner }
+// provide { InProcess(buf, hello, hog) }
+// @end
+
+// @driver binary
+// provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) }
+// let bin: str = env_of("VEXXELD_BIN")?
+// let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+// let hello: Vec<u8> = guest_bytes("hello")?
+// let hog: Vec<u8> = guest_bytes("hog")?
+// let folder = std.r#test.TempDir.with_prefix("vexxel")?
+// let root: str = folder.path()
+// defer std.r#test.TempDir.close_quiet(move folder)
+// let run = new_running()
+// defer std.sync.Shared.release_mutex(move run)
+// defer stop_built(run)
+// provide { Built(bin, devour, root, hello, hog, run) }
+// @end
+
+/// @step the app {string} may run {int} instructions a request and {int} a second
+pub fn may_run(app: str, fuel: u64, per_sec: u64) needs { Driver } {
+    Driver.limit(app, fuel, per_sec)
+}
+
+/// @step a running server
+pub fn a_server() needs { Driver } fails { bdd.Failed } { Driver.start(false)? }
+
+/// @step a running server with a collector
+pub fn a_server_with_collector() needs { Driver } fails { bdd.Failed } { Driver.start(true)? }
+
+/// @step {string} is deployed to {string}
+pub fn deployed_to(guest: str, app: str) needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", Driver.guest(guest)?)?
+    bdd.expect_eq("deploy status", got.status, 200)?
+}
+
+/// @step {string} answers {int} with {string}
+pub fn answers(path: str, status: u64, text: str) needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(false, false, path, Vec.new<u8>())?
+    bdd.expect_eq("status of $path (${got.body})", got.status, status)?
+    bdd.expect_contains("body of $path", got.body, text)?
+}
+
+priv fn listed(app: str) -> (Vec<str>, str) needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(true, false, "/control/apps", Vec.new<u8>())?
+    try {
+        for a in std.json.decode<Listing>(got.body)?.apps {
+            if a.app == app { return (a.history.clone(), a.current.clone()) }
+        }
+    } catch { _ => { fail bdd.Failed { msg: "not a listing: ${got.body}" } } }
+    fail bdd.Failed { msg: "$app is not listed: ${got.body}" }
+}
+
+/// @step {string} has {int} deployments and serves its latest
+pub fn has_deployments(app: str, count: u64) needs { Driver } fails { bdd.Failed } {
+    let (history, current) = listed(app)?
+    bdd.expect_eq("deployments of $app", history.len(), count)?
+    bdd.expect_eq("current of $app", current, history[history.len() - 1].clone())?
+    let got: Answer = Driver.send(false, false, "/$app", Vec.new<u8>())?
+    bdd.expect_eq("x-deployment of $app", got.deployment, current)?
+}
+
+/// @step {string} is rolled back
+pub fn rolled_back(app: str) needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(true, true, "/control/apps/$app/rollback", Vec.new<u8>())?
+    bdd.expect_eq("rollback status", got.status, 200)?
+}
+
+priv fn refused_with(got: Answer, status: u64, rule: str) fails { bdd.Failed } {
+    bdd.expect_eq("status (${got.body})", got.status, status)?
+    bdd.expect_contains("answer", got.body, "\"error\":\"$rule\"")?
+}
+
+/// @step a rollback of {string} is refused with {int} {string}
+pub fn rollback_refused(app: str, status: u64, rule: str) needs { Driver } fails { bdd.Failed } {
+    refused_with(Driver.send(true, true, "/control/apps/$app/rollback", Vec.new<u8>())?, status, rule)?
+}
+
+/// @step a deploy of {string} is refused with {int} {string}
+pub fn deploy_refused(app: str, status: u64, rule: str) needs { Driver } fails { bdd.Failed } {
+    refused_with(Driver.send(true, true, "/control/apps/$app/deploy", Driver.guest("hog")?)?, status, rule)?
+}
+
+/// @step a deploy of no module of {string} is refused with {int} {string}
+pub fn junk_refused(app: str, status: u64, rule: str) needs { Driver } fails { bdd.Failed } {
+    let junk: Vec<u8> = std.bytes.of_str("not a module")
+    refused_with(Driver.send(true, true, "/control/apps/$app/deploy", junk)?, status, rule)?
+}
+
+priv fn there(span: bool, text: str, app: str) needs { Driver } fails { bdd.Failed } {
+    if !Driver.holds(span, app, text, true)? {
+        fail bdd.Failed { msg: "the collector has no such record of $app: $text" }
+    }
+}
+
+/// @step the collector has a log {string} from {string}
+pub fn has_log(text: str, app: str) needs { Driver } fails { bdd.Failed } { there(false, text, app)? }
+
+/// @step the collector has a span {string} from {string}
+pub fn has_span(text: str, app: str) needs { Driver } fails { bdd.Failed } { there(true, text, app)? }
+
+/// @step the collector has no log {string} from {string}
+pub fn has_no_log(text: str, app: str) needs { Driver } fails { bdd.Failed } {
+    if Driver.holds(false, app, text, false)? { fail bdd.Failed { msg: "the collector has $text under $app" } }
+}
+
+/// @step the collector counts {int} {string} for {string}
+pub fn counts(want: u64, name: str, app: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("$name of $app", Driver.counted(app, name, want)?, want)?
+}

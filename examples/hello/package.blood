@@ -1,0 +1,6 @@
+Package {
+    name: "hello"
+    entry: "hello.main"
+    caps: []
+    ffi: Ffi { symbols: ["request_read", "respond", "log_line", "span_start", "span_end", "kv_get", "kv_put"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

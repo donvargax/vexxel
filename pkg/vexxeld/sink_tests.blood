@@ -1,0 +1,59 @@
+/// The contract of `Sink`, against the fake and against `HttpSink` with a real Devour: a
+/// collector that is there takes a request, and one that is not leaves it to be sent later.
+namespace vexxeld
+
+/// What a sink answers to an empty request of each signal.
+priv fn offer() -> (Delivery, Delivery) needs { Sink } {
+    (Sink.post("logs", []), Sink.post("traces", []))
+}
+
+@tag("smoke")
+test "the fake sink takes what it can reach and keeps the rest for later" {
+    let there: (Delivery, Delivery) = provide { MemorySink(true) } { offer() }
+    assert(there.0 == .Taken && there.1 == .Taken)
+    let away: (Delivery, Delivery) = provide { MemorySink(false) } { offer() }
+    assert(away.0 == .Later && away.1 == .Later)
+}
+
+/// The Devour in `DEVOUR_BIN`, started on `port`; its pid.
+priv fn start_devour(port: u64, folder: str) -> u64 needs { std.sys.Env, std.sys.Process } fails { bdd.Failed, std.sys.IoError } {
+    let cmd: std.sys.Command = std.sys.command(env_of("DEVOUR_BIN")?)
+    for a in ["serve", "--listen", "127.0.0.1:$port", "--data-dir", folder.clone()] { cmd.args.push(a.clone()) }
+    let (pid, _) = spawn(cmd, false)?
+    pid
+}
+
+priv fn offered_to(port: u64) -> (Delivery, Delivery) needs { http.Client } {
+    provide { HttpSink("http://127.0.0.1:$port") } { offer() }
+}
+
+/// Offers until both are taken, for up to 10 s while the collector starts.
+priv fn offered_until_taken(port: u64) -> (Delivery, Delivery) needs { http.Client, std.sys.Clock } {
+    let got: (Delivery, Delivery) = offered_to(port)
+    for _ in 0..100 {
+        if got.0 == .Taken && got.1 == .Taken { break }
+        std.sys.Clock.sleep(std.time.millis(100))
+        got = offered_to(port)
+    }
+    got
+}
+
+@tag("linux")
+test "the HTTP sink takes what it can reach and keeps the rest for later" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        try {
+            let folder = std.r#test.TempDir.with_prefix("sink")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let port: u64 = free_port()?
+            let away: (Delivery, Delivery) = offered_to(port)
+            assert(away.0 == .Later && away.1 == .Later)
+            let pid: u64 = start_devour(port, "${folder.path()}/devour")?
+            defer { let _ = try std.sys.Process.kill(pid, 15) }
+            let there: (Delivery, Delivery) = offered_until_taken(port)
+            assert(there.0 == .Taken && there.1 == .Taken)
+        } catch {
+            bdd.Failed { msg } => std.test.assert_msg(false, msg),
+            std.sys.IoError { .. } => std.test.assert_msg(false, "cannot run the sink contract"),
+        }
+    }
+}

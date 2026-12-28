@@ -1,0 +1,13 @@
+/// Writes `vexxel`'s scenario tests; with `-- --check` it fails when they are stale. Run it from
+/// the workspace root.
+namespace vexxelgen
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    bdd.project_main(std.os.args(), bdd.Project {
+        steps: ["pkg/vexxel/steps_tests.blood"],
+        features: ["pkg/vexxel/features"],
+        out: "pkg/vexxel/scenarios_tests.blood",
+        ns: "vexxel",
+        program: "main()",
+    })
+}

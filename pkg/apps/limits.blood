@@ -1,0 +1,79 @@
+/// The apps a server hosts: what each may use (`limits.blood`), which module its name points at
+/// (`history.blood`, on disk in `store.blood`), whether a request is let in (`meter.blood`) and how
+/// a module runs (`runner.blood`, the one place that knows apps are Wasm today).
+namespace apps
+
+/// What one app may use.
+@derive(std.Json, Copy)
+pub struct Limits {
+    /// Instructions one request may run, host work included.
+    pub fuel: u64,
+    /// Instructions the app may spend a second, over all its requests.
+    pub fuel_per_sec: u64,
+    /// Guest memory, in 64 KiB pages.
+    pub max_pages: u64,
+    /// Requests of the app running at once.
+    pub slots: u64,
+    pub kv_keys: u64,
+    pub kv_value: u64,
+    /// The largest module a deploy may send, in bytes.
+    pub max_wasm: u64,
+    /// The most modules kept for the app.
+    pub max_deployments: u64,
+}
+
+pub const DEFAULTS: Limits = Limits {
+    fuel: 20000000,
+    fuel_per_sec: 100000000,
+    max_pages: 64,
+    slots: 2,
+    kv_keys: 32,
+    kv_value: 4096,
+    max_wasm: 262144,
+    max_deployments: 32,
+}
+
+/// Part of a `Limits`: what is left out keeps the value below it.
+@derive(std.Json)
+pub struct Change {
+    pub fuel: Option<u64>,
+    pub fuel_per_sec: Option<u64>,
+    pub max_pages: Option<u64>,
+    pub slots: Option<u64>,
+    pub kv_keys: Option<u64>,
+    pub kv_value: Option<u64>,
+    pub max_wasm: Option<u64>,
+    pub max_deployments: Option<u64>,
+}
+
+/// The `--limits` file: `default` over `DEFAULTS`, then the app's own entry over that.
+@derive(std.Json)
+pub struct LimitsFile {
+    pub default: Option<Change>,
+    pub apps: Option<Map<str, Change>>,
+}
+
+priv fn over(base: Limits, c: Change) -> Limits {
+    Limits {
+        fuel: c.fuel ?? base.fuel,
+        fuel_per_sec: c.fuel_per_sec ?? base.fuel_per_sec,
+        max_pages: c.max_pages ?? base.max_pages,
+        slots: c.slots ?? base.slots,
+        kv_keys: c.kv_keys ?? base.kv_keys,
+        kv_value: c.kv_value ?? base.kv_value,
+        max_wasm: c.max_wasm ?? base.max_wasm,
+        max_deployments: c.max_deployments ?? base.max_deployments,
+    }
+}
+
+pub fn no_limits_file() -> LimitsFile { LimitsFile { default: .None, apps: .None } }
+
+pub fn parse_limits(text: str) -> LimitsFile fails { std.json.Bad } { std.json.decode<LimitsFile>(text)? }
+
+pub fn limits_of(file: LimitsFile, app: str) -> Limits {
+    let all: Limits = match file.default { .Some(c) => over(DEFAULTS, c), .None => DEFAULTS }
+    if file.apps is .Some(apps) {
+        if apps.lookup(app) is .Some(c) { return over(all, c) }
+    }
+    all
+}

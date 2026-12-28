@@ -1,0 +1,249 @@
+/// The Vexxel server. `vexxeld serve --data DIR [...]` opens the two doors of `server.blood` and,
+/// with `--devour`, sends telemetry there. Scenarios in `features/` run it in this process and
+/// built; `steps_tests.blood` is their steps and drivers. They need the guests of
+/// `.github/scripts/build-guests.sh` in `GUESTS_DIR`, the program in `VEXXELD_BIN` and, for the
+/// telemetry ones, the Devour of `.github/scripts/fetch-devour.sh` in `DEVOUR_BIN`.
+namespace vexxeld
+
+priv const USAGE: str = "usage: vexxeld serve --data DIR [options]\n\n  --data DIR           where apps and their storage are kept\n  --public HOST:PORT   the apps' door (127.0.0.1:8080)\n  --control HOST:PORT  deploys, rollbacks, listing and /metrics; asks for no key (127.0.0.1:8081)\n  --devour URL         send logs and traces to the OTLP/HTTP collector there\n  --limits FILE        JSON with each app's limits\n\nHOST is an IPv4 address. Port 0 takes a free one.\nExit codes: 0 stopped, 1 could not serve, 80 a bad command line.\n\nexample: vexxeld serve --data ./data --devour http://127.0.0.1:4318"
+
+@derive(Copy)
+pub struct Address { pub host: u32, pub port: u16 }
+
+pub struct Options {
+    pub data: str,
+    pub public_at: Address,
+    pub control_at: Address,
+    pub devour: str,
+    pub limits: str,
+}
+
+priv struct Bad { why: str }
+
+priv fn address(text: str) -> Address fails { Bad } {
+    try {
+        let halves: Vec<str> = []
+        for part in text.split(":") { halves.push(part.clone()) }
+        if halves.len() != 2 { fail Bad { why: "not HOST:PORT: $text" } }
+        let octets: Vec<u64> = []
+        for part in halves[0].split(".") { octets.push(std.text.parse_u64(part)?) }
+        let port: u64 = std.text.parse_u64(halves[1])?
+        if octets.len() != 4 || port > 65535 { fail Bad { why: "not HOST:PORT: $text" } }
+        let host: u64 = 0
+        for o in octets {
+            if o > 255 { fail Bad { why: "not HOST:PORT: $text" } }
+            host = host * 256 + o
+        }
+        Address { host: host.to_u32(), port: port.to_u16() }
+    } catch {
+        std.Malformed { .. } => { fail Bad { why: "not HOST:PORT: $text" } },
+        std.Overflow { .. } => { fail Bad { why: "not HOST:PORT: $text" } },
+        Bad { why } => { fail Bad { why } },
+    }
+}
+
+priv fn options(args: Vec<str>) -> Options fails { Bad } {
+    if args.is_empty() || args[0] != "serve" { fail Bad { why: "the command is serve" } }
+    let o: Options = Options {
+        data: "",
+        public_at: Address { host: http.LOOPBACK, port: 8080 },
+        control_at: Address { host: http.LOOPBACK, port: 8081 },
+        devour: "",
+        limits: "",
+    }
+    let at: u64 = 1
+    while at < args.len() {
+        let flag: str = args[at].clone()
+        if at + 1 >= args.len() { fail Bad { why: "$flag needs a value" } }
+        let value: str = args[at + 1].clone()
+        if flag == "--data" {
+            o.data = value
+        } else if flag == "--public" {
+            o.public_at = address(value)?
+        } else if flag == "--control" {
+            o.control_at = address(value)?
+        } else if flag == "--devour" {
+            o.devour = value
+        } else if flag == "--limits" {
+            o.limits = value
+        } else {
+            fail Bad { why: "no option $flag" }
+        }
+        at += 2
+    }
+    if o.data.is_empty() { fail Bad { why: "--data is needed" } }
+    o
+}
+
+priv fn dotted(host: u32) -> str {
+    "${host >> 24}.${(host >> 16) & 255}.${(host >> 8) & 255}.${host & 255}"
+}
+
+/// SIGINT or SIGTERM sets `stop`, which ends both doors so that `observe` can send what is left.
+/// `start` opens a watcher before any thread starts, which blocks both signals everywhere; this
+/// thread needs its own, because a watcher cannot be shared.
+priv fn stop_on_signal(stop: std.sync.WaitFlag) needs { std.sys.Signals, std.sys.Stdio } {
+    try {
+        let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+        defer close_signals(move signals)
+        while !stop.wait_timeout(0) {
+            if std.sys.Signals.wait(signals, .Some(100000000))? is .Some(_) { break }
+        }
+    } catch {
+        // Without a watcher the doors cannot be stopped cleanly, so they stop now.
+        _ => std.sys.Stdio.eprintln("vexxeld: cannot watch for signals"),
+    }
+    stop.notify_all()
+}
+
+priv fn close_signals(move signals: std.sys.SignalWatcher) needs { std.sys.Signals, std.sys.Stdio } {
+    try { std.sys.Signals.close(move signals)? } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("vexxeld: cannot close the signal watcher"),
+    }
+}
+
+priv fn shut_on(stop: std.sync.WaitFlag, door: http.ServerHandle) {
+    while !stop.wait_timeout(100000000) {}
+    door.shutdown()
+}
+
+/// Tells the task that started the control door its port, 0 when it has none.
+priv fn tell(ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>>, value: u64) {
+    std.sync.Shared.with_mutex<u64, ()>(port, |mut p: u64| -> () { p = value })
+    ready.notify_all()
+}
+
+/// The control door has no worker lane: its requests are answered on this task, one at a time.
+priv fn run_control(at: Address, site: Site, ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>>, stop: std.sync.WaitFlag) needs { apps.Runner, Stats, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    try {
+        let (server, door) = http.BoundServer.bind(http.ServerConfig { addr: at.host, port: at.port })?
+        defer door.release()
+        let watched = door.share()
+        defer watched.release()
+        tell(ready, port, server.port().to_u64())
+        provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, http.WorkerLane.None, Control(site) } {
+            scope {
+                let shut = fork { shut_on(stop, watched) }
+                defer std.tasks.Task.cancel(move shut)
+                server.run()?
+            }
+        }
+    } catch { _ => std.sys.Stdio.eprintln("vexxeld: the control door cannot serve") }
+    tell(ready, port, 0)
+    stop.notify_all()
+}
+
+/// Binds the public door and serves it until `stop`. Its port line is the server's one start line.
+priv fn listen(o: Options, control_port: u64, stop: std.sync.WaitFlag) needs { http.Exchange, http.WorkerLane, http.SseHub, http.Ticker, http.PipeLane, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+    let (server, door) = http.BoundServer.bind(http.ServerConfig { addr: o.public_at.host, port: o.public_at.port })?
+    defer door.release()
+    let watched = door.share()
+    defer watched.release()
+    std.sys.Stdio.eprintln("vexxeld: public http://${dotted(o.public_at.host)}:${server.port()} control http://${dotted(o.control_at.host)}:$control_port")
+    scope {
+        let shut = fork { shut_on(stop, watched) }
+        defer std.tasks.Task.cancel(move shut)
+        let stopper = fork { stop_on_signal(stop) }
+        defer std.tasks.Task.cancel(move stopper)
+        server.run()?
+    }
+}
+
+priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.WaitFlag) needs { apps.Runner, apps.Meter, Stats, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Public(site.clone()), Workers(site.clone()) } {
+        let pool = http.WorkerPool.new(http.WorkerConfig { workers: 4, offload: http.OffloadOptions { max_in_flight: 256 } })?
+        defer pool.release()
+        scope {
+            let workers = fork { pool.run() }
+            defer std.tasks.Task.cancel(move workers)
+            defer pool.close()
+            provide { http.WorkerLane.FromPool(pool) } { listen(o, control_port, stop)? }
+        }
+    }
+}
+
+priv fn serve(o: Options, site: Site) needs { apps.Runner, apps.Meter, Stats, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    std.sys.Fs.make_dir_all("${site.data}/apps")?
+    let stop = std.sync.WaitFlag.new()
+    let ready = std.sync.WaitFlag.new()
+    let port = std.sync.Shared.new_mutex<u64>(0)
+    defer std.sync.Shared.release_mutex(move port)
+    scope {
+        let control = fork { run_control(o.control_at, site.clone(), ready, port, stop) }
+        defer std.tasks.Task.join(move control)
+        defer stop.notify_all()
+        while !ready.wait_timeout(100000000) {}
+        let control_port: u64 = std.sync.Shared.with_mutex<u64, u64>(port, |mut p: u64| -> u64 { p })
+        if control_port == 0 { fail std.sys.io(std.sys.IoKind.Invalid, "the control address") }
+        run_public(o, site, control_port, stop)?
+    }
+}
+
+/// With a collector, `std.Log` goes into a ring that a forked task sends to it every 200 ms.
+priv fn observe(o: Options, site: Site) needs { apps.Meter, Stats, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    if o.devour.is_empty() {
+        provide { std.Log.Null } {
+            provide { apps.WasmRunner } { serve(o, site)? }
+        }
+        return
+    }
+    let buf = log.Ring.Buffer.new(65536)
+    defer log.Ring.Buffer.close(move buf)
+    let stop = std.sync.WaitFlag.new()
+    provide { std.Log.Null, HttpSink(o.devour.clone()) } {
+        scope {
+            let sender = fork { export_loop(buf, stop) }
+            defer {
+                stop.notify_all()
+                std.tasks.Task.join(move sender)
+            }
+            provide { SeededIds } {
+                provide { log.Ring(buf) } {
+                    provide { apps.WasmRunner } { serve(o, site)? }
+                }
+            }
+        }
+    }
+}
+
+pub fn start(args: Vec<str>) -> u8 needs { http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } {
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        std.sys.Stdio.eprintln(USAGE)
+        return 0
+    }
+    try {
+        let o: Options = options(args)?
+        let limits: apps.LimitsFile = if o.limits.is_empty() { apps.no_limits_file() } else { apps.parse_limits(std.sys.Fs.read_text(o.limits)?)? }
+        let site: Site = Site { data: o.data.clone(), limits }
+        // Before any thread starts: they inherit the blocked signals.
+        let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+        defer close_signals(move signals)
+        provide { std.Log.Null, apps.Meters, Counters } { observe(o, site)? }
+        0
+    } catch {
+        Bad { why } => {
+            std.sys.Stdio.eprintln("vexxeld: $why\n\n$USAGE")
+            80
+        },
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("vexxeld: cannot use $path")
+            1
+        },
+        _ => {
+            std.sys.Stdio.eprintln("vexxeld: bad limits file, or the address is taken")
+            1
+        },
+    }
+}
+
+pub fn main() -> u8 {
+    let args: Vec<str> = provide { std.sys.Host } { std.os.args() }
+    // The one outgoing call is telemetry, to the collector the operator named: plain HTTP to a
+    // private address is what Devour on the same machine or network speaks.
+    provide {
+        std.sys.Host,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.DnsLookup,
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+    } { start(args) }
+}
