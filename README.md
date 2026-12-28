@@ -306,7 +306,7 @@ with no default, say) is refused with `schema.failed`, and nothing is deployed.
 all of it (a column it declares is gone, or a rename hides values from it), the rollback still
 happens. The reply and the audit log say why in `warning`, and `offered` names the newest copy that
 code can read, saying so when the copy does not hold all current values. A deploy of older code
-tells you the same way. `vexxel` prints both. The server never restores a copy: to use one, stop
+tells you the same way. `vexxel` prints both. The server never restores a copy. `DATA` is `/data/vexxel` in the container. To use a copy, stop
 the server, put the copy in place of `data.sqlite` and remove `data.sqlite-wal` and `-shm`; what
 was written after the copy is then gone, so keep the file you replace.
 

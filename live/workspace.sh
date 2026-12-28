@@ -2,6 +2,7 @@
 # sh live/workspace.sh DIR [BLOOD ARGS...]: puts the server's packages and the live ones in one
 # workspace at DIR/ws and runs `blood ARGS` there; `build -o` paths are then relative to DIR/ws.
 # The sources are copies: run it again after an edit.
+# After a dependency changes, `blood pkg lock` in DIR/ws and copy its package.lock back here.
 set -eu
 live=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$live")
