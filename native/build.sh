@@ -8,7 +8,7 @@
 #   BLOOD_SRC  a checkout of Blood at v0.0.25 (427981f4); it is copied, not changed
 #   STOCK      the stock v0.0.25 toolchain folder (`blood` and `share`)
 #   BLOOD_DB   optional: a compiler database already warm from building Blood; it is copied
-# Needs clang, g++ and LLVM's llvm-config (tried with LLVM 23.1.4).
+# Needs clang, g++ and LLVM's llvm-config (tried with LLVM 23.1.4; the plugin also compiles with 20).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 : "${BLOOD_SRC:?a checkout of Blood at v0.0.25}" "${STOCK:?the stock v0.0.25 toolchain folder}"

@@ -23,7 +23,12 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Passes/PassBuilder.h"
+// LLVM 22 moved the plugin header.
+#if __has_include("llvm/Plugins/PassPlugin.h")
 #include "llvm/Plugins/PassPlugin.h"
+#else
+#include "llvm/Passes/PassPlugin.h"
+#endif
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Transforms/Coroutines/CoroCleanup.h"
 #include "llvm/Transforms/Coroutines/CoroEarly.h"
@@ -261,8 +266,13 @@ struct Builder {
     stripDebugInfo(*N);
 
     // The parameters outlive the first call now: they are kept in the coroutine's frame.
+#if LLVM_VERSION_MAJOR >= 21
+    const Attribute::AttrKind NotKept = Attribute::Captures;
+#else
+    const Attribute::AttrKind NotKept = Attribute::NoCapture;
+#endif
     for (unsigned I = 0; I < N->arg_size(); I++)
-      for (Attribute::AttrKind K : {Attribute::Captures, Attribute::NoAlias, Attribute::ReadOnly, Attribute::WriteOnly,
+      for (Attribute::AttrKind K : {NotKept, Attribute::NoAlias, Attribute::ReadOnly, Attribute::WriteOnly,
                                     Attribute::ReadNone, Attribute::Returned, Attribute::StructRet,
                                     Attribute::Initializes, Attribute::DeadOnUnwind, Attribute::Writable})
         N->removeParamAttr(I, K);
