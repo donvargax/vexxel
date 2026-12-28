@@ -1,0 +1,29 @@
+/// The pointer behind an app's name: the deployments it has been pointed at, oldest first. The
+/// last one is served. Deploying adds one, a rollback moves back to the one before.
+namespace apps
+
+@derive(std.Json)
+pub struct History { pub ids: Vec<str> }
+
+pub fn no_history() -> History { History { ids: [] } }
+
+/// The id served now; empty when there is none.
+pub fn History.current(h: History) -> str {
+    if h.ids.is_empty() { return "" }
+    h.ids[h.ids.len() - 1].clone()
+}
+
+/// Points at `id` and returns what was served before. Deploying what is served changes nothing.
+pub fn History.deploy(mut h: History, id: str) -> str {
+    let before: str = h.current()
+    if before != id { h.ids.push(id.clone()) }
+    before
+}
+
+/// Moves back one and returns the id left behind; `.None`, changing nothing, when there is no
+/// earlier one.
+pub fn History.rollback(mut h: History) -> Option<str> {
+    if h.ids.len() < 2 { return .None }
+    let left: str = h.ids.pop() ?? ""
+    .Some(left)
+}

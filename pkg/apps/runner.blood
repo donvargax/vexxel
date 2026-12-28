@@ -1,0 +1,247 @@
+/// How an app's module runs, behind `Runner` so that another kind of execution can take its place.
+/// Today a module is a Wasm guest in this process. It gets the host functions in `arity`, `proc_exit`
+/// and `fd_write`, and nothing else; each is bound to the app's own name and folder.
+namespace apps
+
+/// What a request is run with.
+pub struct Bounds {
+    pub app: str,
+    pub deployment: str,
+    pub limits: Limits,
+    pub kv_dir: str,
+}
+
+pub struct Ran {
+    /// The guest's exit code.
+    pub code: u32,
+    pub body: Vec<u8>,
+    /// Why the guest was stopped; empty when it ran to its end.
+    pub fault: str,
+    /// Instructions spent, also on a fault.
+    pub fuel: u64,
+    /// The guest's memory at the end, in bytes.
+    pub memory: u64,
+}
+
+pub shareable service Runner {
+    /// Why the module could never run here, when it could not.
+    fn check(module: [u8]) -> Option<str>
+    fn run(module: [u8], path: str, bounds: Bounds) -> Ran
+}
+
+/// The host functions and their (params, results).
+priv fn arity(name: str) -> Option<(u64, u64)> {
+    if name == "request_read" || name == "respond" || name == "log_line" || name == "span_start" { return .Some((2, 1)) }
+    if name == "log_at" { return .Some((3, 1)) }
+    if name == "span_end" { return .Some((1, 1)) }
+    if name == "kv_get" || name == "kv_put" { return .Some((4, 1)) }
+    .None
+}
+
+priv fn known(from: str, name: str) -> bool {
+    if from == "env" { return arity(name) is .Some(_) }
+    from == "wasi_snapshot_preview1" && (name == "proc_exit" || name == "fd_write")
+}
+
+priv fn fault(why: str) -> wasm.Fault { wasm.Fault { why: why.clone() } }
+
+priv fn span(x: wasm.Instance, ptr: u64, len: u64) -> u64 fails { wasm.Fault } {
+    let at: u64 = ptr & 4294967295
+    if at + (len & 4294967295) > x.mem.len() { fail fault("host call: buffer out of bounds") }
+    at
+}
+
+priv fn read_mem(x: wasm.Instance, ptr: u64, len: u64) -> Vec<u8> fails { wasm.Fault } {
+    let at: u64 = span(x, ptr, len)?
+    let out: Vec<u8> = []
+    for i in 0..len & 4294967295 { out.push(x.mem[at + i]) }
+    out
+}
+
+/// Writes as much of `text` as the guest's buffer holds; the count written.
+priv fn give(mut x: wasm.Instance, ptr: u64, len: u64, text: [u8]) -> u64 fails { wasm.Fault } {
+    let at: u64 = span(x, ptr, len)?
+    let room: u64 = len & 4294967295
+    let n: u64 = if text.len() < room { text.len() } else { room }
+    for i in 0..n { x.mem[at + i] = text[i] }
+    n
+}
+
+priv fn word(x: wasm.Instance, at: u64) -> u64 fails { wasm.Fault } {
+    let p: u64 = span(x, at, 4)?
+    let v: u64 = 0
+    for i in 0..4 { v = v | (x.mem[p + i].to_u64() << (8 * i)) }
+    v
+}
+
+/// Takes `cost` from the request's fuel before doing host work.
+priv fn charge(mut x: wasm.Instance, cost: u64) fails { wasm.Fault } {
+    if cost > x.fuel { x.fuel = 0; fail fault("instruction limit") }
+    x.fuel -= cost
+}
+
+/// A guest line is logged when written, in whatever span is open: the first 20, 256 bytes each.
+priv fn say(mut lines: u64, b: Bounds, level: std.log.Level, text: [u8]) needs { std.Log } {
+    if lines >= 20 { return }
+    lines += 1
+    let line: str = std.text.from_utf8_lossy(if text.len() > 256 { text[0..256] } else { text })
+    std.Log.log(level, b.app, line, [std.log.Field.Str("deployment", b.deployment.clone())])
+}
+
+priv fn level_of(n: u64) -> std.log.Level fails { wasm.Fault } {
+    if n == 0 { return .Debug }
+    if n == 1 { return .Info }
+    if n == 2 { return .Warn }
+    if n == 3 { return .Error }
+    fail fault("host call: no such log level")
+}
+
+priv fn end_span(move open: std.log.Span, b: Bounds, failed: bool) needs { std.Log } {
+    open.end_with(if failed { .Error } else { .Unset }, [std.log.Field.Str("deployment", b.deployment.clone())])
+}
+
+/// Ends the innermost span the guest opened, if there is one.
+priv fn end_top(mut open: Vec<std.log.Span>, b: Bounds, failed: bool) needs { std.Log } {
+    try {
+        let top = open.pop()?
+        end_span(move top, b, failed)
+    } catch {
+        std.NotFound { .. } => {},
+    }
+}
+
+/// A key names a file by its hash, so a key can never name a path.
+priv fn kv_path(b: Bounds, key: [u8]) -> str { "${b.kv_dir}/${hex(key)}" }
+
+priv const ABSENT: u64 = 4294967295
+
+priv fn kv_get(mut x: wasm.Instance, b: Bounds, args: Vec<u64>) -> u64 needs { std.sys.Fs } fails { wasm.Fault, std.sys.IoError } {
+    charge(mut x, 2000 + (args[1] & 4294967295))?
+    let path: str = kv_path(b, read_mem(x, args[0], args[1])?)
+    if !std.sys.Fs.exists(path)? { return ABSENT }
+    let value: Vec<u8> = std.sys.Fs.read(path)?
+    charge(mut x, value.len())?
+    give(mut x, args[2], args[3], value)?
+}
+
+/// 0 stored, 1 key or value too long, 2 no room for another key.
+priv fn kv_put(mut x: wasm.Instance, b: Bounds, args: Vec<u64>) -> u64 needs { std.sys.Fs } fails { wasm.Fault, std.sys.IoError } {
+    let klen: u64 = args[1] & 4294967295
+    let vlen: u64 = args[3] & 4294967295
+    charge(mut x, 20000 + klen + vlen)?
+    if klen > 256 || vlen > b.limits.kv_value { return 1 }
+    let path: str = kv_path(b, read_mem(x, args[0], args[1])?)
+    if !std.sys.Fs.exists(path)? && std.sys.Fs.list(b.kv_dir)?.len() >= b.limits.kv_keys { return 2 }
+    std.sys.Fs.write(path, read_mem(x, args[2], args[3])?)?
+    0
+}
+
+/// One host call of the guest's: its results, or `.None` when the guest exits.
+priv fn host(mut x: wasm.Instance, b: Bounds, what: str, args: Vec<u64>, path: str, mut open: Vec<std.log.Span>, mut lines: u64, mut ran: Ran) -> Option<Vec<u64>> needs { std.sys.Fs, std.Log } fails { wasm.Fault, std.sys.IoError } {
+    charge(mut x, 100)?
+    let out: Vec<u64> = []
+    if what == "proc_exit" && args.len() == 1 {
+        ran.code = args[0].to_u32()
+        return .None
+    }
+    if what == "fd_write" && args.len() == 4 {
+        let total: u64 = 0
+        for k in 0..args[2] & 4294967295 {
+            let iov: u64 = (args[1] & 4294967295) + 8 * k
+            let ptr: u64 = word(x, iov)?
+            let len: u64 = word(x, iov + 4)?
+            charge(mut x, 8 + len)?
+            say(mut lines, b, .Info, read_mem(x, ptr, len)?)
+            total += len
+        }
+        let at: u64 = span(x, args[3], 4)?
+        for i in 0..4 { x.mem[at + i] = ((total >> (8 * i)) & 255).to_u8() }
+        out.push(0)
+        return .Some(out)
+    }
+    let want: (u64, u64) = arity(what) ?? fail fault("no such host function: $what")
+    if args.len() != want.0 { fail fault("wrong signature for $what") }
+    if what == "span_end" {
+        let ended: u64 = if open.len() > 0 { 0 } else { 1 }
+        end_top(mut open, b, args[0] != 0)
+        out.push(ended)
+    } else if what == "log_at" {
+        let len: u64 = args[2]
+        charge(mut x, len & 4294967295)?
+        let level: std.log.Level = level_of(args[0] & 4294967295)?
+        say(mut lines, b, level, read_mem(x, args[1], len)?)
+        out.push(len & 4294967295)
+    } else if what == "kv_get" {
+        out.push(kv_get(mut x, b, args)?)
+    } else if what == "kv_put" {
+        out.push(kv_put(mut x, b, args)?)
+    } else {
+        let ptr: u64 = args[0]
+        let len: u64 = args[1]
+        charge(mut x, len & 4294967295)?
+        if what == "request_read" {
+            out.push(give(mut x, ptr, len, std.bytes.of_str(path))?)
+        } else if what == "span_start" {
+            let name: str = std.text.from_utf8_lossy(read_mem(x, ptr, len)?)
+            open.push(std.Log.span_at(.Info, b.app, .None, name))
+            out.push(0)
+        } else if what == "respond" {
+            ran.body = read_mem(x, ptr, len)?
+            out.push(len & 4294967295)
+        } else {
+            say(mut lines, b, .Info, read_mem(x, ptr, len)?)
+            out.push(len & 4294967295)
+        }
+    }
+    .Some(out)
+}
+
+priv fn end_all(move open: Vec<std.log.Span>, b: Bounds) needs { std.Log } {
+    open.reverse()
+    for top in move open { end_span(move top, b, true) }
+}
+
+priv fn drive(m: wasm.Module, mut x: wasm.Instance, b: Bounds, path: str, mut ran: Ran) needs { std.sys.Fs, std.Log } fails { wasm.Fault, std.sys.IoError } {
+    let open: Vec<std.log.Span> = []
+    // Spans the guest left open, or that a fault cut off, end as errors.
+    defer end_all(move open, b)
+    let lines: u64 = 0
+    while true {
+        let stop: wasm.Stop = wasm.run(m, mut x)?
+        if stop.done { return }
+        let what: str = m.imports[stop.call.to_u64()].name.clone()
+        let .Some(results) = host(mut x, b, what, stop.args, path, mut open, mut lines, mut ran)? else { return }
+        wasm.resume(mut x, results)
+    }
+}
+
+/// Runs guests in this process with the interpreter in `wasm`.
+pub layer WasmRunner: Runner needs { std.sys.Fs, std.Log } {
+    fn check(module: [u8]) -> Option<str> {
+        try {
+            let m: wasm.Module = wasm.load(module)?
+            for i in m.imports {
+                if !known(i.from, i.name) { return .Some("it imports ${i.from}.${i.name}, which this server does not have") }
+            }
+            .None
+        } catch { wasm.Fault { why } => .Some(why) }
+    }
+
+    /// One request in a fresh instance.
+    fn run(module: [u8], path: str, bounds: Bounds) -> Ran {
+        let ran: Ran = Ran { code: 0, body: [], fault: "", fuel: 0, memory: 0 }
+        try {
+            let m: wasm.Module = wasm.load(module)?
+            let x: wasm.Instance = wasm.instantiate(m, wasm.Limits { fuel: bounds.limits.fuel, max_pages: bounds.limits.max_pages })?
+            defer {
+                ran.fuel = bounds.limits.fuel - x.fuel
+                ran.memory = x.mem.len()
+            }
+            drive(m, mut x, bounds, path, mut ran)?
+        } catch {
+            wasm.Fault { why } => { ran.fault = why },
+            std.sys.IoError { .. } => { ran.fault = "the app's storage failed" },
+        }
+        ran
+    }
+}

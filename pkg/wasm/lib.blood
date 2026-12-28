@@ -1,0 +1,683 @@
+/// A small interpreter for the Wasm Blood builds: the integer MVP, sign extension and
+/// memory.copy/fill. No floats beyond load, store, const and reinterpret. Start at `load`, then
+/// `instantiate` and `run`, which stops at every host call so the caller decides what the guest may
+/// reach. A guest fault is a `Fault` value. There is no validator: a module no compiler would write
+/// can still trap, which ends the process. Build guests with `BLOOD_CPU=-mno-simd128`.
+namespace wasm
+
+pub struct Fault { pub why: str }
+
+pub struct Sig { pub params: u32, pub results: u32 }
+pub struct Import { pub from: str, pub name: str, pub sig: u32 }
+@derive(Copy)
+struct Ins { op: u32, a: u32, b: u64 }
+struct Func { sig: u32, locals: u32, start: u32 }
+
+pub struct Module {
+    pub types: Vec<Sig>,
+    pub imports: Vec<Import>,
+    funcs: Vec<Func>,
+    code: Vec<Ins>,
+    br_tables: Vec<Vec<u32>>,
+    globals: Vec<u64>,
+    table: Vec<u32>,
+    data: Vec<Segment>,
+    pub mem_pages: u32,
+    start: u32,
+}
+
+struct Segment { offset: u64, bytes: Vec<u8> }
+
+struct Cursor { at: u64 }
+
+priv fn bad(why: str) -> Fault { Fault { why: why.clone() } }
+
+priv fn byte(src: [u8], mut c: Cursor) -> u8 fails { Fault } {
+    if c.at >= src.len() { fail bad("truncated module") }
+    let b = src[c.at]
+    c.at = c.at + 1u64
+    b
+}
+
+priv fn uleb(src: [u8], mut c: Cursor) -> u64 fails { Fault } {
+    let out = 0u64
+    let shift = 0u64
+    while true {
+        let b = byte(src, mut c)?
+        if shift < 64u64 { out = out | ((b & 127u8).to_u64() << shift) }
+        shift = shift + 7u64
+        if (b & 128u8) == 0u8 { break }
+        if shift > 70u64 { fail bad("bad integer") }
+    }
+    out
+}
+
+priv fn u32v(src: [u8], mut c: Cursor) -> u32 fails { Fault } { uleb(src, mut c)?.to_u32() }
+
+/// Signed LEB128, as the two's complement bits.
+priv fn sleb(src: [u8], mut c: Cursor) -> u64 fails { Fault } {
+    let out = 0u64
+    let shift = 0u64
+    let last = 0u8
+    while true {
+        let b = byte(src, mut c)?
+        last = b
+        if shift < 64u64 { out = out | ((b & 127u8).to_u64() << shift) }
+        shift = shift + 7u64
+        if (b & 128u8) == 0u8 { break }
+        if shift > 70u64 { fail bad("bad integer") }
+    }
+    if shift < 64u64 && (last & 64u8) != 0u8 { out = out | (18446744073709551615u64 << shift) }
+    out
+}
+
+priv fn fixed(src: [u8], mut c: Cursor, n: u64) -> u64 fails { Fault } {
+    let out = 0u64
+    for i in 0..n { out = out | (byte(src, mut c)?.to_u64() << (8u64 * i)) }
+    out
+}
+
+priv fn take(src: [u8], mut c: Cursor, n: u64) -> Vec<u8> fails { Fault } {
+    if n > src.len() - c.at { fail bad("truncated module") }
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    for i in 0..n { out.push(src[c.at + i]) }
+    c.at = c.at + n
+    out
+}
+
+priv fn name(src: [u8], mut c: Cursor) -> str fails { Fault } {
+    let n = uleb(src, mut c)?
+    let raw = take(src, mut c, n)?
+    std.text.from_utf8_lossy(raw)
+}
+
+/// A constant initializer: `i32.const n end` or `i64.const n end`.
+priv fn const_expr(src: [u8], mut c: Cursor) -> u64 fails { Fault } {
+    let op = byte(src, mut c)?
+    if op != 65u8 && op != 66u8 { fail bad("unsupported initializer") }
+    let v = sleb(src, mut c)?
+    if byte(src, mut c)? != 11u8 { fail bad("unsupported initializer") }
+    if op == 65u8 { v & 4294967295u64 } else { v }
+}
+
+priv fn limits(src: [u8], mut c: Cursor) -> u32 fails { Fault } {
+    let flags = byte(src, mut c)?
+    let min = u32v(src, mut c)?
+    if (flags & 1u8) != 0u8 { let _ = u32v(src, mut c)? }
+    min
+}
+
+priv fn block_type(src: [u8], mut c: Cursor, types: Vec<Sig>) -> (u32, u32) fails { Fault } {
+    let v = sleb(src, mut c)?
+    if (v >> 63u64) == 0u64 {
+        if v >= types.len() { fail bad("block type out of range") }
+        (types[v].params, types[v].results)
+    } else if (v & 127u64) == 64u64 {
+        (0u32, 0u32)
+    } else {
+        (0u32, 1u32)
+    }
+}
+
+/// One function body into `m.code`, with each block's `else` and `end` resolved.
+priv fn body(src: [u8], mut c: Cursor, end: u64, mut m: Module) fails { Fault } {
+    let open: Vec<u64> = []
+    while c.at < end {
+        let op = byte(src, mut c)?.to_u32()
+        let a = 0u32
+        let b = 0u64
+        let at = m.code.len()
+        if op == 2u32 || op == 3u32 || op == 4u32 {
+            let (params, results) = block_type(src, mut c, m.types)?
+            // b holds the label's arity; an `if` also gets its `else` position in the top half.
+            b = if op == 3u32 { params.to_u64() } else { results.to_u64() }
+            b = b | (params.to_u64() << 8u64)
+            open.push(at)
+        } else if op == 5u32 {
+            if open.len() == 0u64 { fail bad("else without if") }
+            let at_if = open[open.len() - 1u64]
+            let ins = m.code[at_if]
+            m.code[at_if] = Ins { op: ins.op, a: ins.a, b: ins.b | ((at + 1u64) << 16u64) }
+        } else if op == 11u32 {
+            if open.len() > 0u64 {
+                let from = open.pop() ?? 0u64
+                let ins = m.code[from]
+                m.code[from] = Ins { op: ins.op, a: at.to_u32(), b: ins.b }
+                let alt = ins.b >> 16u64
+                if ins.op == 4u32 && alt != 0u64 {
+                    let other = m.code[alt - 1u64]
+                    m.code[alt - 1u64] = Ins { op: other.op, a: at.to_u32(), b: other.b }
+                }
+                a = 1u32
+            }
+        } else if op == 12u32 || op == 13u32 || op == 16u32 || (op >= 32u32 && op <= 36u32) {
+            a = u32v(src, mut c)?
+        } else if op == 14u32 {
+            let n = uleb(src, mut c)?
+            let labels: Vec<u32> = []
+            for _ in 0..n { labels.push(u32v(src, mut c)?) }
+            labels.push(u32v(src, mut c)?)
+            a = m.br_tables.len().to_u32()
+            m.br_tables.push(move labels)
+        } else if op == 17u32 {
+            a = u32v(src, mut c)?
+            let _ = u32v(src, mut c)?
+        } else if op == 28u32 {
+            let n = uleb(src, mut c)?
+            for _ in 0..n { let _ = byte(src, mut c)? }
+            op = 27u32
+        } else if op >= 40u32 && op <= 62u32 {
+            let _ = u32v(src, mut c)?
+            b = uleb(src, mut c)?
+        } else if op == 63u32 || op == 64u32 {
+            let _ = byte(src, mut c)?
+        } else if op == 65u32 {
+            b = sleb(src, mut c)? & 4294967295u64
+        } else if op == 66u32 {
+            b = sleb(src, mut c)?
+        } else if op == 67u32 {
+            b = fixed(src, mut c, 4u64)?
+        } else if op == 68u32 {
+            b = fixed(src, mut c, 8u64)?
+        } else if op == 252u32 {
+            let sub = u32v(src, mut c)?
+            op = 256u32 + sub
+            if sub == 8u32 {
+                a = u32v(src, mut c)?
+                let _ = byte(src, mut c)?
+            } else if sub == 9u32 {
+                a = u32v(src, mut c)?
+            } else if sub == 10u32 {
+                let _ = byte(src, mut c)?
+                let _ = byte(src, mut c)?
+            } else if sub == 11u32 {
+                let _ = byte(src, mut c)?
+            } else {
+                fail bad("unsupported opcode 0xfc ${sub}")
+            }
+        } else if op <= 1u32 || op == 15u32 || op == 26u32 || op == 27u32 || (op >= 69u32 && op <= 90u32) || (op >= 103u32 && op <= 138u32) || op == 167u32 || op == 172u32 || op == 173u32 || (op >= 188u32 && op <= 196u32) {
+            // no immediate
+        } else {
+            fail bad("unsupported opcode ${op}")
+        }
+        m.code.push(Ins { op, a, b })
+    }
+}
+
+/// Decode a module. Unknown instructions are refused here, before anything runs.
+pub fn load(src: [u8]) -> Module fails { Fault } {
+    let m = Module { types: [], imports: [], funcs: [], code: [], br_tables: [], globals: [], table: [], data: [], mem_pages: 0u32, start: 4294967295u32 }
+    let c = Cursor { at: 0u64 }
+    if fixed(src, mut c, 4u64)? != 1836278016u64 || fixed(src, mut c, 4u64)? != 1u64 { fail bad("not a Wasm module") }
+    let declared: Vec<u32> = []
+    while c.at < src.len() {
+        let id = byte(src, mut c)?
+        let size = uleb(src, mut c)?
+        if size > src.len() - c.at { fail bad("truncated section") }
+        let next = c.at + size
+        if id == 1u8 {
+            let n = uleb(src, mut c)?
+            for _ in 0..n {
+                if byte(src, mut c)? != 96u8 { fail bad("bad type") }
+                let p = uleb(src, mut c)?
+                for _ in 0..p { let _ = byte(src, mut c)? }
+                let r = uleb(src, mut c)?
+                for _ in 0..r { let _ = byte(src, mut c)? }
+                m.types.push(Sig { params: p.to_u32(), results: r.to_u32() })
+            }
+        } else if id == 2u8 {
+            let n = uleb(src, mut c)?
+            for _ in 0..n {
+                let from = name(src, mut c)?
+                let what = name(src, mut c)?
+                if byte(src, mut c)? != 0u8 { fail bad("only function imports: ${from}.${what}") }
+                let sig = u32v(src, mut c)?
+                if sig.to_u64() >= m.types.len() { fail bad("type out of range") }
+                m.imports.push(Import { from: move from, name: move what, sig })
+            }
+        } else if id == 3u8 {
+            let n = uleb(src, mut c)?
+            for _ in 0..n {
+                let sig = u32v(src, mut c)?
+                if sig.to_u64() >= m.types.len() { fail bad("type out of range") }
+                declared.push(sig)
+            }
+        } else if id == 4u8 {
+            let n = uleb(src, mut c)?
+            for _ in 0..n {
+                let _ = byte(src, mut c)?
+                let size_min = limits(src, mut c)?
+                if size_min > 65536u32 { fail bad("table too large") }
+                for _ in 0..size_min { m.table.push(4294967295u32) }
+            }
+        } else if id == 5u8 {
+            let n = uleb(src, mut c)?
+            for _ in 0..n { m.mem_pages = limits(src, mut c)? }
+        } else if id == 6u8 {
+            let n = uleb(src, mut c)?
+            for _ in 0..n {
+                let _ = byte(src, mut c)?
+                let _ = byte(src, mut c)?
+                m.globals.push(const_expr(src, mut c)?)
+            }
+        } else if id == 7u8 {
+            let n = uleb(src, mut c)?
+            for _ in 0..n {
+                let what = name(src, mut c)?
+                let kind = byte(src, mut c)?
+                let index = u32v(src, mut c)?
+                if kind == 0u8 && what == "_start" { m.start = index }
+            }
+        } else if id == 9u8 {
+            let n = uleb(src, mut c)?
+            for _ in 0..n {
+                if uleb(src, mut c)? != 0u64 { fail bad("unsupported element segment") }
+                let offset = const_expr(src, mut c)?
+                let count = uleb(src, mut c)?
+                for i in 0..count {
+                    let f = u32v(src, mut c)?
+                    if offset + i >= m.table.len() { fail bad("element out of range") }
+                    m.table[offset + i] = f
+                }
+            }
+        } else if id == 10u8 {
+            let n = uleb(src, mut c)?
+            if n != declared.len() { fail bad("function count mismatch") }
+            for i in 0..n {
+                let length = uleb(src, mut c)?
+                if length > src.len() - c.at { fail bad("truncated function") }
+                let end = c.at + length
+                let groups = uleb(src, mut c)?
+                let locals = 0u64
+                for _ in 0..groups {
+                    locals = locals + uleb(src, mut c)?
+                    if locals > 100000u64 { fail bad("too many locals") }
+                    let _ = byte(src, mut c)?
+                }
+                m.funcs.push(Func { sig: declared[i], locals: locals.to_u32(), start: m.code.len().to_u32() })
+                body(src, mut c, end, mut m)?
+            }
+        } else if id == 11u8 {
+            let n = uleb(src, mut c)?
+            for _ in 0..n {
+                let flags = uleb(src, mut c)?
+                if flags == 0u64 {
+                    let offset = const_expr(src, mut c)?
+                    let length = uleb(src, mut c)?
+                    m.data.push(Segment { offset, bytes: take(src, mut c, length)? })
+                } else if flags == 1u64 {
+                    let length = uleb(src, mut c)?
+                    m.data.push(Segment { offset: 18446744073709551615u64, bytes: take(src, mut c, length)? })
+                } else {
+                    fail bad("unsupported data segment")
+                }
+            }
+        }
+        c.at = next
+    }
+    if m.start == 4294967295u32 { fail bad("no _start export") }
+    move m
+}
+
+struct Label { cont: u64, height: u64, arity: u64, repeats: bool }
+struct Frame { ret: u64, locals: u64, labels: u64, results: u64 }
+
+pub struct Instance {
+    pub mem: Vec<u8>,
+    globals: Vec<u64>,
+    stack: Vec<u64>,
+    labels: Vec<Label>,
+    frames: Vec<Frame>,
+    pc: u64,
+    /// Instructions left before the guest is stopped.
+    pub fuel: u64,
+    max_pages: u64,
+    dropped: Vec<bool>,
+}
+
+/// Why `run` returned: the guest finished, or it wants import number `call` with `args`.
+pub struct Stop { pub done: bool, pub call: u32, pub args: Vec<u64> }
+
+pub struct Limits { pub fuel: u64, pub max_pages: u64 }
+
+priv fn pop(mut s: Vec<u64>) -> u64 fails { Fault } { s.pop() ?? fail bad("stack underflow") }
+
+/// Memory, globals and the data segments, ready to run `_start`.
+pub fn instantiate(m: Module, limit: Limits) -> Instance fails { Fault } {
+    if m.mem_pages.to_u64() > limit.max_pages { fail bad("memory limit: the module starts above it") }
+    let mem: Vec<u8> = Vec.filled<u8>(m.mem_pages.to_u64() * 65536u64, 0u8)
+    let dropped: Vec<bool> = []
+    for d in m.data {
+        dropped.push(false)
+        if d.offset == 18446744073709551615u64 { continue }
+        if d.offset + d.bytes.len() > mem.len() { fail bad("data out of bounds") }
+        for i in 0..d.bytes.len() { mem[d.offset + i] = d.bytes[i] }
+    }
+    let inst = Instance { mem: move mem, globals: m.globals.clone(), stack: [], labels: [], frames: [], pc: 0u64, fuel: limit.fuel, max_pages: limit.max_pages, dropped: move dropped }
+    enter(m, mut inst, m.start.to_u64() - m.imports.len(), 18446744073709551615u64)?
+    move inst
+}
+
+priv fn enter(m: Module, mut x: Instance, f: u64, ret: u64) fails { Fault } {
+    if f >= m.funcs.len() { fail bad("function out of range") }
+    if x.frames.len() >= 2000u64 { fail bad("call depth limit") }
+    let sig = m.types[m.funcs[f].sig.to_u64()]
+    let params = sig.params.to_u64()
+    if x.stack.len() < params { fail bad("stack underflow") }
+    let locals = x.stack.len() - params
+    for _ in 0..m.funcs[f].locals { x.stack.push(0u64) }
+    x.frames.push(Frame { ret, locals, labels: x.labels.len(), results: sig.results.to_u64() })
+    x.pc = m.funcs[f].start.to_u64()
+}
+
+/// Move the top `arity` values down to `height`.
+priv fn unwind(mut s: Vec<u64>, height: u64, arity: u64) fails { Fault } {
+    if s.len() < height + arity { fail bad("stack underflow") }
+    let from = s.len() - arity
+    for i in 0..arity { s[height + i] = s[from + i] }
+    s.truncate(height + arity)
+}
+
+priv fn leave(mut x: Instance) fails { Fault } {
+    let frame = x.frames.pop() ?? fail bad("no frame")
+    unwind(mut x.stack, frame.locals, frame.results)?
+    x.labels.truncate(frame.labels)
+    x.pc = frame.ret
+}
+
+priv fn branch(mut x: Instance, depth: u64) fails { Fault } {
+    let base = x.frames[x.frames.len() - 1u64].labels
+    if depth >= x.labels.len() - base {
+        leave(mut x)?
+        return
+    }
+    let at = x.labels.len() - 1u64 - depth
+    let cont = x.labels[at].cont
+    let height = x.labels[at].height
+    let arity = x.labels[at].arity
+    let repeats = x.labels[at].repeats
+    unwind(mut x.stack, height, arity)?
+    x.labels.truncate(if repeats { at + 1u64 } else { at })
+    x.pc = cont
+}
+
+priv fn effective(x: Instance, base: u64, offset: u64, width: u64) -> u64 fails { Fault } {
+    let at = (base & 4294967295u64) + offset
+    if at + width > x.mem.len() || at + width < at { fail bad("memory access out of bounds") }
+    at
+}
+
+priv fn load_le(x: Instance, at: u64, width: u64) -> u64 {
+    let v = 0u64
+    for i in 0..width { v = v | (x.mem[at + i].to_u64() << (8u64 * i)) }
+    v
+}
+
+priv fn signed(v: u64, bits: u64) -> u64 {
+    let shift = 64u64 - bits
+    let s = (v << shift).to_i64()
+    (s >> shift.to_i64()).to_u64()
+}
+
+priv fn flag(b: bool) -> u64 { if b { 1u64 } else { 0u64 } }
+
+priv fn compare(op: u64, a: u64, b: u64, bits: u64) -> u64 {
+    let sa = signed(a, bits).to_i64()
+    let sb = signed(b, bits).to_i64()
+    if op == 0u64 { flag(a == b) }
+    else if op == 1u64 { flag(a != b) }
+    else if op == 2u64 { flag(sa < sb) }
+    else if op == 3u64 { flag(a < b) }
+    else if op == 4u64 { flag(sa > sb) }
+    else if op == 5u64 { flag(a > b) }
+    else if op == 6u64 { flag(sa <= sb) }
+    else if op == 7u64 { flag(a <= b) }
+    else if op == 8u64 { flag(sa >= sb) }
+    else { flag(a >= b) }
+}
+
+/// The 15 integer binary operators, in opcode order, on `bits`-wide values.
+@overflow(wrap)
+priv fn binary(op: u64, a: u64, b: u64, bits: u64) -> u64 fails { Fault } {
+    let mask = if bits == 32u64 { 4294967295u64 } else { 18446744073709551615u64 }
+    let shift = b & (bits - 1u64)
+    let out = 0u64
+    if op == 0u64 { out = a + b }
+    else if op == 1u64 { out = a - b }
+    else if op == 2u64 { out = a * b }
+    else if op <= 6u64 {
+        if b == 0u64 { fail bad("integer divide by zero") }
+        let sa = signed(a, bits)
+        let sb = signed(b, bits)
+        // Signed division through magnitudes: Blood traps on MIN / -1.
+        let na = (sa >> 63u64) != 0u64
+        let nb = (sb >> 63u64) != 0u64
+        let ma = if na { 0u64 - sa } else { sa }
+        let mb = if nb { 0u64 - sb } else { sb }
+        if op == 3u64 {
+            if na && nb && b == mask && a == (1u64 << (bits - 1u64)) { fail bad("integer overflow") }
+            let q = ma / mb
+            out = if na != nb { 0u64 - q } else { q }
+        } else if op == 4u64 {
+            out = a / b
+        } else if op == 5u64 {
+            let r = ma % mb
+            out = if na { 0u64 - r } else { r }
+        } else {
+            out = a % b
+        }
+    }
+    else if op == 7u64 { out = a & b }
+    else if op == 8u64 { out = a | b }
+    else if op == 9u64 { out = a ^ b }
+    else if op == 10u64 { out = a << shift }
+    else if op == 11u64 { out = (signed(a, bits).to_i64() >> shift.to_i64()).to_u64() }
+    else if op == 12u64 { out = a >> shift }
+    else if op == 13u64 { out = if shift == 0u64 { a } else { (a << shift) | (a >> (bits - shift)) } }
+    else { out = if shift == 0u64 { a } else { (a >> shift) | (a << (bits - shift)) } }
+    out & mask
+}
+
+/// Run until the guest returns from `_start` or calls an import. Push the import's results
+/// with `resume`, then call `run` again.
+pub fn run(m: Module, mut x: Instance) -> Stop fails { Fault } {
+    while true {
+        if x.frames.len() == 0u64 { return Stop { done: true, call: 0u32, args: [] } }
+        if x.fuel == 0u64 { fail bad("instruction limit") }
+        x.fuel = x.fuel - 1u64
+        if x.pc >= m.code.len() { fail bad("fell off the code") }
+        let ins = m.code[x.pc]
+        x.pc = x.pc + 1u64
+        let op = ins.op
+        if op >= 32u32 && op <= 34u32 {
+            let slot = x.frames[x.frames.len() - 1u64].locals + ins.a.to_u64()
+            if slot >= x.stack.len() { fail bad("local out of range") }
+            if op == 32u32 {
+                let v = x.stack[slot]
+                x.stack.push(v)
+            } else {
+                let v = pop(mut x.stack)?
+                if slot >= x.stack.len() { fail bad("local out of range") }
+                x.stack[slot] = v
+                if op == 34u32 { x.stack.push(v) }
+            }
+        } else if op == 65u32 || op == 66u32 || op == 67u32 || op == 68u32 {
+            x.stack.push(ins.b)
+        } else if op >= 40u32 && op <= 53u32 {
+            let base = pop(mut x.stack)?
+            let width = if op == 41u32 || op == 43u32 { 8u64 }
+                else if op == 44u32 || op == 45u32 || op == 48u32 || op == 49u32 { 1u64 }
+                else if op == 46u32 || op == 47u32 || op == 50u32 || op == 51u32 { 2u64 }
+                else { 4u64 }
+            let at = effective(x, base, ins.b, width)?
+            let v = load_le(x, at, width)
+            if op == 44u32 || op == 46u32 { v = signed(v, width * 8u64) & 4294967295u64 }
+            else if op == 48u32 || op == 50u32 || op == 52u32 { v = signed(v, width * 8u64) }
+            x.stack.push(v)
+        } else if op >= 54u32 && op <= 62u32 {
+            let v = pop(mut x.stack)?
+            let base = pop(mut x.stack)?
+            let width = if op == 55u32 || op == 57u32 { 8u64 }
+                else if op == 58u32 || op == 60u32 { 1u64 }
+                else if op == 59u32 || op == 61u32 { 2u64 }
+                else { 4u64 }
+            let at = effective(x, base, ins.b, width)?
+            for i in 0..width { x.mem[at + i] = ((v >> (8u64 * i)) & 255u64).to_u8() }
+        } else if op == 69u32 || op == 80u32 {
+            let v = pop(mut x.stack)?
+            x.stack.push(flag(v == 0u64))
+        } else if (op >= 70u32 && op <= 79u32) || (op >= 81u32 && op <= 90u32) {
+            let b = pop(mut x.stack)?
+            let a = pop(mut x.stack)?
+            let wide = op >= 81u32
+            let kind = (if wide { op - 81u32 } else { op - 70u32 }).to_u64()
+            x.stack.push(compare(kind, a, b, if wide { 64u64 } else { 32u64 }))
+        } else if (op >= 103u32 && op <= 105u32) || (op >= 121u32 && op <= 123u32) {
+            let v = pop(mut x.stack)?
+            let wide = op >= 121u32
+            let kind = if wide { op - 121u32 } else { op - 103u32 }
+            let out = if wide {
+                if kind == 0u32 { std.u64.leading_zeros(v) } else if kind == 1u32 { std.u64.trailing_zeros(v) } else { std.u64.popcount(v) }
+            } else {
+                let w = v.to_u32()
+                (if kind == 0u32 { std.u32.leading_zeros(w) } else if kind == 1u32 { std.u32.trailing_zeros(w) } else { std.u32.popcount(w) }).to_u64()
+            }
+            x.stack.push(out)
+        } else if (op >= 106u32 && op <= 120u32) || (op >= 124u32 && op <= 138u32) {
+            let b = pop(mut x.stack)?
+            let a = pop(mut x.stack)?
+            let wide = op >= 124u32
+            let kind = (if wide { op - 124u32 } else { op - 106u32 }).to_u64()
+            x.stack.push(binary(kind, a, b, if wide { 64u64 } else { 32u64 })?)
+        } else if op == 167u32 || op == 173u32 || op == 188u32 {
+            let v = pop(mut x.stack)?
+            x.stack.push(v & 4294967295u64)
+        } else if op == 172u32 || op == 196u32 {
+            let v = pop(mut x.stack)?
+            x.stack.push(signed(v, 32u64))
+        } else if op >= 189u32 && op <= 191u32 {
+            // reinterpret: the bits are already right
+        } else if op == 192u32 || op == 193u32 {
+            let v = pop(mut x.stack)?
+            x.stack.push(signed(v, if op == 192u32 { 8u64 } else { 16u64 }) & 4294967295u64)
+        } else if op == 194u32 || op == 195u32 {
+            let v = pop(mut x.stack)?
+            x.stack.push(signed(v, if op == 194u32 { 8u64 } else { 16u64 }))
+        } else if op == 2u32 || op == 3u32 {
+            let params = (ins.b >> 8u64) & 255u64
+            if x.stack.len() < params { fail bad("stack underflow") }
+            let cont = if op == 3u32 { x.pc } else { ins.a.to_u64() + 1u64 }
+            x.labels.push(Label { cont, height: x.stack.len() - params, arity: ins.b & 255u64, repeats: op == 3u32 })
+        } else if op == 4u32 {
+            let take_it = pop(mut x.stack)? != 0u64
+            let params = (ins.b >> 8u64) & 255u64
+            let alt = ins.b >> 16u64
+            if x.stack.len() < params { fail bad("stack underflow") }
+            if take_it || alt != 0u64 {
+                x.labels.push(Label { cont: ins.a.to_u64() + 1u64, height: x.stack.len() - params, arity: ins.b & 255u64, repeats: false })
+            }
+            if !take_it { x.pc = if alt != 0u64 { alt } else { ins.a.to_u64() + 1u64 } }
+        } else if op == 5u32 {
+            // the end of a taken `then`: skip past the `end`
+            let _ = x.labels.pop() ?? fail bad("no label")
+            x.pc = ins.a.to_u64() + 1u64
+        } else if op == 11u32 {
+            if ins.a == 1u32 { let _ = x.labels.pop() ?? fail bad("no label") } else { leave(mut x)? }
+        } else if op == 12u32 {
+            branch(mut x, ins.a.to_u64())?
+        } else if op == 13u32 {
+            if pop(mut x.stack)? != 0u64 { branch(mut x, ins.a.to_u64())? }
+        } else if op == 14u32 {
+            let i = pop(mut x.stack)? & 4294967295u64
+            let n = m.br_tables[ins.a.to_u64()].len()
+            let at = if i < n - 1u64 { i } else { n - 1u64 }
+            branch(mut x, m.br_tables[ins.a.to_u64()][at].to_u64())?
+        } else if op == 15u32 {
+            leave(mut x)?
+        } else if op == 16u32 || op == 17u32 {
+            let f = ins.a.to_u64()
+            if op == 17u32 {
+                let i = pop(mut x.stack)? & 4294967295u64
+                if i >= m.table.len() { fail bad("undefined element") }
+                f = m.table[i].to_u64()
+                if f >= m.imports.len() + m.funcs.len() { fail bad("uninitialized element") }
+                let actual = if f < m.imports.len() { m.imports[f].sig } else { m.funcs[f - m.imports.len()].sig }
+                let want = m.types[ins.a.to_u64()]
+                let got = m.types[actual.to_u64()]
+                if want.params != got.params || want.results != got.results { fail bad("indirect call type mismatch") }
+            }
+            if f < m.imports.len() {
+                let sig = m.types[m.imports[f].sig.to_u64()]
+                let n = sig.params.to_u64()
+                if x.stack.len() < n { fail bad("stack underflow") }
+                let args: Vec<u64> = []
+                for i in 0..n { args.push(x.stack[x.stack.len() - n + i]) }
+                x.stack.truncate(x.stack.len() - n)
+                return Stop { done: false, call: f.to_u32(), args: move args }
+            }
+            let ret = x.pc
+            enter(m, mut x, f - m.imports.len(), ret)?
+        } else if op == 26u32 {
+            let _ = pop(mut x.stack)?
+        } else if op == 27u32 {
+            let c = pop(mut x.stack)?
+            let b = pop(mut x.stack)?
+            let a = pop(mut x.stack)?
+            x.stack.push(if c != 0u64 { a } else { b })
+        } else if op == 35u32 || op == 36u32 {
+            let g = ins.a.to_u64()
+            if g >= x.globals.len() { fail bad("global out of range") }
+            if op == 35u32 {
+                let v = x.globals[g]
+                x.stack.push(v)
+            } else {
+                x.globals[g] = pop(mut x.stack)?
+            }
+        } else if op == 63u32 {
+            x.stack.push(x.mem.len() / 65536u64)
+        } else if op == 64u32 {
+            let more = pop(mut x.stack)? & 4294967295u64
+            let old = x.mem.len() / 65536u64
+            if old + more > x.max_pages {
+                x.stack.push(4294967295u64)
+            } else {
+                for _ in 0..more * 65536u64 { x.mem.push(0u8) }
+                x.stack.push(old)
+            }
+        } else if op == 264u32 || op == 266u32 || op == 267u32 {
+            let n = pop(mut x.stack)? & 4294967295u64
+            let src = pop(mut x.stack)? & 4294967295u64
+            let dst = pop(mut x.stack)? & 4294967295u64
+            if dst + n > x.mem.len() { fail bad("memory access out of bounds") }
+            if op == 267u32 {
+                for i in 0..n { x.mem[dst + i] = (src & 255u64).to_u8() }
+            } else if op == 266u32 {
+                if src + n > x.mem.len() { fail bad("memory access out of bounds") }
+                if dst <= src {
+                    for i in 0..n { x.mem[dst + i] = x.mem[src + i] }
+                } else {
+                    for i in 0..n { x.mem[dst + n - 1u64 - i] = x.mem[src + n - 1u64 - i] }
+                }
+            } else {
+                let s = ins.a.to_u64()
+                if s >= m.data.len() { fail bad("data segment out of range") }
+                let length = if x.dropped[s] { 0u64 } else { m.data[s].bytes.len() }
+                if src + n > length { fail bad("memory access out of bounds") }
+                for i in 0..n { x.mem[dst + i] = m.data[s].bytes[src + i] }
+            }
+        } else if op == 265u32 {
+            if ins.a.to_u64() >= x.dropped.len() { fail bad("data segment out of range") }
+            x.dropped[ins.a.to_u64()] = true
+        } else if op == 0u32 {
+            fail bad("unreachable")
+        } else if op != 1u32 {
+            fail bad("unsupported opcode ${op}")
+        }
+    }
+    fail bad("unreachable loop exit")
+}
+
+/// Hand an import's results back to the guest.
+pub fn resume(mut x: Instance, results: [u64]) {
+    for v in results { x.stack.push(v) }
+}

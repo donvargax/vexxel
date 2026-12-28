@@ -1,0 +1,112 @@
+/// What is deployed, on disk: DATA/apps/APP/ holds `deployments/ID.wasm`, `history.json`, `kv/`
+/// and `audit.log`, one line per control act. ID is the SHA-256 of the module's bytes. Acts on the
+/// store are not safe against each other: the server makes them one at a time.
+namespace apps
+
+/// An act the server will not do, with the rule a client can match on.
+pub struct Refusal {
+    pub rule: str,
+    pub status: u16,
+    pub message: str,
+}
+
+priv fn refusal(rule: str, status: u16, message: str) -> Refusal {
+    Refusal { rule: rule.clone(), status, message: message.clone() }
+}
+
+/// 1 to 64 of a-z, 0-9 and `-`, not starting with `-`: a name is a folder name and a path part.
+pub fn valid_name(app: str) -> bool {
+    if app.is_empty() || app.len() > 64 || app.starts_with("-") { return false }
+    for c in app.chars() {
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 122) || c == 45) { return false }
+    }
+    true
+}
+
+pub fn hex(data: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for b in std.crypto.sha256(data) {
+        out.push_byte(std.enc.hex_digit_lower((b >> 4).to_u64()))
+        out.push_byte(std.enc.hex_digit_lower((b & 15).to_u64()))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn app_dir(data: str, app: str) -> str { "$data/apps/$app" }
+
+pub fn kv_dir(data: str, app: str) -> str { "$data/apps/$app/kv" }
+
+pub fn history_of(data: str, app: str) -> History needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let path: str = "${app_dir(data, app)}/history.json"
+    if !valid_name(app) || !std.sys.Fs.exists(path)? { return no_history() }
+    std.json.decode<History>(std.sys.Fs.read_text(path)?)?
+}
+
+priv fn keep(data: str, app: str, h: History) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = "${app_dir(data, app)}/history.json"
+    std.sys.write_text("$path.new", std.json.encode(h))?
+    std.sys.Fs.rename("$path.new", path)?
+}
+
+priv fn audit(data: str, app: str, line: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("${app_dir(data, app)}/audit.log", std.sys.OpenHow.Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str("${std.sys.Clock.wall().ns / 1000000} $line\n"))?
+}
+
+priv fn module_path(data: str, app: str, id: str) -> str { "${app_dir(data, app)}/deployments/$id.wasm" }
+
+pub fn module_of(data: str, app: str, id: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read(module_path(data, app, id))?
+}
+
+/// Keeps `module` and points the app's name at it: (its id, what was served before).
+pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<(str, str), Refusal> needs { Runner, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    if !valid_name(app) { return .Err(refusal("app.name-invalid", 400, "a name is 1 to 64 of a-z, 0-9 and -, not starting with -")) }
+    if module.len() > limits.max_wasm { return .Err(refusal("module.too-large", 413, "the module is over ${limits.max_wasm} bytes")) }
+    if Runner.check(module) is .Some(why) { return .Err(refusal("module.invalid", 400, why)) }
+    let id: str = hex(module)
+    let all: str = "${app_dir(data, app)}/deployments"
+    std.sys.Fs.make_dir_all(all)?
+    std.sys.Fs.make_dir_all(kv_dir(data, app))?
+    let path: str = module_path(data, app, id)
+    if !std.sys.Fs.exists(path)? {
+        if std.sys.Fs.list(all)?.len() >= limits.max_deployments {
+            audit(data, app, "deploy refused=deploy.limit")?
+            return .Err(refusal("deploy.limit", 409, "the app already keeps ${limits.max_deployments} deployments"))
+        }
+        std.sys.Fs.write(path, module.to_vec())?
+    }
+    let h: History = history_of(data, app)?
+    let previous: str = h.deploy(id)
+    keep(data, app, h)?
+    audit(data, app, "deploy id=$id previous=$previous")?
+    .Ok((id, previous))
+}
+
+/// Moves the app's name back: (what is served now, what it left).
+pub fn rollback(data: str, app: str) -> Result<(str, str), Refusal> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let h: History = history_of(data, app)?
+    if h.ids.is_empty() { return .Err(refusal("app.unknown", 404, "no app named $app")) }
+    let .Some(left) = h.rollback() else {
+        audit(data, app, "rollback refused=rollback.nothing")?
+        return .Err(refusal("rollback.nothing", 409, "$app has no earlier deployment"))
+    }
+    keep(data, app, h)?
+    let now: str = h.current()
+    audit(data, app, "rollback id=$now previous=$left")?
+    .Ok((now, left))
+}
+
+/// The apps that serve something, by name.
+pub fn deployed(data: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let found: Vec<str> = []
+    let root: str = "$data/apps"
+    if std.sys.Fs.exists(root)? {
+        for entry in std.sys.Fs.list(root)? {
+            if !history_of(data, entry.name)?.ids.is_empty() { found.push(entry.name.clone()) }
+        }
+    }
+    found.sort()
+    found
+}
