@@ -7,7 +7,8 @@
 namespace vexxeld
 
 /// `status` 0 before any request.
-pub struct Answer { status: u64, body: str, deployment: str, cookie: str }
+/// `kind` is every `Content-Type` sent, joined by ` | `; `raw` is the body as bytes, `body` as text.
+pub struct Answer { status: u64, body: str, raw: Vec<u8>, kind: str, deployment: str, cookie: str }
 
 pub service Driver {
     /// The limits the next `start` is given for `app`.
@@ -90,7 +91,7 @@ pub fn guest_bytes(name: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails
 
 pub fn all_guests() -> Map<str, Vec<u8>> needs { std.sys.Env, std.sys.Fs } fails { bdd.Failed } {
     let out: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>()
-    for name in ["hello", "hog", "notes1", "notes2", "notes3", "notesbad"] { out.insert(name.clone(), guest_bytes(name)?) }
+    for name in ["hello", "hog", "page", "notes1", "notes2", "notes3", "notesbad"] { out.insert(name.clone(), guest_bytes(name)?) }
     out
 }
 
@@ -216,25 +217,27 @@ priv fn get_or_post(post: bool, path: str, body: [u8]) -> http.TestReq {
     if post { http.TestReq.post(path).body_bytes(body) } else { http.TestReq.get(path) }
 }
 
-priv fn answer_of(res: http.TestRes) -> Answer fails { std.Malformed } {
+priv fn answer_of(res: http.TestRes) -> Answer {
     let id: str = match res.header("x-deployment") { .Some(v) => v.to_owned(), .None => "" }
     let cookie: str = match res.header("set-cookie") { .Some(v) => v.to_owned(), .None => "" }
-    Answer { status: res.status.to_u64(), body: res.body_text()?, deployment: id, cookie }
+    let kinds: Vec<str> = []
+    for h in res.headers { if h.0.eq_ignore_ascii_case("content-type") { kinds.push(h.1.clone()) } }
+    Answer { status: res.status.to_u64(), body: std.text.from_utf8_lossy(res.body.view_of()), raw: res.body.clone(), kind: std.text.join(kinds, " | "), deployment: id, cookie }
 }
 
 priv fn site_of(limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>) -> Site fails { std.json.Bad } {
     Site { data: DATA, limits: apps.parse_limits(limits_text(limits))? }
 }
 
-priv fn at_control(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
+priv fn at_control(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, NoSource, Control(site) } {
-        answer_of(http.call_exchange(req))?
+        answer_of(http.call_exchange(req))
     }
 }
 
-priv fn at_public(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
+priv fn at_public(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Public(site) } {
-        answer_of(http.call_exchange(req))?
+        answer_of(http.call_exchange(req))
     }
 }
 
@@ -301,14 +304,14 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
         try {
             let site: Site = site_of(limits)?
             let req: http.TestReq = get_or_post(post, path, body.view_of())
-            if !control { return at_public(site, req)? }
+            if !control { return at_public(site, req) }
             let authed: http.TestReq = req.bearer(read_key(DATA)?)
             if get_kept(notes, "collector").is_empty() {
-                return provide { NoReadings } { at_control(site, authed)? }
+                return provide { NoReadings } { at_control(site, authed) }
             }
             flush(buf)
             push_counters(0)
-            at_control(site, authed)?
+            at_control(site, authed)
         } catch {
             bdd.Failed { msg } => { fail bdd.Failed { msg } },
             _ => { fail bdd.Failed { msg: "request $path failed" } },
@@ -320,7 +323,7 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
             let site: Site = site_of(limits)?
             let req: http.TestReq = get_or_post(post, path, body.view_of())
             if !name.is_empty() { req = req.header(name, value) }
-            at_control(site, req)?
+            at_control(site, req)
         } catch { _ => { fail bdd.Failed { msg: "request $path failed" } } }
     }
 
@@ -504,7 +507,8 @@ priv fn fetch(url: str, post: bool, name: str, value: str, move body: Vec<u8>) -
         let res: http.ClientResponse = http.Client.execute(req)?
         let id: str = match res.header("x-deployment") { .Some(v) => v.clone(), .None => "" }
         let cookie: str = match res.header("set-cookie") { .Some(v) => v.clone(), .None => "" }
-        Answer { status: res.status.to_u64(), body: res.text()?, deployment: id, cookie }
+        let kind: str = std.text.join(res.headers.get_all("content-type"), " | ")
+        Answer { status: res.status.to_u64(), body: std.text.from_utf8_lossy(res.body.view_of()), raw: res.body.clone(), kind, deployment: id, cookie }
     }
 }
 
@@ -740,6 +744,20 @@ pub fn deployed_to(guest: str, app: str) needs { Driver } fails { bdd.Failed } {
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", Driver.guest(guest)?)?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
     Driver.keep("reply", got.body)
+}
+
+/// @step {string} is sent as {string}
+pub fn sent_as(path: str, kind: str) needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(false, false, path, Vec.new<u8>())?
+    bdd.expect_eq("Content-Type of $path", got.kind, kind)?
+}
+
+/// @step {string} answers with the bytes {string}
+pub fn answers_bytes(path: str, bytes: str) needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(false, false, path, Vec.new<u8>())?
+    let seen: Vec<str> = []
+    for b in got.raw { seen.push("$b") }
+    bdd.expect_eq("bytes of $path", std.text.join(seen, " "), bytes)?
 }
 
 /// @step {string} answers {int} with {string}

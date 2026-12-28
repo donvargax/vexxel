@@ -1,0 +1,33 @@
+/// The scenarios' app of reply types: an HTML page, `json` as JSON, `bytes` that are not text and
+/// name no type, and `unusable`, a type that cannot be a header.
+namespace page
+
+pub extern service Http {
+    fn read(mut data: [u8]) -> u32 = "request_read"
+    fn respond(data: [u8]) -> u32 = "respond"
+    fn content_type(data: [u8]) -> u32 = "content_type"
+}
+
+pub fn main() -> u8 { provide { Http } { handle() } }
+
+priv fn handle() -> u8 needs { Http } {
+    let path: [u8; 16] = [0; 16]
+    let n: u64 = Http.read(mut path).to_u64()
+    if n == 5 && path[0] == 98 {
+        let raw: [u8; 5] = [0, 255, 254, 128, 65]
+        let _ = Http.respond(raw[..])
+        return 0
+    }
+    if n == 4 && path[0] == 106 {
+        let _ = Http.content_type(b"application/json")
+        let _ = Http.respond(b"[1]")
+        return 0
+    }
+    if n == 8 {
+        let _ = Http.content_type(b"text/html\r\nx-more: 1")
+    } else {
+        let _ = Http.content_type(b"text/html; charset=utf-8")
+    }
+    let _ = Http.respond(b"<h1>page</h1>")
+    0
+}

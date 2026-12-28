@@ -324,6 +324,7 @@ afresh, and it can call only these, imported from `env` with `extern service`
 | --- | --- |
 | `request_read` | Reads the path after the app's name. |
 | `respond` | Sets the reply's body. |
+| `content_type` | Sets the reply's `Content-Type`, such as `text/html; charset=utf-8`. A value that cannot be a header is ignored. |
 | `log_line`, `log_at` | Writes a log line, at info or at a level from 0 (debug) to 3 (error): the first 20 of a request, 256 bytes each. |
 | `span_start`, `span_end` | Opens a span inside the request's, and closes the innermost one. |
 | `kv_get`, `kv_put` | A small store of the app's own: keys up to 256 bytes. |
@@ -334,8 +335,10 @@ else: a deploy that imports anything more is refused.
 
 **Blood's ordinary packages and services are not available to an app.** No `http`, no network,
 no files, no environment, no clock, no randomness, no tasks or threads, no `sql` package, no `log`
-package. It cannot read a request's method, headers, query or body, set a status or a header, or
-call another app. Build it with `BLOOD_CPU=-mno-simd128`: the interpreter has no SIMD, and no
+package. It cannot read a request's method, headers, query or body, set a status or a header other than
+`Content-Type`, or call another app. A reply whose app names no type is sent as
+`text/plain; charset=utf-8` when it is UTF-8 with no NUL byte, and as `application/octet-stream`,
+which a browser saves, when it is not. Build it with `BLOOD_CPU=-mno-simd128`: the interpreter has no SIMD, and no
 floating-point arithmetic.
 
 ### An app's data

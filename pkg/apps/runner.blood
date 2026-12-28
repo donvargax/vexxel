@@ -18,6 +18,8 @@ pub struct Ran {
     /// The guest's exit code.
     pub code: u32,
     pub body: Vec<u8>,
+    /// The `Content-Type` the guest named; empty when it named none.
+    pub kind: str,
     /// Why the guest was stopped; empty when it ran to its end.
     pub fault: str,
     /// Instructions spent, also on a fault.
@@ -36,7 +38,7 @@ pub shareable service Runner {
 
 /// The host functions and their (params, results).
 priv fn arity(name: str) -> Option<(u64, u64)> {
-    if name == "request_read" || name == "respond" || name == "log_line" || name == "span_start" { return .Some((2, 1)) }
+    if name == "request_read" || name == "respond" || name == "content_type" || name == "log_line" || name == "span_start" { return .Some((2, 1)) }
     if name == "log_at" { return .Some((3, 1)) }
     if name == "span_end" { return .Some((1, 1)) }
     if name == "kv_get" || name == "kv_put" || name == "db_query" || name == "db_exec" { return .Some((4, 1)) }
@@ -216,6 +218,9 @@ priv fn host(mut x: wasm.Instance, b: Bounds, what: str, args: Vec<u64>, path: s
         } else if what == "respond" {
             ran.body = read_mem(x, ptr, len)?
             out.push(len & 4294967295)
+        } else if what == "content_type" {
+            ran.kind = std.text.from_utf8_lossy(read_mem(x, ptr, len)?)
+            out.push(len & 4294967295)
         } else {
             say(mut lines, b, .Info, read_mem(x, ptr, len)?)
             out.push(len & 4294967295)
@@ -280,7 +285,7 @@ pub layer WasmRunner: Runner needs { std.sys.Fs, std.sys.Clock, std.Log } {
 
     /// One request in a fresh instance.
     fn run(module: [u8], path: str, bounds: Bounds) -> Ran {
-        let ran: Ran = Ran { code: 0, body: [], fault: "", fuel: 0, memory: 0 }
+        let ran: Ran = Ran { code: 0, body: [], kind: "", fault: "", fuel: 0, memory: 0 }
         try {
             let m: wasm.Module = wasm.load(module)?
             let x: wasm.Instance = wasm.instantiate(m, wasm.Limits { fuel: bounds.limits.fuel, max_pages: bounds.limits.max_pages })?
