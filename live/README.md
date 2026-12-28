@@ -1,0 +1,104 @@
+# The live way
+
+A second way to run an app on Vexxel, beside `vexxel deploy`. The app's code is kept in a store
+inside the server. A person or an agent changes one definition at a time, a compiler that stays
+in the server checks the whole program, and what is published is built and deployed by hash, with
+the same limits, record, telemetry, sign-in and rollback as a push.
+
+It needs a patched Blood compiler. Everything for it is in this folder, plus one hook in the
+server (`pkg/vexxeld/source.blood` and `POST /control/more/{op}`), which does nothing without it.
+**Deleting this folder leaves it all out.** The stock server is `blood build vexxeld.main`; the
+server with the live way is built from here. That is the one switch.
+
+## Build
+
+```sh
+# The patched compiler, once. See the top of the script for what it needs.
+BLOOD_SRC=../blood-v0.0.25 STOCK=~/.blood/toolchains/v0.0.25 sh live/compiler/build.sh ~/live-compiler
+# The server with the live way, with the stock compiler. DIR is any scratch folder.
+sh live/workspace.sh DIR build live.main --release -o ../vexxeld-live
+# Serve: vexxeld's own options, and the compiler.
+data=${TMPDIR:-/tmp}/vexxel-server   # outside the checkout: it holds the key
+DIR/vexxeld-live serve --data "$data" --compiler ~/live-compiler/blood
+```
+
+The server also needs what a Wasm build needs: `clang` and `wasm-ld`.
+
+`workspace.sh` copies the server's packages and these into one workspace under `DIR/ws`, because
+a Blood workspace cannot hold folders outside its own. Run it again after an edit.
+
+## Use
+
+Every act is `POST /control/more/{op}` on the control door, over HTTPS with the shared key
+(`Authorization: Bearer ...`, the key is in `DATA/key`).
+
+From the repository's folder, with a server started as above:
+
+```sh
+data=${TMPDIR:-/tmp}/vexxel-server
+{ printf 'Authorization: Bearer '; cat "$data/key"; } > "$data/header"
+live() { curl --cacert "$data/tls/ca.pem" -H @"$data/header" --data-binary "$2" "https://127.0.0.1:8081/control/more/$1"; }
+live import '{"app":"","file":"","label":"","dir":"'"$PWD"'/live/examples/greet"}'
+live deploy '{"app":"greet","file":"","label":"","dir":""}'
+change='{"base":"","targets":["greetcore"],"ops":[{"kind":"update","file":"greetcore/text.blood","label":"pub fn greeting","after":"","text":"pub fn greeting() -> str { \"hello there, \" }\n"}]}'
+live try "$change"
+live publish "$change"
+curl http://127.0.0.1:8080/greet/ana     # hello there, ana
+```
+
+| `op` | Body | Does |
+| --- | --- | --- |
+| `import` | `{"app":"","file":"","label":"","dir":"/path/on/the/server"}` | Reads a workspace of apps into the store. This is how apps are created. |
+| `deploy` | `{"app":"greet","file":"","label":"","dir":""}` | Builds an app from the store and deploys it. |
+| `head` | none | The store's revision. |
+| `check` | none | Checks the whole program. |
+| `list`, `read` | as `import`, with `file` and `label` | A file's definitions, and one definition's text. |
+| `try` | a change, below | Checks the change and runs the tests of `targets`, privately. Nothing is published. |
+| `publish` | a change | Applies all of it or none, then builds and deploys each app it touches. |
+
+A change is the same body for `try` and `publish`, so what passed is what gets published. `publish` checks the
+whole program but runs no tests, and does not ask whether the change was tried: run `try` first.
+
+`kind` is `create`, `update` or `delete` (and `after` places a new definition). `base` is the
+revision the change was written against, or `""` for the head. A stale write to the same
+definition is refused with 409 and what the definition holds now. A change that fails the check
+is refused with 409, and the store and what is served stay as they were.
+
+Roll back and list as for any app: `vexxel rollback APP` and `vexxel list` (see the main README).
+
+An app is what a pushed app is (see the main README), written as two packages: `NAMEcore` holds
+its logic and tests, and `NAME` is the Wasm guest around it. [`examples/greet`](examples/greet)
+is one. The split is needed because the guest's link flag breaks a test's link.
+
+## Who can do what
+
+**The shared key now also runs code on the server itself.** A pushed app only ever runs inside
+the Wasm sandbox. Here, `try` builds and runs the named tests as ordinary native programs on the
+server, and `import` reads any folder the server can read. Whoever holds the key can do anything the server's user can.
+
+## Tests
+
+```sh
+sh live/test.sh DIR ~/live-compiler/blood              # the scenarios, both ways
+sh live/test.sh DIR ~/live-compiler/blood --generate   # after a change to the feature or steps
+```
+
+CI does not run them: the compiler is too large to build there.
+
+## Known limits
+
+- The control door answers one request at a time, so other control requests wait while the
+  compiler works. Public requests do not wait.
+- A rollback moves what is served only. The store keeps the newer code, so the next publish
+  ships it again.
+- A change that passes the check but then fails to build stays in the store while the old module
+  is served (the answer is 500 and says so). No test exercises this.
+- Apps are created only by `import`. Manifests cannot be edited through the server.
+- A stale write is detected only when the same definition changed: there is no read check.
+- One compiler serves all apps, with no cap on its memory and no timeout. In earlier measurements, small apps took a few
+  hundred MiB, and about 1.5 GiB at the peak of a first build. If it dies, restart the server.
+- A first Wasm build takes about 20 seconds with a cold cache.
+- The compiler is patched v0.0.25. Later Blood has removed the server these patches build on.
+- `try` and `publish` print the compiler's own report as text, not a structured answer.
+- `live/compiler/build.sh` has not been run from start to end. Without a warm database it may
+  need far more memory and time than stated.

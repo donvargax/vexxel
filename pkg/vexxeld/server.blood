@@ -107,10 +107,31 @@ pub fn serve_app(site: Site, app: str, path: str) -> http.Response needs { apps.
     }
 }
 
-priv fn control_act(site: Site, req_path: str, app: str, body: [u8]) -> http.Response needs { apps.Runner, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+/// An act of the server's `Source`, then the deploys it asks for, a line of JSON each.
+priv fn more(site: Site, op: str, body: [u8]) -> http.Response needs { Source, apps.Runner, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let done: Done = Source.act(op, std.text.from_utf8_lossy(body))
+    let out: str = done.body.clone()
+    let status: u16 = done.status
+    for m in done.ship {
+        match apps.deploy(site.data, m.app, m.bytes.view_of(), apps.limits_of(site.limits, m.app))? {
+            .Ok((id, previous)) => {
+                std.Log.log(.Info, m.app, "deployed", [std.log.Field.Str("deployment", id[0..12].clone())])
+                out.push("${std.json.encode(Deployed { app: m.app.clone(), id, previous })}\n")
+            },
+            .Err(r) => {
+                status = r.status
+                out.push("${std.json.encode(Problem { error: r.rule.clone(), message: r.message.clone() })}\n")
+            },
+        }
+    }
+    http.Response.text(status, out)
+}
+
+priv fn control_act(site: Site, req_path: str, app: str, body: [u8]) -> http.Response needs { Source, apps.Runner, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     try {
         if req_path == "/metrics" { return http.Response.text(200, Stats.render()) }
         if req_path == "/control/apps" { return list(site)? }
+        if req_path.starts_with("/control/more/") { return more(site, app, body)? }
         if req_path.ends_with("/deploy") { return deploy(site, app, body)? }
         rollback(site, app)?
     } catch {
@@ -131,7 +152,7 @@ priv fn to_dashboard(cookie: str) -> http.Response {
 
 /// One control request. The sign-in form is the only thing served without the key. `/control`
 /// takes it in the header only; the reading pages also take the browser's cookie.
-priv fn operate(site: Site, mut req: http.Request) -> http.Response needs { apps.Runner, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn operate(site: Site, mut req: http.Request) -> http.Response needs { Source, apps.Runner, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     let path: str = std.text.from_utf8_slice(req.path()) ?? ""
     if path == "/login" && http.unmatched_response(req) is .None {
         let form: Vec<(str, str)> = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
@@ -155,7 +176,7 @@ priv fn operate(site: Site, mut req: http.Request) -> http.Response needs { apps
 /// The most the control door reads; each app's `max_wasm` is checked after.
 priv const BODY_MAX: u64 = 16777216
 
-pub layer Control(site: Site): http.Exchange needs { apps.Runner, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
+pub layer Control(site: Site): http.Exchange needs { Source, apps.Runner, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, "/metrics", 0, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
         b.add_with_plan(.Get, "/control/apps", 1, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
@@ -165,6 +186,7 @@ pub layer Control(site: Site): http.Exchange needs { apps.Runner, Stats, Reading
         b.add_with_plan(.Post, "/login", 5, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
         b.add_with_plan(.Get, "/logout", 6, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
         b.add_with_plan(.Get, "/api/apps", 7, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Post, "/control/more/{op}", 8, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
     }
 
     /// The control door has no worker lane, so its requests run one at a time on the accept loop.
