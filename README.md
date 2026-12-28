@@ -60,6 +60,23 @@ docker volume rm vexxel-data
 
 Arguments after the image name go to `vexxeld serve`, for example `--limits /data/limits.json`.
 
+### The data folder
+
+The server and Devour run as user and group `10001`, so `/data` and everything in it must be theirs
+to read and write. A new named volume, as in the quick start, needs nothing. Files you add, such as
+a limits file or your own certificate and key, must be readable by that user.
+
+A volume made by an earlier image, which ran as root, or a folder of your own mounted at `/data`,
+must be handed to that user once, with the container stopped and removed (`docker rm -f vexxel`):
+
+```sh
+docker run --rm --user 0 --entrypoint chown -v vexxel-data:/data vexxel:local -R 10001:10001 /data
+```
+
+For a folder, give its absolute path in place of `vexxel-data`, both here and when you run the
+server. This changes the owner of the files on your machine too, so afterwards you need `sudo` to
+read or remove them there. Use a folder that holds nothing else.
+
 ## Sign in
 
 Everything but the hosted apps needs one shared key. The server makes it at first start, keeps it
@@ -117,7 +134,8 @@ This is an internal build, and much of what the platform is meant to be is not t
 - Sign-in for a hosted app's own users is that app's business; the apps' door is open and plain HTTP.
 - The quick start publishes both ports to your own machine only. Other containers on the same
   Docker network can reach them too.
-- The server and Devour run as root inside the container.
+- The server and Devour run in the container as user and group 10001, not root. Hosted apps run
+  inside the server's process, as that same user, which can read the key and every app's data.
 - One machine and one server process: no replication, failover or backup.
 - The dashboard is one page, the list of apps. Logs and traces are read with the `devour` command
   in the container. Devour keeps everything it stores until you remove it.
