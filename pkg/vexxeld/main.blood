@@ -6,7 +6,7 @@
 /// `.github/scripts/fetch-devour.sh` in `DEVOUR_BIN`.
 namespace vexxeld
 
-priv const USAGE: str = "usage: vexxeld serve --data DIR [options]\n       vexxeld key --data DIR\n\n  --data DIR           where apps, their storage, the key and the certificate are kept\n  --public HOST:PORT   the apps' door (127.0.0.1:8080)\n  --control HOST:PORT  deploys and the dashboard, HTTPS with the key (127.0.0.1:8081)\n  --host NAME          the name or address the made certificate is for (the --control\n                       address, or 127.0.0.1 when that is 0.0.0.0)\n  --tls-cert FILE      your certificate chain, PEM, in place of the made one\n  --tls-key FILE       its private key, PEM and not encrypted\n  --devour URL         send logs, traces and counters to the OTLP/HTTP collector there\n  --devour-api URL     where `devour web` answers, for the dashboard's numbers\n  --limits FILE        JSON with each app's limits\n\nkey writes a new shared key to DIR/key; the old one stops working at once. The key is\nnever printed: read it from that file.\n\nHOST is an IPv4 address. Port 0 takes a free one.\nExit codes: 0 done, 1 could not serve or write, 80 a bad command line.\n\nexample: vexxeld serve --data ./data --devour http://127.0.0.1:4318"
+priv const USAGE: str = "usage: vexxeld serve --data DIR [options]\n       vexxeld key --data DIR\n\n  --data DIR           where apps, their storage, the key and the certificate are kept\n  --public HOST:PORT   the apps' door (127.0.0.1:8080)\n  --control HOST:PORT  deploys and the dashboard, HTTPS with the key (127.0.0.1:8081)\n  --host NAME          the name or address the made certificate is for (the --control\n                       address, or 127.0.0.1 when that is 0.0.0.0)\n  --tls-cert FILE      your certificate chain, PEM, in place of the made one\n  --tls-key FILE       its private key, PEM and not encrypted\n  --devour URL         send logs, traces and counters to the OTLP/HTTP collector there\n  --devour-api URL     where `devour web` answers, for the dashboard's numbers\n  --limits FILE        JSON with each app's limits\n  --native DIR         take native apps too, built with the compiler native/build.sh\n                       put in DIR; DIR and --data must be absolute\n\nkey writes a new shared key to DIR/key; the old one stops working at once. The key is\nnever printed: read it from that file.\n\nHOST is an IPv4 address. Port 0 takes a free one.\nExit codes: 0 done, 1 could not serve or write, 80 a bad command line.\n\nexample: vexxeld serve --data ./data --devour http://127.0.0.1:4318"
 
 @derive(Copy)
 pub struct Address { pub host: u32, pub port: u16 }
@@ -18,6 +18,7 @@ pub struct Options {
     pub devour: str,
     pub devour_api: str,
     pub limits: str,
+    pub native: str,
     pub host: str,
     pub tls_cert: str,
     pub tls_key: str,
@@ -56,6 +57,7 @@ priv fn options(args: Vec<str>) -> Options fails { Bad } {
         devour: "",
         devour_api: "",
         limits: "",
+        native: "",
         host: "",
         tls_cert: "",
         tls_key: "",
@@ -77,6 +79,8 @@ priv fn options(args: Vec<str>) -> Options fails { Bad } {
             o.devour_api = value
         } else if flag == "--limits" {
             o.limits = value
+        } else if flag == "--native" {
+            o.native = value
         } else if flag == "--host" {
             o.host = value
         } else if flag == "--tls-cert" {
@@ -89,6 +93,7 @@ priv fn options(args: Vec<str>) -> Options fails { Bad } {
         at += 2
     }
     if o.data.is_empty() { fail Bad { why: "--data is needed" } }
+    if !o.native.is_empty() && !(o.native.starts_with("/") && o.data.starts_with("/")) { fail Bad { why: "--native needs DIR and --data as absolute paths" } }
     if o.tls_cert.is_empty() != o.tls_key.is_empty() { fail Bad { why: "--tls-cert and --tls-key go together" } }
     if o.host.is_empty() { o.host = if o.control_at.host == 0 { dotted(http.LOOPBACK) } else { dotted(o.control_at.host) } }
     o
@@ -221,11 +226,29 @@ priv fn read_and_serve(o: Options, site: Site) needs { Source, apps.Runner, apps
     }
 }
 
+/// With `--native`, apps may be native too.
+priv fn run_apps(o: Options, site: Site) needs { apps.NativeHost, Source, apps.Meter, apps.Gate, Stats, std.Log, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    if o.native.is_empty() {
+        provide { apps.WasmRunner } { read_and_serve(o, site)? }
+        return
+    }
+    // Without the pass beside it the compiler builds every app as a plain call, silently.
+    for file in ["blood", "blood_suspend.so", "shim.so"] {
+        if !std.sys.Fs.exists("${o.native}/$file")? { fail std.sys.io(std.sys.IoKind.Invalid, "${o.native}/$file") }
+    }
+    let env: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() { env.push("$key=$value") }
+    if apps.NativeHost.open("${o.native}/shim.so") is .Some(_) { fail std.sys.io(std.sys.IoKind.Invalid, "${o.native}/shim.so") }
+    provide { apps.PatchedCompiler(o.native.clone(), o.data.clone(), env) } {
+        provide { apps.NativeRunner(o.data.clone()) } { read_and_serve(o, site)? }
+    }
+}
+
 /// With a collector, `std.Log` goes into a ring that a forked task sends to it every 200 ms.
-priv fn observe(o: Options, site: Site) needs { Source, apps.Meter, apps.Gate, Stats, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+priv fn observe(o: Options, site: Site) needs { apps.NativeHost, Source, apps.Meter, apps.Gate, Stats, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
     if o.devour.is_empty() {
         provide { std.Log.Null } {
-            provide { apps.WasmRunner } { read_and_serve(o, site)? }
+            run_apps(o, site)?
         }
         return
     }
@@ -241,7 +264,7 @@ priv fn observe(o: Options, site: Site) needs { Source, apps.Meter, apps.Gate, S
             }
             provide { SeededIds } {
                 provide { log.Ring(buf) } {
-                    provide { apps.WasmRunner } { read_and_serve(o, site)? }
+                    run_apps(o, site)?
                 }
             }
         }
@@ -272,7 +295,7 @@ priv fn replace_key(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Random, std.s
     }
 }
 
-pub fn start(args: Vec<str>) -> u8 needs { Source, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } {
+pub fn start(args: Vec<str>) -> u8 needs { apps.NativeHost, Source, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         std.sys.Stdio.eprintln(USAGE)
         return 0
@@ -307,11 +330,12 @@ pub fn main() -> u8 {
     let args: Vec<str> = provide { std.sys.Host } { std.os.args() }
     // The one outgoing call is telemetry, to the collector the operator named: plain HTTP to a
     // private address is what Devour on the same machine or network speaks.
-    provide {
+    provide { std.Unsafe } { provide {
         std.sys.Host,
         std.tasks.Tasks = std.tasks.PoolTasks,
         http.DnsLookup,
         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
         NoSource,
-    } { start(args) }
+        apps.Native,
+    } { provide { apps.LoadedHost } { start(args) } } }
 }

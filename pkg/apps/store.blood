@@ -1,4 +1,5 @@
-/// What is deployed, on disk: DATA/apps/APP/ holds `deployments/ID.wasm`, `history.json`, `kv/`,
+/// What is deployed, on disk: DATA/apps/APP/ holds `deployments/ID.wasm` (a native app's is
+/// `ID.blood`, and its libraries are in `native/`, `native.blood`), `history.json`, `kv/`,
 /// `audit.log`, one line per control act, and for an app with a database what `data.blood` names. ID is the SHA-256 of the module's bytes. Acts on the
 /// store are not safe against each other: the server makes them one at a time.
 namespace apps
@@ -66,10 +67,15 @@ priv fn audit(data: str, app: str, line: str) needs { std.sys.Fs, std.sys.Clock 
     std.sys.Fs.write_all(fd, std.bytes.of_str("${std.sys.Clock.wall().ns / 1000000} $line\n"))?
 }
 
-priv fn module_path(data: str, app: str, id: str) -> str { "${app_dir(data, app)}/deployments/$id.wasm" }
+/// `ID.wasm`, or `ID.blood` for a native app's source.
+priv fn module_path(data: str, app: str, id: str, native: bool) -> str {
+    let kind: str = if native { "blood" } else { "wasm" }
+    "${app_dir(data, app)}/deployments/$id.$kind"
+}
 
 pub fn module_of(data: str, app: str, id: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.read(module_path(data, app, id))?
+    let source: str = module_path(data, app, id, true)
+    std.sys.Fs.read(if std.sys.Fs.exists(source)? { source } else { module_path(data, app, id, false) })?
 }
 
 /// The shape the module declares: one run with the path `__schema` and no database.
@@ -144,7 +150,7 @@ priv fn point(data: str, app: str, id: str, want: Option<Schema>) -> Result<Swit
 pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switched, Refusal> needs { Runner, Gate, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     if !valid_name(app) { return .Err(refusal("app.name-invalid", 400, "a name is 1 to 64 of a-z, 0-9 and -, not starting with -")) }
     if module.len() > limits.max_wasm { return .Err(refusal("module.too-large", 413, "the module is over ${limits.max_wasm} bytes")) }
-    if Runner.check(module) is .Some(why) { return .Err(refusal("module.invalid", 400, why)) }
+    if Runner.check(app, module) is .Some(why) { return .Err(refusal("module.invalid", 400, why)) }
     let id: str = hex(module)
     let all: str = "${app_dir(data, app)}/deployments"
     std.sys.Fs.make_dir_all(all)?
@@ -159,7 +165,7 @@ pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switc
             },
         }
     }
-    let path: str = module_path(data, app, id)
+    let path: str = module_path(data, app, id, is_native(module))
     if !std.sys.Fs.exists(path)? {
         if std.sys.Fs.list(all)?.len() >= limits.max_deployments {
             audit(data, app, "deploy refused=deploy.limit")?

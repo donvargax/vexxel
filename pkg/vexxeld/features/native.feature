@@ -1,0 +1,37 @@
+Feature: Native apps are built from their source and served by version
+
+  @ID-NATIVE-01 @smoke @only-in-process
+  Scenario: A native app is deployed and rolled back beside a Wasm one
+    Given a running server
+    When "hello" is deployed to "alpha"
+    And a native app that says "one" is deployed to "web"
+    Then "/web/ana" answers 200 with "one ana"
+    And "/alpha/bo" answers 200 with "hi bo"
+    When a native app that says "two" is deployed to "web"
+    Then "/web/ana" answers 200 with "two ana"
+    And "web" has 2 deployments and serves its latest
+    And a native app that does not build is refused for "web" with 400 "module.invalid"
+    And "/web/ana" answers 200 with "two ana"
+    And "/web/boom" answers 503 with "the app's code trapped"
+    And "/alpha/bo" answers 200 with "hi bo"
+    And "/web/ana" answers 200 with "two ana"
+    When "web" is rolled back
+    Then "/web/ana" answers 200 with "one ana"
+    And "/alpha/bo" answers 200 with "hi bo"
+
+  @ID-NATIVE-02 @only-binary @linux @native-compiler
+  Scenario: The server builds a native app from its source and serves it
+    Given a running server
+    When "hello" is deployed to "alpha"
+    And a native app that says "one" is deployed to "web"
+    Then "/web/ana" answers 200 with "one ana"
+    When a native app that says "two" is deployed to "web"
+    Then "/web/ana" answers 200 with "two ana"
+    And "web" lists 2 deployments
+    And a native app that does not build is refused for "web" with 400 "module.invalid"
+    And "/web/boom" answers 503 with "the app's code trapped"
+    And "/alpha/bo" answers 200 with "hi bo"
+    And "/web/ana" answers 200 with "two ana"
+    When "web" is rolled back
+    Then "/web/ana" answers 200 with "one ana"
+    And "/alpha/bo" answers 200 with "hi bo"

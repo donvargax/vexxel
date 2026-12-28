@@ -1,0 +1,273 @@
+/// Where native libraries run: in this process, on whichever serving thread the request is on.
+/// A library's first request enters its `main`, which does the app's set-up and stops inside
+/// `http.serve`, waiting. Each request is written into that wait's mailbox and the call is entered
+/// again until the reply is there. One request at a time per app; different apps run at once.
+///
+/// `shim.so` (`native/shim`) keeps a waiting call's state in a block this server maps, and a
+/// thread's current block is its pthread value.
+///
+/// An app's relative paths, like its database's, are its folder's while its `main` sets up: the
+/// process works there during a start, one start at a time, and in `/` otherwise. SQLite keeps the
+/// full path it opened, so a database `main` opens stays put. A relative path first opened while
+/// serving is not the app's folder.
+///
+/// A version that is replaced is told to stop, so its `main` cleans up. Its library stays loaded.
+namespace apps
+
+pub shareable extern service Native {
+    fn dlopen(@ptr path: [u8], flags: i32) -> u64 = "dlopen";
+    fn dlsym(handle: u64, @ptr name: [u8]) -> u64 = "dlsym";
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap";
+    fn pthread_key_create(key: u64, destructor: u64) -> i32 = "pthread_key_create";
+    fn pthread_setspecific(key: u32, value: u64) -> i32 = "pthread_setspecific";
+    fn chdir(@ptr path: [u8]) -> i32 = "chdir";
+    /// Out of a mapped page, and into one: the only two ways its bytes are touched.
+    fn copy_out(@ptr mut to: [u8], from: u64, len: u64) -> u64 = "memcpy";
+    fn copy_in(to: u64, @ptr from: [u8], len: u64) -> u64 = "memmove";
+    @indirect fn start(fp: u64) -> u32;
+    @indirect fn code(fp: u64) -> i32;
+}
+
+/// Where the key is, for the shim.
+priv const KEY_AT: u64 = 0x500000000000u64
+priv const BLOCK_BYTES: u64 = 65536
+priv const REQUEST_AT: u64 = 32
+priv const REPLY_AT: u64 = 65568
+priv const MOST_REQUEST: u64 = 65536
+/// Entries a call may take to reach its answer; each is one wait.
+priv const MOST_ENTRIES: u64 = 100000
+
+/// One app: the version it runs, and its waiting call.
+struct Hosted {
+    folder: str,
+    library: str,
+    block: u64,
+    start: u64,
+    trap: u64,
+    running: bool,
+    busy: bool,
+}
+
+/// Loads the shim and makes the key; why not, when it could not.
+priv fn load_shim(shim: str) -> Option<str> needs { Native } {
+    // read|write, private|anonymous|fixed-noreplace
+    if Native.mmap(KEY_AT, 4096, 3, 0x100022, -1i32, 0i64) != KEY_AT { return .Some("cannot map the native apps' page") }
+    if Native.pthread_key_create(KEY_AT, 0) != 0 { return .Some("cannot make a thread key") }
+    // RTLD_NOW | RTLD_GLOBAL: the apps' libraries take their host calls from it
+    if Native.dlopen(c_text(shim).view_of(), 0x102) == 0 { return .Some("cannot load $shim") }
+    .None
+}
+
+priv fn c_text(s: str) -> Vec<u8> {
+    let out: Vec<u8> = std.bytes.of_str(s)
+    out.push(0)
+    out
+}
+
+priv fn bytes_at(at: u64, size: u64) -> Vec<u8> needs { Native } {
+    let out: Vec<u8> = Vec.filled(size, 0u8)
+    if size > 0 { let _ = Native.copy_out(mut out, at, size) }
+    out
+}
+
+priv fn word_at(at: u64) -> u64 needs { Native } {
+    let bytes: Vec<u8> = bytes_at(at, 8)
+    let v: u64 = 0
+    for i in 0u64..8 { v = v | (bytes[i].to_u64() << (8 * i)) }
+    v
+}
+
+priv fn put_bytes(at: u64, bytes: [u8]) needs { Native } {
+    if bytes.len() > 0 { let _ = Native.copy_in(at, bytes, bytes.len()) }
+}
+
+priv fn put_at(at: u64, value: u64) needs { Native } {
+    let bytes: Vec<u8> = []
+    for i in 0u64..8 { bytes.push(((value >> (8 * i)) & 255).to_u8()) }
+    put_bytes(at, bytes.view_of())
+}
+
+/// Takes the app for this thread, waiting while another request has it.
+priv fn take(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, folder: str) -> Option<Hosted> needs { std.sys.Clock } {
+    let waited: u64 = 0
+    while waited < 5000 {
+        let got: Option<Hosted> = std.sync.Shared.with_mutex<Vec<Hosted>, Option<Hosted>>(all, |mut apps: Vec<Hosted>| -> Option<Hosted> {
+            for i in 0u64..apps.len() {
+                if apps[i].folder == folder {
+                    if apps[i].busy { return .None }
+                    apps[i].busy = true
+                    return .Some(hosted_copy(apps[i]))
+                }
+            }
+            apps.push(Hosted { folder: folder.clone(), library: "", block: 0, start: 0, trap: 0, running: false, busy: true })
+            .Some(hosted_copy(apps[apps.len() - 1]))
+        })
+        if got is .Some(_) { return got }
+        std.sys.Clock.sleep(std.time.millis(1))
+        waited += 1
+    }
+    .None
+}
+
+priv fn hosted_copy(a: Hosted) -> Hosted {
+    Hosted { folder: a.folder.clone(), library: a.library.clone(), block: a.block, start: a.start, trap: a.trap, running: a.running, busy: a.busy }
+}
+
+priv fn give_back(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, app: Hosted) {
+    std.sync.Shared.with_mutex<Vec<Hosted>, ()>(all, |mut apps: Vec<Hosted>| {
+        for i in 0u64..apps.len() {
+            if apps[i].folder == app.folder {
+                apps[i] = hosted_copy(app)
+                apps[i].busy = false
+            }
+        }
+    })
+}
+
+/// The mailbox of a call that waits in `serve`; 0 for one that does not.
+priv fn mailbox(app: Hosted) -> u64 needs { Native } {
+    if word_at(app.block) == 0 { 0 } else { word_at(app.block + 32) }
+}
+
+/// Enters the app until `serve` has answered what is in its mailbox; why it could not.
+priv fn enter(app: Hosted) -> Option<str> needs { Native } {
+    for _ in 0u64..MOST_ENTRIES {
+        let _ = Native.start(app.start)
+        if Native.code(app.trap) != 0 { return .Some("the app's code trapped") }
+        if word_at(app.block) == 0 { return .Some("the app's main ended") }
+        let mail: u64 = word_at(app.block + 32)
+        if mail != 0 && word_at(mail + 16) == 0 { return .None }
+    }
+    .Some("the app did not answer")
+}
+
+/// Tells a running version to end: its `serve` returns and its `main` cleans up.
+priv fn stop(mut app: Hosted) needs { Native } {
+    let mail: u64 = mailbox(app)
+    if mail != 0 {
+        put_at(mail + 16, MOST_REQUEST + 1)
+        for _ in 0u64..MOST_ENTRIES {
+            let _ = Native.start(app.start)
+            if Native.code(app.trap) != 0 || word_at(app.block) == 0 { break }
+        }
+    }
+    app.running = false
+}
+
+/// Makes this thread the app's, and loads `library` if it is not the app's version.
+priv fn ready(mut app: Hosted, library: str) -> Option<str> needs { Native } {
+    if app.block == 0 {
+        app.block = Native.mmap(0, BLOCK_BYTES, 3, 0x22, -1i32, 0i64)
+        if app.block == 0 || app.block == std.u64.MAX { app.block = 0; return .Some("the server has no memory for the app") }
+    }
+    let _ = Native.pthread_setspecific((word_at(KEY_AT) & 4294967295).to_u32(), app.block)
+    if app.library != library {
+        if app.running { stop(mut app) }
+        // RTLD_NOW
+        let handle: u64 = Native.dlopen(c_text(library).view_of(), 2)
+        if handle == 0 { return .Some("the server cannot load this version") }
+        app.start = Native.dlsym(handle, c_text("t_start").view_of())
+        app.trap = Native.dlsym(handle, c_text("blood_last_trap_code").view_of())
+        if app.start == 0 || app.trap == 0 { return .Some("the server cannot load this version") }
+        app.library = library.clone()
+        app.running = false
+    }
+    .None
+}
+
+/// Enters the app's `main` until it waits in `serve`.
+priv fn begin(mut app: Hosted) -> Option<str> needs { Native } {
+    put_bytes(app.block, Vec.filled(BLOCK_BYTES, 0u8).view_of())
+    for _ in 0u64..MOST_ENTRIES {
+        let _ = Native.start(app.start)
+        if Native.code(app.trap) != 0 { return .Some("the app's code trapped while it started") }
+        if word_at(app.block) == 0 { return .Some("the app's main ended without serving") }
+        if word_at(app.block + 32) != 0 {
+            app.running = true
+            return .None
+        }
+    }
+    .Some("the app did not start serving")
+}
+
+/// Starts the app in its folder, one app at a time.
+priv fn started(starting: std.sync.Shared<std.sync.Mutex<bool>>, mut app: Hosted) -> Option<str> needs { Native, std.sys.Clock } {
+    let waited: u64 = 0
+    while !std.sync.Shared.with_mutex<bool, bool>(starting, |mut held: bool| -> bool {
+        if held { return false }
+        held = true
+        true
+    }) {
+        if waited == 30000 { return .Some("the server is busy starting apps") }
+        std.sys.Clock.sleep(std.time.millis(1))
+        waited += 1
+    }
+    let why: Option<str> = if Native.chdir(c_text(app.folder).view_of()) != 0 {
+        .Some("the app's storage failed")
+    } else {
+        begin(mut app)
+    }
+    let _ = Native.chdir(c_text("/").view_of())
+    std.sync.Shared.with_mutex<bool, ()>(starting, |mut held: bool| { held = false })
+    why
+}
+
+/// The status line, the header lines and the body `serve` wrote.
+priv fn reply_of(mail: u64) -> Reply needs { Native } {
+    let size: u64 = word_at(mail + 24)
+    let bytes: Vec<u8> = bytes_at(mail + REPLY_AT, size)
+    let line: u64 = std.bytes.find_byte(bytes.view_of(), 0, bytes.len(), 10u8)
+    if line >= bytes.len() { return no_reply("the app gave no reply") }
+    let status: u16 = try { std.num.parse_u64(std.text.from_utf8_lossy(bytes[0..line]))?.to_u16() } catch {
+        std.Malformed { .. } => return no_reply("the app gave no reply"),
+        std.Overflow => return no_reply("the app gave no reply"),
+    }
+    let at: u64 = line + 1
+    let head: str = ""
+    while at < bytes.len() {
+        let end: u64 = std.bytes.find_byte(bytes.view_of(), at, bytes.len(), 10u8)
+        if end >= bytes.len() { break }
+        let one: str = std.text.from_utf8_lossy(bytes[at..end + 1])
+        at = end + 1
+        if one == "\r\n" { break }
+        head.push(one)
+    }
+    let body: Vec<u8> = []
+    for i in at..bytes.len() { body.push(bytes[i]) }
+    Reply { status, head, body, fault: "" }
+}
+
+/// Runs libraries in this process.
+pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock } {
+    let all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>> = std.sync.Shared.new_mutex<Vec<Hosted>>(Vec.new<Hosted>())
+    /// Held while a `main` sets up, when the process works in that app's folder.
+    let starting: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
+
+    fn open(shim: str) -> Option<str> { load_shim(shim) }
+
+    fn call(library: str, folder: str, request: [u8]) -> Reply {
+        if request.len() > MOST_REQUEST { return no_reply("the request is over the size a native app takes") }
+        let .Some(app) = take(all, folder) else { return no_reply("the app is busy") }
+        let why: Option<str> = match ready(mut app, library) {
+            .Some(why) => .Some(why),
+            .None => if app.running { .None } else { started(starting, mut app) },
+        }
+        if why is .Some(said) {
+            app.running = false
+            give_back(all, app)
+            return no_reply(said)
+        }
+        let mail: u64 = mailbox(app)
+        put_bytes(mail + REQUEST_AT, request)
+        put_at(mail + 16, request.len())
+        let answer: Reply = if enter(app) is .Some(why) {
+            // The next request starts the app again.
+            app.running = false
+            no_reply(why)
+        } else {
+            reply_of(mail)
+        }
+        give_back(all, app)
+        answer
+    }
+}

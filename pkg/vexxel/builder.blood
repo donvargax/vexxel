@@ -1,5 +1,5 @@
-/// A folder with a Blood app, turned into what the control door takes: a Wasm module and a name.
-/// A later runner that takes something else changes this file and the body `Door.deploy` sends.
+/// A folder with a Blood app, turned into what the control door takes: a name, and a Wasm module
+/// or, for a native app, its source, which the server builds.
 namespace vexxel
 
 pub struct Built { pub app: str, pub artifact: Vec<u8> }
@@ -7,6 +7,10 @@ pub struct Built { pub app: str, pub artifact: Vec<u8> }
 pub service Builder {
     /// The package's own name, and the module built from it.
     fn build(folder: str) -> Built fails { Refused }
+    /// The package's own name, and its source files as a native app's module.
+    fn pack(folder: str) -> Built fails { Refused } {
+        fail refused("folder.invalid", "$folder cannot be packed as a native app", "", bdd.exitcode.USAGE)
+    }
 }
 
 /// Builds with the `blood` on `PATH`, leaving the module in the folder's `.blood/`.
@@ -46,6 +50,44 @@ pub layer BloodBuilder: Builder needs { std.sys.Env, std.sys.Fs, std.sys.Process
             }
         }
         Built { app: name, artifact }
+    }
+
+    /// Every `.blood` file under the folder, and no folder that starts with `.`, in the order of
+    /// their paths: the same source is the same version.
+    fn pack(folder: str) -> Built fails { Refused } {
+        try {
+            let manifest: str = std.sys.Fs.read_text(std.path.join(folder, "package.blood"))?
+            let .Some(name) = quoted(manifest, "name") else { fail incomplete(folder, "name") }
+            let paths: Vec<str> = []
+            let folders: Vec<str> = [""]
+            while !folders.is_empty() {
+                let under: str = try { folders.pop()? } catch { std.NotFound {} => break }
+                for entry in std.sys.Fs.list(std.path.join(folder, under))? {
+                    if entry.name.starts_with(".") { continue }
+                    let path: str = if under.is_empty() { entry.name.clone() } else { "$under/${entry.name}" }
+                    if entry.kind is std.sys.FileKind.Dir {
+                        folders.push(path)
+                    } else if path.ends_with(".blood") {
+                        paths.push(path)
+                    }
+                }
+            }
+            paths.sort()
+            let out: str = "//vexxel:native 1\n"
+            for path in paths {
+                let text: str = std.sys.Fs.read_text(std.path.join(folder, path))?
+                out.push("//vexxel:file ${text.len()} $path\n")
+                out.push(text)
+                out.push("\n")
+            }
+            Built { app: name, artifact: std.bytes.of_str(out) }
+        } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => {
+                fail refused("folder.invalid", "cannot read the Blood package in $folder",
+                    "Give the folder of a Blood package.", bdd.exitcode.USAGE)
+            },
+            _ => ?,
+        }
     }
 }
 

@@ -38,13 +38,15 @@ test "ID-DASH-01 Each app's requests and failures are on the page [in-process]" 
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_dash_01(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_dash_01(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -112,13 +114,15 @@ test "ID-DASH-02 Without Devour the apps are listed and their numbers are not [i
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_dash_02(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_dash_02(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -190,13 +194,15 @@ test "ID-DATA-01 Two apps read and write only their own data [in-process]" {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_data_01(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_data_01(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -320,13 +326,15 @@ test "ID-DATA-03 A deploy that adds a table and a column copies the file first a
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_data_03(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_data_03(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -402,13 +410,15 @@ test "ID-DATA-04 A rollback moves the code and leaves the data, and the earlier 
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_data_04(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_data_04(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -490,13 +500,15 @@ test "ID-DATA-05 A rollback to code that cannot read the data happens, and is to
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_data_05(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_data_05(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -588,13 +600,15 @@ test "ID-DATA-06 Older code promoted again after a rename, and rolled back from,
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_data_06(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_data_06(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -664,13 +678,15 @@ test "ID-DATA-07 A shape the database cannot take deploys nothing [in-process]" 
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_data_07(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_data_07(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -742,13 +758,15 @@ test "ID-LIMIT-01 An app that never ends is stopped, then refused while it owes 
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_limit_01(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_limit_01(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -818,13 +836,15 @@ test "ID-LIMIT-02 An app that asks for too much memory fails alone [in-process]"
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_limit_02(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_limit_02(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -867,6 +887,135 @@ test "ID-LIMIT-02 An app that asks for too much memory fails alone [binary]" {
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
+fn sc_id_native_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/native.feature:5: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/native.feature:6: \"hello\" is deployed to \"alpha\""
+    deployed_to("hello", "alpha")?
+    bdd_at = "pkg/vexxeld/features/native.feature:7: a native app that says \"one\" is deployed to \"web\""
+    native_deployed("one", "web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:8: \"/web/ana\" answers 200 with \"one ana\""
+    answers("/web/ana", 200, "one ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:9: \"/alpha/bo\" answers 200 with \"hi bo\""
+    answers("/alpha/bo", 200, "hi bo")?
+    bdd_at = "pkg/vexxeld/features/native.feature:10: a native app that says \"two\" is deployed to \"web\""
+    native_deployed("two", "web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:11: \"/web/ana\" answers 200 with \"two ana\""
+    answers("/web/ana", 200, "two ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:12: \"web\" has 2 deployments and serves its latest"
+    has_deployments("web", 2)?
+    bdd_at = "pkg/vexxeld/features/native.feature:13: a native app that does not build is refused for \"web\" with 400 \"module.invalid\""
+    native_refused("web", 400, "module.invalid")?
+    bdd_at = "pkg/vexxeld/features/native.feature:14: \"/web/ana\" answers 200 with \"two ana\""
+    answers("/web/ana", 200, "two ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:15: \"/web/boom\" answers 503 with \"the app's code trapped\""
+    answers("/web/boom", 503, "the app's code trapped")?
+    bdd_at = "pkg/vexxeld/features/native.feature:16: \"/alpha/bo\" answers 200 with \"hi bo\""
+    answers("/alpha/bo", 200, "hi bo")?
+    bdd_at = "pkg/vexxeld/features/native.feature:17: \"/web/ana\" answers 200 with \"two ana\""
+    answers("/web/ana", 200, "two ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:18: \"web\" is rolled back"
+    rolled_back("web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:19: \"/web/ana\" answers 200 with \"one ana\""
+    answers("/web/ana", 200, "one ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:20: \"/alpha/bo\" answers 200 with \"hi bo\""
+    answers("/alpha/bo", 200, "hi bo")?
+}
+
+@tag("id-native-01", "smoke", "only-in-process", "in-process")
+test "ID-NATIVE-01 A native app is deployed and rolled back beside a Wasm one [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_native_01(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_native_02(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/native.feature:24: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/native.feature:25: \"hello\" is deployed to \"alpha\""
+    deployed_to("hello", "alpha")?
+    bdd_at = "pkg/vexxeld/features/native.feature:26: a native app that says \"one\" is deployed to \"web\""
+    native_deployed("one", "web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:27: \"/web/ana\" answers 200 with \"one ana\""
+    answers("/web/ana", 200, "one ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:28: a native app that says \"two\" is deployed to \"web\""
+    native_deployed("two", "web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:29: \"/web/ana\" answers 200 with \"two ana\""
+    answers("/web/ana", 200, "two ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:30: \"web\" lists 2 deployments"
+    lists_deployments("web", 2)?
+    bdd_at = "pkg/vexxeld/features/native.feature:31: a native app that does not build is refused for \"web\" with 400 \"module.invalid\""
+    native_refused("web", 400, "module.invalid")?
+    bdd_at = "pkg/vexxeld/features/native.feature:32: \"/web/boom\" answers 503 with \"the app's code trapped\""
+    answers("/web/boom", 503, "the app's code trapped")?
+    bdd_at = "pkg/vexxeld/features/native.feature:33: \"/alpha/bo\" answers 200 with \"hi bo\""
+    answers("/alpha/bo", 200, "hi bo")?
+    bdd_at = "pkg/vexxeld/features/native.feature:34: \"/web/ana\" answers 200 with \"two ana\""
+    answers("/web/ana", 200, "two ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:35: \"web\" is rolled back"
+    rolled_back("web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:36: \"/web/ana\" answers 200 with \"one ana\""
+    answers("/web/ana", 200, "one ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:37: \"/alpha/bo\" answers 200 with \"hi bo\""
+    answers("/alpha/bo", 200, "hi bo")?
+}
+
+@tag("id-native-02", "only-binary", "linux", "native-compiler", "binary")
+test "ID-NATIVE-02 The server builds a native app from its source and serves it [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_native_02(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
 fn sc_id_serve_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/vexxeld/features/serve.feature:5: a running server"
     a_server()?
@@ -894,13 +1043,15 @@ test "ID-SERVE-01 Two apps in one server are told apart [in-process]" {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_serve_01(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_serve_01(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -974,13 +1125,15 @@ test "ID-DEPLOY-01 A rollback serves what was served before [in-process]" {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_deploy_01(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_deploy_01(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -1046,13 +1199,15 @@ test "ID-DEPLOY-02-r1 An act the server will not do says why [in-process]" {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_deploy_02_r1(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_deploy_02_r1(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -1118,13 +1273,15 @@ test "ID-DEPLOY-02-r2 An act the server will not do says why [in-process]" {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_deploy_02_r2(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_deploy_02_r2(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -1190,13 +1347,15 @@ test "ID-DEPLOY-02-r3 An act the server will not do says why [in-process]" {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_deploy_02_r3(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_deploy_02_r3(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -1262,13 +1421,15 @@ test "ID-DEPLOY-02-r4 An act the server will not do says why [in-process]" {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_deploy_02_r4(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_deploy_02_r4(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -1340,13 +1501,15 @@ test "ID-SIGNIN-01 Without the key, or with a wrong one, the control door gives 
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_signin_01(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_signin_01(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -1418,13 +1581,15 @@ test "ID-SIGNIN-02 A browser signs in, and its cookie only opens reading pages [
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_signin_02(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_signin_02(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -1498,13 +1663,15 @@ test "ID-SIGNIN-03 Replacing the key cuts off the old key and the open browser s
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_signin_03(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_signin_03(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -1706,13 +1873,15 @@ test "ID-TEL-01 Logs and traces [in-process]" {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_tel_01(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_tel_01(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }
@@ -1790,13 +1959,15 @@ test "ID-TEL-02 Counters [in-process]" {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
                         provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
-                            provide { apps.WasmRunner } {
-                                provide { InProcess(buf, guests) } {
-                                    let bdd_at: str = ""
-                                    try { sc_id_tel_02(mut bdd_at)? } catch {
-                                        bdd.Failed { msg } => {
-                                            bdd_failure = "$bdd_at: $msg"
-                                            let _ = dbg(bdd_failure.clone())
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_tel_02(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
                                         }
                                     }
                                 }

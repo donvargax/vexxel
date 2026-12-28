@@ -17,7 +17,7 @@ priv fn shape_of(version: u64) -> str {
 }
 
 priv layer Shapes: Runner {
-    fn check(_module: [u8]) -> Option<str> { .None }
+    fn check(_app: str, _module: [u8]) -> Option<str> { .None }
     fn stores(_module: [u8]) -> bool { true }
     fn run(module: [u8], _path: str, _bounds: Bounds) -> Ran {
         Ran { code: 0, body: std.bytes.of_str(shape_of((module[0] - 48).to_u64())), fault: "", fuel: 0, memory: 0 }

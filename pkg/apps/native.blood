@@ -1,0 +1,234 @@
+/// Native apps: a second kind of module, kept, deployed and rolled back as a Wasm one is. The
+/// module is the source of an ordinary `http.App` package, unchanged, behind a marker line. A
+/// deploy builds it into a library of its own, `DATA/apps/APP/native/ID.so`, against the standard
+/// library and packages that `native/build.sh` patched, where `http.serve` takes its requests
+/// from the server (`host.blood`). So the app's own `main` does its set-up once.
+///
+/// The server adds one file to the package, an export that calls `main`, and one manifest line.
+///
+/// The module: the marker, then per file `//vexxel:file BYTES PATH`, a newline, the bytes and a
+/// newline.
+namespace apps
+
+priv const MARK: str = "//vexxel:native 1\n"
+priv const FILE_MARK: str = "//vexxel:file "
+
+/// Whether a module is a native app's source.
+pub fn is_native(module: [u8]) -> bool {
+    let mark: Vec<u8> = std.bytes.of_str(MARK)
+    if module.len() < mark.len() { return false }
+    for i in 0..mark.len() { if module[i] != mark[i] { return false } }
+    true
+}
+
+pub struct SourceFile { pub path: str, pub text: str }
+
+/// The files of a native module; `.None` when it is not written as one.
+pub fn files_of(module: [u8]) -> Option<Vec<SourceFile>> {
+    if !is_native(module) { return .None }
+    let files: Vec<SourceFile> = []
+    let at: u64 = MARK.len()
+    while at < module.len() {
+        let end: u64 = std.bytes.find_byte(module, at, module.len(), 10u8)
+        if end >= module.len() { return .None }
+        let head: str = std.text.from_utf8_lossy(module[at..end])
+        if !head.starts_with(FILE_MARK) { return .None }
+        let words: Vec<str> = []
+        let named: str = head[FILE_MARK.len()..head.len()].clone()
+        for word: str in std.text.split(named, " ") { words.push(word.clone()) }
+        if words.len() != 2 || words[1].is_empty() { return .None }
+        let size: u64 = std.num.parse_u64(words[0]) catch {
+            std.Malformed { .. } => return .None,
+            std.Overflow => return .None,
+        }
+        let start: u64 = end + 1
+        if size > module.len() || start + size >= module.len() { return .None }
+        files.push(SourceFile { path: words[1].clone(), text: std.text.from_utf8_lossy(module[start..start + size]) })
+        at = start + size + 1
+    }
+    .Some(files)
+}
+
+/// What a native app answered. `head` is the reply's header lines, each ending in `\r\n`.
+pub struct Reply {
+    pub status: u16,
+    pub head: str,
+    pub body: Vec<u8>,
+    /// Why there is no answer; empty when the app gave one.
+    pub fault: str,
+}
+
+pub fn no_reply(fault: str) -> Reply { Reply { status: 0, head: "", body: [], fault: fault.clone() } }
+
+pub shareable service NativeCompiler {
+    /// Builds the module's source into a library at `library`; why not, when it could not.
+    fn build(module: [u8], library: str) -> Option<str>
+}
+
+pub shareable service NativeHost {
+    /// Makes ready to run libraries, with the shim at `shim`; why not, when it could not.
+    fn open(_shim: str) -> Option<str> { .None }
+    /// One HTTP/1.1 request for the version whose library is `library`; `folder` is the app's own,
+    /// where its `main` runs.
+    fn call(library: str, folder: str, request: [u8]) -> Reply
+}
+
+priv fn library_of(data: str, app: str, id: str) -> str { "${app_dir(data, app)}/native/$id.so" }
+
+/// Runs Wasm modules as `WasmRunner` does, and native ones through `NativeCompiler` and
+/// `NativeHost`. `data` is the server's data folder.
+pub layer NativeRunner(data: str): Runner needs { NativeCompiler, NativeHost, std.sys.Fs, std.sys.Clock, std.Log } {
+    fn check(app: str, module: [u8]) -> Option<str> {
+        if !is_native(module) { return wasm_check(module) }
+        if files_of(module) is .None { return .Some("the app's source is not packed as this server takes it") }
+        let library: str = library_of(data, app, hex(module))
+        try {
+            // A version is built once: the same source is the same library.
+            if std.sys.Fs.exists(library)? { return .None }
+            std.sys.Fs.make_dir_all("${app_dir(data, app)}/native")?
+        } catch { std.sys.IoError { .. } => return .Some("the server's storage failed") }
+        NativeCompiler.build(module, library)
+    }
+
+    /// A native app keeps its own tables: its `main` sets them up.
+    fn stores(module: [u8]) -> bool {
+        if is_native(module) { return false }
+        wasm_stores(module)
+    }
+
+    fn run(module: [u8], path: str, bounds: Bounds) -> Ran {
+        if !is_native(module) { return wasm_run(module, path, bounds) }
+        Ran { code: 0, body: [], fault: "a native app takes a whole request", fuel: 0, memory: 0 }
+    }
+
+    fn answer(module: [u8], request: [u8], bounds: Bounds) -> Reply {
+        let folder: str = "${app_dir(data, bounds.app)}/files"
+        try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { .. } => return no_reply("the app's storage failed") }
+        NativeHost.call(library_of(data, bounds.app, hex(module)), folder, request)
+    }
+}
+
+/// Builds with the native compiler in `toolchain`, under `data`/native. Both are absolute paths.
+/// `env` is what the compiler runs with, but for Blood's own variables. An app's packages are the
+/// ones in `toolchain`/repo, so a build needs no network.
+pub layer PatchedCompiler(toolchain: str, data: str, env: Vec<str>): NativeCompiler needs { std.sys.Fs, std.sys.Process } {
+    fn build(module: [u8], library: str) -> Option<str> {
+        let .Some(files) = files_of(module) else { return .Some("the app's source is not packed as this server takes it") }
+        try {
+            // Without the pass beside it the compiler builds every app as a plain call, silently.
+            if !std.sys.Fs.exists("$toolchain/blood_suspend.so")? { return .Some("the server's native compiler has lost blood_suspend.so") }
+            // A folder and a compiler database of its own: a database belongs to the workspace that
+            // made it, and a build elsewhere with it compiles that workspace's source instead.
+            let work: str = "$data/native/build/${hex(module)}"
+            clear(work)
+            defer clear(work)
+            std.sys.Fs.make_dir_all("$work/app")?
+            // Copies, not links: the compiler takes no linked package.
+            let copy: std.sys.Command = std.sys.command("cp")
+            for arg in ["-R", "$toolchain/repo/std", "$toolchain/repo/pkg", "$work"] { copy.args.push(arg.clone()) }
+            let copied: std.sys.Output = std.sys.Process.run_status(copy)?
+            if copied.status != .Code(0) { return .Some("the server could not build: ${copied.stderr}") }
+            std.sys.write_text("$work/package.blood", std.sys.Fs.read_text("$toolchain/repo/package.blood")?)?
+            std.sys.write_text("$work/workspace.blood", "Workspace { members: [\"std\", \"pkg/**\", \"app\"] }\n")?
+            if lay_out(work, files)? is .Some(why) { return .Some(why) }
+            let own: Vec<str> = []
+            for line in env { if !line.starts_with("BLOOD_") { own.push(line.clone()) } }
+            own.push("BLOOD_CACHE_DIR=$data/native/cache")
+            own.push("BLOOD_TOOLCHAIN=local")
+            let command: std.sys.Command = std.sys.command("$toolchain/blood")
+            for arg in ["--db", "$work/db", "build", "app", "--emit", "cdylib", "--release", "-o", "$library.new"] { command.args.push(arg.clone()) }
+            command.cwd = work.clone()
+            command.env = .Some(own)
+            let out: std.sys.Output = std.sys.Process.run_status(command)?
+            if out.status != .Code(0) { return .Some("blood build failed:\n${out.stderr}${out.stdout}") }
+            std.sys.Fs.rename("$library.new", library)?
+            .None
+        } catch {
+            std.sys.IoError { path, .. } => .Some("the server could not build: cannot use $path"),
+            std.Malformed { .. } => .Some("the server could not build: a file is not text"),
+        }
+    }
+}
+
+/// A build's folder; one that cannot be removed only takes room.
+priv fn clear(work: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree(work) ?? ()
+}
+
+/// Writes the package under `work`/app with what the server adds; why not, when it cannot.
+priv fn lay_out(work: str, files: Vec<SourceFile>) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let manifest: str = ""
+    for f in files {
+        if f.path == "package.blood" { manifest = f.text.clone() }
+    }
+    let .Some(entry) = quoted_field(manifest, "entry") else { return .Some("the app's package.blood names no entry") }
+    if !entry.ends_with(".main") { return .Some("the app's entry is not a `main`") }
+    if manifest.contains("ffi:") { return .Some("the app's package declares ffi, which is not supported yet") }
+    let source_root: str = quoted_field(manifest, "src") ?? "."
+    let space: str = entry[0..entry.len() - ".main".len()].clone()
+    let marked: bool = false
+    for f in files {
+        let text: str = f.text.clone()
+        if f.path == "package.blood" { text = with_export_allowed(manifest) }
+        if in_namespace(text, space) && with_main_kept(text) is .Some(kept) {
+            text = kept
+            marked = true
+        }
+        let full: str = "$work/app/${f.path}"
+        std.sys.Fs.make_dir_all(std.path.parent(full) ?? "$work/app")?
+        std.sys.write_text(full, text)?
+    }
+    if !marked { return .Some("the app's `main` was not found in $space") }
+    let export: str = "namespace $space\n\n@export(\"t_start\")\nfn t_start() -> u32 {\n    provide { std.sys.Host } { main().to_u32() }\n}\n"
+    std.sys.write_text("$work/app/$source_root/vexxel.blood", export)?
+    .None
+}
+
+/// Whether a source file is in namespace `space`.
+priv fn in_namespace(text: str, space: str) -> bool {
+    for line in text.split("\n") {
+        if line.trim() == "namespace $space" { return true }
+    }
+    false
+}
+
+/// The file with its `main` kept out of the server's export; none when it has no `main`. Inlined
+/// there, a small app's `http.serve` would be the call the export waits on, a shape the link pass
+/// cannot suspend.
+priv fn with_main_kept(text: str) -> Option<str> {
+    let out: Vec<str> = []
+    let found: bool = false
+    for line in text.split("\n") {
+        if line.starts_with("fn main(") || line.starts_with("pub fn main(") {
+            out.push("@inline(never)")
+            found = true
+        }
+        out.push(line.clone())
+    }
+    if found { .Some(std.text.join(out, "\n")) } else { .None }
+}
+
+/// The manifest with the server's export allowed: one line after its `name`.
+priv fn with_export_allowed(manifest: str) -> str {
+    let out: Vec<str> = []
+    let added: bool = false
+    for line in manifest.split("\n") {
+        out.push(line.clone())
+        if !added && line.trim().starts_with("name:") {
+            out.push("    ffi: Ffi { symbols: [\"t_*\"] }")
+            added = true
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+/// The text of the manifest's first `field: "..."` at the start of a line.
+priv fn quoted_field(manifest: str, field: str) -> Option<str> {
+    for line in manifest.split("\n") {
+        if line.trim().starts_with("$field:") {
+            let parts: Vec<str> = line.split("\"")
+            if parts.len() >= 3 { return .Some(parts[1].clone()) }
+        }
+    }
+    .None
+}

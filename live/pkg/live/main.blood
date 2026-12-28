@@ -37,14 +37,15 @@ priv fn absolute(path: str) -> str needs { std.sys.FsSys, std.sys.Stdio } {
 pub fn main() -> u8 {
     let args: Vec<str> = provide { std.sys.Host } { std.os.args() }
     let (rest, compiler, data) = split_args(args)
-    provide {
+    provide { std.Unsafe } { provide {
         std.sys.Host,
         std.sys.FsSys,
         std.tasks.Tasks = std.tasks.PoolTasks,
         http.DnsLookup,
         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        apps.Native,
         Pipe,
-    } {
+    } { provide { apps.LoadedHost } {
         if rest.is_empty() || rest[0] != "serve" { return provide { vexxeld.NoSource } { vexxeld.start(rest) } }
         if compiler.is_empty() || data.is_empty() {
             std.sys.Stdio.eprintln("vexxeld-live: serve needs --data DIR and --compiler PATH, then takes vexxeld's options")
@@ -59,5 +60,5 @@ pub fn main() -> u8 {
         }
         std.sys.Stdio.eprintln("vexxeld-live: the compiler is ready")
         provide { LiveSource(fd, run.clone()) } { vexxeld.start(rest) }
-    }
+    } } }
 }

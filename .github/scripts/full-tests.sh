@@ -26,4 +26,6 @@ bash "$(dirname "$0")/build-guests.sh" "$guests"
 devour=$(bash "$(dirname "$0")/fetch-devour.sh" "${DEVOUR_DIR:-$bins/devour}")
 if command -v cygpath >/dev/null; then guests=$(cygpath -m "$guests"); fi
 export GUESTS_DIR=$guests DEVOUR_BIN=$devour
+# The scenarios that build native apps need the compiler of native/build.sh, in NATIVE_DIR.
+[ -n "${NATIVE_DIR:-}" ] || skip+=(--skip-tag native-compiler)
 blood test ${skip[@]+"${skip[@]}"}

@@ -72,7 +72,7 @@ pub fn rollback(site: Site, app: str) -> http.Response needs { apps.Gate, std.Lo
 
 /// What the server answers when a request cannot reach the guest, and what the guest said when it
 /// does. Counts the request for the app.
-priv fn run_app(site: Site, app: str, path: str) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+priv fn run_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let limits: apps.Limits = apps.limits_of(site.limits, app)
     let verdict: apps.Verdict = apps.Meter.enter(app, limits, std.sys.Clock.now())
     if verdict != .In {
@@ -93,8 +93,12 @@ priv fn run_app(site: Site, app: str, path: str) -> http.Response needs { apps.R
         std.Log.log(.Error, app, "the deployment does not match its name", [std.log.Field.Str("deployment", id[0..12].clone())])
         return http.Response.text(503, "the deployment does not match its name\n")
     }
+    let bounds: apps.Bounds = apps.Bounds { app: app.clone(), deployment: id[0..12].clone(), limits, kv_dir: apps.kv_dir(site.data, app), data_file: apps.data_file(site.data, app) }
+    if apps.is_native(module) { return run_native(app, id, path, module, request, bounds, started) }
+    // A Wasm guest is given a path only, so it is only read from.
+    if !get { return problem(405, "method.not-allowed", "this app is only read with GET") }
     let span = std.Log.span_at(.Info, app, .None, "guest.run")
-    let ran: apps.Ran = apps.Runner.run(module, path, apps.Bounds { app: app.clone(), deployment: id[0..12].clone(), limits, kv_dir: apps.kv_dir(site.data, app), data_file: apps.data_file(site.data, app) })
+    let ran: apps.Ran = apps.Runner.run(module, path, bounds)
     used = ran.fuel
     let failed: bool = !ran.fault.is_empty() || ran.code != 0
     span.end_with(if failed { .Error } else { .Unset }, [std.log.Field.Str("deployment", id[0..12].clone()), std.log.Field.Uint("fuel", ran.fuel), std.log.Field.Uint("exit_code", ran.code.to_u64())])
@@ -106,12 +110,39 @@ priv fn run_app(site: Site, app: str, path: str) -> http.Response needs { apps.R
     http.Response.bytes(if ran.code == 0 { 200 } else { 500 }, ran.body.clone()).with_header("x-deployment", id)
 }
 
+/// A native app's answer, with its own status and headers.
+priv fn run_native(app: str, id: str, path: str, module: Vec<u8>, request: Vec<u8>, bounds: apps.Bounds, started: u64) -> http.Response needs { apps.Runner, Stats, std.Log, std.sys.Clock } {
+    let span = std.Log.span_at(.Info, app, .None, "app.run")
+    let got: apps.Reply = apps.Runner.answer(module, request.view_of(), bounds)
+    let failed: bool = !got.fault.is_empty()
+    span.end_with(if failed { .Error } else { .Unset }, [std.log.Field.Str("deployment", id[0..12].clone())])
+    Stats.request(app, failed, 0, std.sys.Clock.now() - started, 0)
+    if failed {
+        std.Log.log(.Error, app, "stopped: ${got.fault}", [std.log.Field.Str("path", path.clone())])
+        return http.Response.text(503, "${got.fault}\n")
+    }
+    // The app's own header lines, repeated ones too, and its content type or none.
+    let res: http.Response = http.Response.bytes(got.status, got.body.clone())
+    res.content_type = ""
+    let lines: Vec<str> = []
+    for line in std.text.split(got.head, "\r\n") {
+        if line.is_empty() { continue }
+        if line.lower().starts_with("content-type:") {
+            res.content_type = line["content-type:".len()..line.len()].trim().clone()
+        } else {
+            lines.push("$line\r\n")
+        }
+    }
+    res.headers = std.text.join(lines, "")
+    res.with_header("x-deployment", id)
+}
+
 /// One public request inside its app's root span. A name that serves nothing leaves no trace.
-pub fn serve_app(site: Site, app: str, path: str) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+pub fn serve_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     try {
         if apps.history_of(site.data, app)?.ids.is_empty() { return problem(404, "app.unknown", "no app named $app") }
         let span = std.Log.span_at(.Info, app, .None, "GET /$app/$path")
-        let res: http.Response = try { run_app(site, app, path)? } catch {
+        let res: http.Response = try { run_app(site, app, path, get, request)? } catch {
             std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => {
                 std.Log.log(.Error, app, "the server could not read the app", [])
                 problem(503, "server.io", "the server could not read the app")
@@ -209,10 +240,47 @@ pub layer Control(site: Site): http.Exchange needs { Source, apps.Runner, apps.G
     }
 }
 
+/// The request as a native app is given it: its own path without the app's name, the headers, and
+/// the whole body under its length.
+priv fn forwarded(req: http.Request, app: str) -> Vec<u8> {
+    let rx: [u8] = req.rx.view_of()
+    let out: str = ""
+    let at: u64 = 0
+    let first: bool = true
+    while at < rx.len() {
+        let end: u64 = std.bytes.find_byte(rx, at, rx.len(), 10u8)
+        if end >= rx.len() { break }
+        let line: str = std.text.from_utf8_lossy(rx[at..end + 1])
+        at = end + 1
+        if first {
+            out.push(without_app(line, app))
+            first = false
+            continue
+        }
+        if line == "\r\n" { break }
+        let lower: str = line.lower()
+        if !lower.starts_with("content-length:") && !lower.starts_with("transfer-encoding:") { out.push(line) }
+    }
+    out.push("Content-Length: ${req.body_bytes().len()}\r\n\r\n")
+    let bytes: Vec<u8> = std.bytes.of_str(out)
+    for b in req.body_bytes() { bytes.push(b) }
+    bytes
+}
+
+/// `GET /APP/x?q HTTP/1.1` as `GET /x?q HTTP/1.1`.
+priv fn without_app(line: str, app: str) -> str {
+    let parts: Vec<str> = []
+    for part in std.text.split(line, " ") { parts.push(part.clone()) }
+    if parts.len() != 3 || !parts[1].starts_with("/$app") { return line.clone() }
+    let rest: str = parts[1][app.len() + 1..parts[1].len()].clone()
+    if !rest.starts_with("/") { rest = "/$rest" }
+    "${parts[0]} $rest ${parts[2]}"
+}
+
 priv fn app_request(site: Site, mut req: http.Request) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     let app: str = req.param(0) ?? ""
     let path: str = req.param(1) ?? ""
-    serve_app(site, app, path)
+    serve_app(site, app, path, req.head.method is http.Method.Get, forwarded(req, app))
 }
 
 /// Public requests on a worker thread.
@@ -226,6 +294,12 @@ pub layer Public(site: Site): http.Exchange needs { apps.Runner, apps.Gate, apps
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, "/{app}", 0, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
         b.add_with_plan(.Get, "/{app}/*path", 1, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
+        // Writes are for native apps.
+        let writes: [http.Method; 5] = [.Post, .Put, .Patch, .Delete, .Options]
+        for i in 0u64..5 {
+            b.add_with_plan(writes[i], "/{app}", 2 + 2 * i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(60000) })?
+            b.add_with_plan(writes[i], "/{app}/*path", 3 + 2 * i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(60000) })?
+        }
     }
 
     /// Reached only without a worker lane, as in tests.

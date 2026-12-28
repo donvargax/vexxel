@@ -516,6 +516,10 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
 
     fn start(collector: bool) fails { bdd.Failed } {
         let args: Vec<str> = []
+        if std.sys.Env.var("NATIVE_DIR") is .Some(dir) {
+            args.push("--native")
+            args.push(dir.clone())
+        }
         try {
             if collector {
                 if devour.is_empty() { fail bdd.Failed { msg: "DEVOUR_BIN is not set" } }
@@ -697,6 +701,101 @@ priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, ro
     }
 }
 
+/// Stands in for the native compiler: a library is the module. A source with `{ 1 }` does not build.
+pub layer FakeCompiler: apps.NativeCompiler needs { std.sys.Fs } {
+    fn build(module: [u8], library: str) -> Option<str> {
+        if std.text.from_utf8_lossy(module).contains("{ 1 }") { return .Some("blood build failed: expected `str`") }
+        try { std.sys.Fs.write(library, module.to_vec())? } catch { std.sys.IoError { .. } => return .Some("cannot write the library") }
+        .None
+    }
+}
+
+/// Stands in for where libraries run: it answers what the library it is routed to says and the
+/// path it was asked, and traps on `/boom` as the real app of these scenarios does.
+pub layer FakeHost: apps.NativeHost needs { std.sys.Fs } {
+    fn call(library: str, _folder: str, request: [u8]) -> apps.Reply {
+        let says: str = ""
+        try {
+            for line in std.sys.Fs.read_text(library)?.split("\n") {
+                if line.starts_with("// says ") { says = line["// says ".len()..line.len()].clone() }
+            }
+        } catch { std.sys.IoError { .. } | std.Malformed { .. } => { return apps.no_reply("no library") } }
+        let words: Vec<str> = std.text.from_utf8_lossy(request).split(" ")
+        let asked: str = if words.len() > 1 { words[1].clone() } else { "" }
+        if asked == "/boom" { return apps.no_reply("the app's code trapped") }
+        let name: str = if asked.starts_with("/") { asked[1..asked.len()].clone() } else { asked }
+        apps.Reply { status: 200, head: "Content-Type: text/plain\r\n", body: std.bytes.of_str("$says $name"), fault: "" }
+    }
+}
+
+priv const NATIVE_PACKAGE: str = r###"Package {
+    name: "web"
+    src: "."
+    entry: "demo.web.main"
+    deps: [
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}
+"###
+
+/// The app of the native scenarios, after its `says` line and `page`: it answers `GET /NAME`
+/// with what it says and the name, and reads past the end of a list for `boom`.
+priv const NATIVE_MAIN: str = r###"
+pub layer Web: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_endpoint(http.get_route("/{name}"), 0u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {
+            return res
+        }
+        let name: str = req.param(0u64) ?? ""
+        if name == "boom" {
+            let none: Vec<u8> = []
+            let _ = none[name.len()]
+        }
+        let said: str = page()
+        http.Response.text(200u16, move "$said $name")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { Web } {
+            try {
+                http.serve(3000)?
+                0u8
+            } catch { _ => 1u8 }
+        }
+    }
+}
+"###
+
+/// A native app's module: its package file and one source file.
+priv fn native_source(says: str, body: str) -> Vec<u8> {
+    let main: str = "namespace demo.web\n\n// says $says\nfn page() -> str $body\n$NATIVE_MAIN"
+    std.bytes.of_str("//vexxel:native 1\n//vexxel:file ${NATIVE_PACKAGE.len()} package.blood\n$NATIVE_PACKAGE\n//vexxel:file ${main.len()} main.blood\n$main\n")
+}
+
+/// @step a native app that says {string} is deployed to {string}
+pub fn native_deployed(says: str, app: str) needs { Driver } fails { bdd.Failed } {
+    let source: Vec<u8> = native_source(says, "{ \"$says\" }")
+    let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
+    bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
+}
+
+/// @step a native app that does not build is refused for {string} with {int} {string}
+pub fn native_refused(app: str, status: u64, rule: str) needs { Driver } fails { bdd.Failed } {
+    refused_with(Driver.send(true, true, "/control/apps/$app/deploy", native_source("never", "{ 1 }"))?, status, rule)?
+}
+
+/// @step {string} lists {int} deployments
+pub fn lists_deployments(app: str, count: u64) needs { Driver } fails { bdd.Failed } {
+    let (history, _) = listed(app)?
+    bdd.expect_eq("deployments of $app", history.len(), count)?
+}
+
 // @driver in-process
 // provide { std.sys.Host }
 // let guests: Map<str, Vec<u8>> = all_guests()?
@@ -706,7 +805,8 @@ priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, ro
 // provide { SeededIds }
 // provide { log.Ring(buf) }
 // provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) }
-// provide { apps.WasmRunner }
+// provide { FakeCompiler, FakeHost }
+// provide { apps.NativeRunner("/data") }
 // provide { InProcess(buf, guests) }
 // @end
 

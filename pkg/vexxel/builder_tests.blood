@@ -1,0 +1,20 @@
+/// Example test: only a real folder shows what `BloodBuilder` reads of it, and the command's
+/// scenarios replace the builder.
+namespace vexxel
+
+@tag("smoke")
+test "a native app's module is its package's Blood files, unchanged and in order" {
+    provide { std.sys.Host } {
+        let dir: std.test.TempDir = temp_dir()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.write_text(std.path.join(dir.path(), "package.blood"), "Package {\n    name: \"greet\"\n}\n")?
+        std.sys.Fs.make_dir_all(std.path.join(dir.path(), "src"))?
+        std.sys.write_text(std.path.join(dir.path(), "src/main.blood"), "pub fn main() -> u8 { 0 }\n")?
+        std.sys.write_text(std.path.join(dir.path(), "README.md"), "not sent\n")?
+        provide { BloodBuilder } {
+            let built: Built = Builder.pack(dir.path())?
+            assert built.app == "greet"
+            assert std.text.from_utf8_lossy(built.artifact.view_of()) == "//vexxel:native 1\n//vexxel:file 30 package.blood\nPackage {\n    name: \"greet\"\n}\n\n//vexxel:file 26 src/main.blood\npub fn main() -> u8 { 0 }\n\n"
+        }
+    }
+}
