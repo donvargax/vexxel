@@ -17,6 +17,10 @@ FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e79042
 COPY --from=build /out/vexxeld /out/devour /usr/local/bin/
 COPY --from=build /out/hello.wasm /usr/share/vexxel/
 COPY docker/entrypoint.sh /usr/local/bin/vexxel-entrypoint
+# The server and Devour run as this user, not root. A new named volume takes /data's owner from here.
+# The chmod: a checkout made under a strict umask would leave the script readable by root alone.
+RUN chmod 755 /usr/local/bin/vexxel-entrypoint && mkdir /data && chown 10001:10001 /data
+USER 10001:10001
 VOLUME /data
 EXPOSE 8080 8081
 ENTRYPOINT ["vexxel-entrypoint"]

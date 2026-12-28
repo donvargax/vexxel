@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs the README's quick start as written, then checks that the sample app answers, that the
+# Runs the README's quick start as written, then checks that the sample app answers, that no
+# process in the container runs as root, that Devour holds the app's log, that the
 # control door wants the key, and that the server never wrote the key to its log. It takes the
 # names, ports and volume the quick start uses, and stops before doing anything when the container,
 # the volume or hello.wasm is already there: what it removes at the end is what it made.
@@ -30,6 +31,22 @@ TMPDIR=$scratch bash -euvo pipefail -c "$quickstart"
 answer=$(curl -sS -o - -w '\n%{http_code}' "http://127.0.0.1:${VEXXEL_PORT:-8080}/hello")
 echo "GET /hello: $answer"
 [ "$answer" = $'hi\n200' ]
+# Every process in the container, by its real, effective, saved and file system user: none is root.
+processes=$(docker exec vexxel bash -c 'for p in /proc/[0-9]*; do
+    uid=$(sed -n "s/^Uid:[[:space:]]*//p" "$p/status" 2>/dev/null | tr "\t" " ")
+    cmd=$(tr "\0" " " 2>/dev/null < "$p/cmdline")
+    if [ -n "$uid" ]; then echo "uid $uid: $cmd"; fi
+done')
+echo "$processes"
+for wanted in 'devour serve' 'devour web' 'vexxeld serve'; do
+    grep -qF ": $wanted " <<< "$processes" || { echo "not running: $wanted" >&2; exit 1; }
+done
+if grep -qE '^uid ([0-9]+ )*0[ :]' <<< "$processes"; then echo "a process runs as root" >&2; exit 1; fi
+echo "no process runs as root"
+logs=$(docker exec vexxel devour logs --data-dir /data/devour --service hello)
+echo "$logs"
+grep -qw hi <<< "$logs" || { echo "Devour does not hold the sample app's log" >&2; exit 1; }
+echo "Devour holds the sample app's log"
 control="127.0.0.1:${VEXXEL_CONTROL_PORT:-8081}"
 docker cp vexxel:/data/vexxel/tls/ca.pem "$scratch/ca.pem"
 docker cp vexxel:/data/vexxel/key "$scratch/key"
