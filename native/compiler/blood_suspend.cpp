@@ -364,7 +364,10 @@ struct Builder {
     Type *RetTy = C->getType();
     const DataLayout &DL = M.getDataLayout();
     IRBuilder<> B(Cx);
+    // A library built with symbols needs a location on every call put into a function that has one.
+    DebugLoc Where = C->getDebugLoc();
     BasicBlock *Tail = splitOpen(B, C);
+    B.SetCurrentDebugLocation(Where);
     BasicBlock *Head = B.GetInsertBlock();
     BasicBlock *Start = BasicBlock::Create(Cx, "sm.start", E, Tail);
     BasicBlock *Again = BasicBlock::Create(Cx, "sm.again", E, Tail);
