@@ -18,7 +18,8 @@ BLOOD_SRC=../blood-v0.0.25 STOCK=~/.blood/toolchains/v0.0.25 sh live/compiler/bu
 # The server with the live way, with the stock compiler. DIR is any scratch folder.
 sh live/workspace.sh DIR build live.main --release -o ../vexxeld-live
 # Serve: vexxeld's own options, and the compiler.
-DIR/vexxeld-live serve --data ./data --compiler ~/live-compiler/blood
+data=${TMPDIR:-/tmp}/vexxel-server   # outside the checkout: it holds the key
+DIR/vexxeld-live serve --data "$data" --compiler ~/live-compiler/blood
 ```
 
 The server also needs what a Wasm build needs: `clang` and `wasm-ld`.
@@ -31,11 +32,12 @@ a Blood workspace cannot hold folders outside its own. Run it again after an edi
 Every act is `POST /control/more/{op}` on the control door, over HTTPS with the shared key
 (`Authorization: Bearer ...`, the key is in `DATA/key`).
 
-From the repository's folder, with a server started as above on `./data`:
+From the repository's folder, with a server started as above:
 
 ```sh
-{ printf 'Authorization: Bearer '; cat data/key; } > data/header
-live() { curl --cacert data/tls/ca.pem -H @data/header --data-binary "$2" "https://127.0.0.1:8081/control/more/$1"; }
+data=${TMPDIR:-/tmp}/vexxel-server
+{ printf 'Authorization: Bearer '; cat "$data/key"; } > "$data/header"
+live() { curl --cacert "$data/tls/ca.pem" -H @"$data/header" --data-binary "$2" "https://127.0.0.1:8081/control/more/$1"; }
 live import '{"app":"","file":"","label":"","dir":"'"$PWD"'/live/examples/greet"}'
 live deploy '{"app":"greet","file":"","label":"","dir":""}'
 change='{"base":"","targets":["greetcore"],"ops":[{"kind":"update","file":"greetcore/text.blood","label":"pub fn greeting","after":"","text":"pub fn greeting() -> str { \"hello there, \" }\n"}]}'
