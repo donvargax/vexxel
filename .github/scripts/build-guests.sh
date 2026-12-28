@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the sample app and the scenarios' guests to Wasm, into the folder given: the scenarios
-# read them from GUESTS_DIR. No program is run, so the fake tests may use it too.
+# read them from GUESTS_DIR.
 set -euo pipefail
 out=${1:?usage: build-guests.sh FOLDER}
 mkdir -p "$out"

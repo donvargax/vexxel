@@ -1,6 +1,8 @@
 /// The Vexxel server. `vexxeld serve --data DIR [...]` opens the two doors of `server.blood` and,
 /// with `--devour`, sends telemetry there. Scenarios in `features/` run it in this process and
-/// built; `steps_tests.blood` is their steps and drivers.
+/// built; `steps_tests.blood` is their steps and drivers. They need the guests of
+/// `.github/scripts/build-guests.sh` in `GUESTS_DIR`, the program in `VEXXELD_BIN` and, for the
+/// telemetry ones, the Devour of `.github/scripts/fetch-devour.sh` in `DEVOUR_BIN`.
 namespace vexxeld
 
 priv const USAGE: str = "usage: vexxeld serve --data DIR [options]\n\n  --data DIR           where apps and their storage are kept\n  --public HOST:PORT   the apps' door (127.0.0.1:8080)\n  --control HOST:PORT  deploys, rollbacks, listing and /metrics; asks for no key (127.0.0.1:8081)\n  --devour URL         send logs and traces to the OTLP/HTTP collector there\n  --limits FILE        JSON with each app's limits\n\nHOST is an IPv4 address. Port 0 takes a free one.\nExit codes: 0 stopped, 1 could not serve, 80 a bad command line.\n\nexample: vexxeld serve --data ./data --devour http://127.0.0.1:4318"
