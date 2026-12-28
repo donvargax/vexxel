@@ -10,7 +10,9 @@ keep [its own data](#an-apps-data) in SQLite. Do not run it where it matters: se
 ## Quick start
 
 You need Docker on x86-64 Linux, `curl`, a POSIX shell and a checkout of this repository. No image is published, so you build it
-yourself; Blood does not need to be installed. From the repository's folder:
+yourself; Blood does not need to be installed. The first build also builds Vexxel's own compiler from
+Blood's source, which needs about 8 GiB of memory and takes many minutes; later builds reuse it.
+From the repository's folder:
 
 The quick start uses ports 8080 and 8081 on `127.0.0.1`. If either is taken, pick others first, for
 example `export VEXXEL_PORT=18080 VEXXEL_CONTROL_PORT=18081`, and use them wherever this page names
@@ -44,6 +46,30 @@ echo "dashboard: https://127.0.0.1:$control/ (the key is in $keep/key)"
 ```
 
 The app answers `200` with the body `hi`.
+
+### Change an app the live way
+
+The image also holds a second way to run an app: its code is kept in a store inside the server, and
+you change one definition at a time ([the live way](live/README.md)). In the same shell, import the
+sample that comes with the image, deploy it, and replace one function:
+
+<!-- live-quick-start -->
+```sh
+live() { curl -sS --cacert "$keep/ca.pem" -H @"$keep/header" --data-binary "$2" "https://127.0.0.1:$control/control/more/$1"; echo; }
+live import '{"app":"","file":"","label":"","dir":"/usr/share/vexxel/greet"}'
+live deploy '{"app":"greet","file":"","label":"","dir":""}'
+curl -i http://127.0.0.1:$port/greet/ana
+echo
+change='{"base":"","targets":["greetcore"],"ops":[{"kind":"update","file":"greetcore/text.blood","label":"pub fn greeting","after":"","text":"pub fn greeting() -> str { \"hello there, \" }\n"}]}'
+live try "$change"      # checks the change and runs the tests; publishes nothing
+live publish "$change"
+curl -i http://127.0.0.1:$port/greet/ana
+echo
+```
+
+The app answers `hello, ana` and then `hello there, ana`. The change is kept in the data volume.
+**Whoever holds the key can run code in the container through this way**, not only inside the
+sandbox: see [who can do what](live/README.md#who-can-do-what).
 
 Port 8080 serves the apps; port 8081 is the control door, where apps are deployed and rolled back
 and the dashboard is. To open the dashboard, visit the address the last line prints, and paste the
@@ -140,6 +166,9 @@ This is an internal build, and much of what the platform is meant to be is not t
 - The dashboard is one page, the list of apps. Logs and traces are read with the `devour` command
   in the container. Devour keeps everything it stores until you remove it.
 - The image is built for x86-64 Linux only.
+- **The image's server always runs the live way**, so there the shared key can run code in the
+  container, not only in the sandbox ([who can do what](live/README.md#who-can-do-what)). The
+  compiler stays in memory beside the server.
 - **An app is a small Wasm module, not an ordinary Blood program.** Read
   [what a hosted app can do](#what-a-hosted-app-can-do), [its limits](#limits-of-each-app) and the
   server's [known limits](#known-limits) before writing one.
@@ -399,6 +428,8 @@ minute; fuel and request time are per second now; memory is the largest a reques
 | `pkg/vexxeldgen/` | Writes the scenario tests of `vexxeld`. |
 | `pkg/apps/` | Deployments, rollback, each app's limits and data, and the runner that executes a module. |
 | `pkg/wasm/` | The Wasm interpreter. |
+| `live/` | [The live way](live/README.md): apps changed one definition at a time. |
+| `native/` | Compiler patches and the pass for native apps, which the server does not run yet. |
 | `examples/hello/` | The sample app. |
 | `testdata/` | Apps only the scenarios deploy. |
 
@@ -425,7 +456,7 @@ There is no release yet, and a push to `main` does not make one.
 
 | When | What runs |
 | --- | --- |
-| Pull request and push to `main`, `image` | Linux: the container image builds and runs the [quick start](#quick-start). Skipped while `CI_RUNNER` is set. |
+| Pull request and push to `main`, `image` | Linux: the container image builds, the patched compiler and the live way's scenarios included, and runs the [quick start](#quick-start). Skipped while `CI_RUNNER` is set. |
 | Pull request | Linux: type check, lint, audit, scenario tests' freshness, and the fake tests tagged `smoke` or reaching a changed `.blood` file. |
 | Push to `main`, `ci` | Linux: the same checks and every fake test, less what a pull request's run already passed on the same tree. |
 | Push to `main`, `cd` | Linux, macOS and Windows (Linux only with `CI_RUNNER` set): every test, in process and against the built programs. |

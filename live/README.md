@@ -5,12 +5,15 @@ inside the server. A person or an agent changes one definition at a time, a comp
 in the server checks the whole program, and what is published is built and deployed by hash, with
 the same limits, record, telemetry, sign-in and rollback as a push.
 
-It needs a patched Blood compiler. Everything for it is in this folder, plus one hook in the
+It needs a patched Blood compiler. The container image comes with it and runs the live way: see the
+[quick start](../README.md#change-an-app-the-live-way). Everything for it is in this folder, plus one hook in the
 server (`pkg/vexxeld/source.blood` and `POST /control/more/{op}`), which does nothing without it.
-**Deleting this folder leaves it all out.** The stock server is `blood build vexxeld.main`; the
-server with the live way is built from here. That is the one switch.
+Built from source, the stock server is `blood build vexxeld.main`, without it; the server with the live
+way is built from here.
 
 ## Build
+
+The image does all of this itself (see the [Dockerfile](../Dockerfile)). By hand:
 
 ```sh
 # The patched compiler, once. See the top of the script for what it needs.
@@ -86,7 +89,8 @@ sh live/test.sh DIR ~/live-compiler/blood              # the scenarios, both way
 sh live/test.sh DIR ~/live-compiler/blood --generate   # after a change to the feature or steps
 ```
 
-CI does not run them: the compiler is too large to build there.
+The image build runs them, with the compiler the image ships, and fails when one fails. CI's other
+jobs do not: building the compiler takes more memory than their runners have.
 
 ## Known limits
 
@@ -103,5 +107,5 @@ CI does not run them: the compiler is too large to build there.
 - A first Wasm build takes about 20 seconds with a cold cache.
 - The compiler is patched v0.0.25. Later Blood has removed the server these patches build on.
 - `try` and `publish` print the compiler's own report as text, not a structured answer.
-- `live/compiler/build.sh` has not been run from start to end. Without a warm database it may
-  need far more memory and time than stated.
+- The image's compiler carries the patches in [`native/compiler`](../native/compiler) as well as
+  these: one compiler serves both. Its loop checks are compiled into live apps too.

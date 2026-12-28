@@ -19,3 +19,7 @@ Commit `package.lock` and push. A compiler you do not have yet is installed with
 
 To move a pin yourself, edit it and do the same. A new compiler can change what `blood lint` and
 the generator say: read CI's output, and run `mise run generate` when the scenario tests are stale.
+
+The container image also builds a patched compiler from Blood's source at one commit, named in the
+`Dockerfile`, with the patches in `live/compiler` and `native/compiler`. A new compiler pin needs
+that commit moved and the patches carried over, or the image does not build.

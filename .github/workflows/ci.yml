@@ -6,8 +6,8 @@
 #     again.
 #   Push to main (the cd job): every test against the built programs and in process, on Linux,
 #     macOS and Windows.
-#   Both (the image job): the container image builds and serves the README's quick start; skipped
-#     while CI_RUNNER is set.
+#   Both (the image job): the container image builds, running the live way's scenarios, and serves
+#     the README's quick start; skipped while CI_RUNNER is set.
 # With the repository variable CI_RUNNER set, every other job runs on that runner, and cd on Linux
 # only.
 # Nothing releases on its own: release.yml stays unused until a job here calls it.
@@ -164,7 +164,7 @@ jobs:
     # Needs Docker, which the runners CI_RUNNER names do not have: only on GitHub's.
     if: ${{ !vars.CI_RUNNER }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60 # the build includes the patched compiler, and nothing is cached
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash .github/scripts/image-test.sh
