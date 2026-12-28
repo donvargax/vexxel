@@ -39,8 +39,7 @@ There is no release yet, and a push to `main` does not make one.
 
 ## CI
 
-`.github/workflows/ci.yml` has two tiers, each on two Blood versions (the one `workspace.blood`
-pins and the release before it):
+`.github/workflows/ci.yml` has two tiers, both on the Blood version `workspace.blood` pins:
 
 | When | What runs |
 | --- | --- |
@@ -53,8 +52,8 @@ A fake test starts no process; no pull request builds or runs a program. Tag a t
 request runs every fake test.
 
 With the repository variable `CI_RUNNER` unset, the jobs run on GitHub's runners. Set it to run
-every job on your own Linux runner: `cd` then covers Linux only, on both Blood versions, and
-macOS and Windows are not tested.
+every job on your own Linux runner: `cd` then covers Linux only, and macOS and Windows are
+not tested.
 
 ## Licence
 
