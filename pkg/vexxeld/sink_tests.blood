@@ -1,10 +1,62 @@
 /// The contract of `Sink`, against the fake and against `HttpSink` with a real Devour: a
-/// collector that is there takes a request, and one that is not leaves it to be sent later.
+/// collector that is there takes a request, and one that is not leaves it to be sent later. And
+/// that of `Readings`, against the same fake and against `HttpReadings` with `devour web`.
 namespace vexxeld
 
 /// What a sink answers to an empty request of each signal.
 priv fn offer() -> (Delivery, Delivery) needs { Sink } {
     (Sink.post("logs", []), Sink.post("traces", []))
+}
+
+/// The gauge of `hello` as read back after its counters were pushed, or `""`.
+priv fn pushed_and_read() -> str needs { Sink, Stats, Readings, std.sys.Clock } {
+    Stats.request("hello", false, 5, 1000, 65536)
+    push_counters(0)
+    for _ in 0..100 {
+        for n in Readings.newest("vexxel_guest_memory_peak_bytes") {
+            return "${n.app} ${(n.value ?? 0.0).to_u64()}"
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    ""
+}
+
+@tag("smoke")
+test "the fake readings give back what was pushed, and nothing from a Devour that is away" {
+    provide { std.sys.Host } {
+        provide { Counters, MemorySink(true) } {
+            assert(pushed_and_read() == "hello 65536")
+            assert(Readings.services() is .Some(_))
+        }
+        provide { MemorySink(false) } { assert(Readings.services() is .None) }
+    }
+}
+
+@tag("linux")
+test "devour web gives back what was pushed, and nothing when it is away" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        try {
+            let folder = std.r#test.TempDir.with_prefix("readings")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let ingest: u64 = free_port()?
+            let api: u64 = free_port()?
+            provide { HttpReadings("http://127.0.0.1:$api") } { assert(Readings.services() is .None) }
+            let pid: u64 = start_devour(ingest, "${folder.path()}/devour")?
+            defer { let _ = try std.sys.Process.kill(pid, 15) }
+            assert(offered_until_taken(ingest) == (Delivery.Taken, Delivery.Taken))
+            let web: std.sys.Command = std.sys.command(env_of("DEVOUR_BIN")?)
+            for a in ["web", "--port", "$api", "--data-dir", "${folder.path()}/devour"] { web.args.push(a.clone()) }
+            let (web_pid, _) = spawn(web, false)?
+            defer { let _ = try std.sys.Process.kill(web_pid, 15) }
+            provide { Counters, HttpSink("http://127.0.0.1:$ingest"), HttpReadings("http://127.0.0.1:$api") } {
+                assert(pushed_and_read() == "hello 65536")
+                assert(Readings.services() is .Some(_))
+            }
+        } catch {
+            bdd.Failed { msg } => std.test.assert_msg(false, msg),
+            std.sys.IoError { .. } => std.test.assert_msg(false, "cannot run the readings contract"),
+        }
+    }
 }
 
 @tag("smoke")

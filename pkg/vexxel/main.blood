@@ -3,9 +3,6 @@ namespace vexxel
 
 pub fn main() -> u8 {
     provide { std.sys.Host, http.DnsLookup } {
-        // The control door is plain HTTP on the loopback, so both are allowed here.
-        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
-            provide { HttpDoor, BloodBuilder } { run(std.os.args()) }
-        }
+        provide { HttpDoor, BloodBuilder } { run(std.os.args()) }
     }
 }

@@ -1,0 +1,192 @@
+/// The dashboard page and `/api/apps`: each deployed app with its numbers from Devour. Requests,
+/// failures and latency come from Devour's view of the spans (`/api/services`, last minute); the
+/// rest from the counters this server pushes to it (`Stats.otlp`). `Readings` is what is asked of
+/// `devour web`; the in-process fake of it is in `steps_tests.blood`.
+namespace vexxeld
+
+/// One app's row in Devour's `/api/services`.
+@derive(std.Json)
+pub struct ServiceNumbers {
+    pub service: str,
+    pub requests: u64 = 0u64,
+    pub failed: u64 = 0u64,
+    pub requests_per_second: Option<f64>,
+    pub p50_ms_at_most: Option<f64>,
+    pub p95_ms_at_most: Option<f64>,
+    pub requests_by_slot: Vec<u64> = [],
+}
+
+@derive(std.Json)
+priv struct Services { services: Vec<ServiceNumbers> }
+
+/// The newest point of one app's series: a sum's is its rate a second, a gauge's its value.
+pub struct Newest { pub app: str, pub at_ms: f64, pub value: Option<f64> }
+
+@derive(std.Json)
+priv struct Attribute { key: str, value: str = "" }
+
+@derive(std.Json)
+priv struct Series { points: Vec<Vec<Option<f64>>> = [], attributes: Vec<Attribute> = [] }
+
+@derive(std.Json)
+priv struct SeriesList { series: Vec<Series> }
+
+/// `.None` from `services` is a Devour that is not there or did not answer.
+pub shareable service Readings {
+    fn services() -> Option<Vec<ServiceNumbers>>
+    fn newest(name: str) -> Vec<Newest>
+}
+
+priv fn asked(url: str) -> Option<str> needs { http.Client } {
+    let limit: http.ClientTimeout = http.ClientTimeout { connect_ms: 1000, headers_ms: 2000, total_ms: 2000, idle_ms: 2000 }
+    try {
+        let res: http.ClientResponse = http.Client.execute(http.ClientRequest.get(url).with_timeout(limit))?
+        if res.status != 200 { return .None }
+        .Some(std.text.from_utf8_lossy(res.body.view_of()))
+    } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => .None }
+}
+
+priv fn newest_of(list: SeriesList) -> Vec<Newest> {
+    let out: Vec<Newest> = []
+    for s in list.series {
+        if s.points.is_empty() { continue }
+        let last: u64 = s.points.len() - 1
+        for a in s.attributes {
+            if a.key == "app" {
+                out.push(Newest { app: a.value.clone(), at_ms: s.points[last][0] ?? 0.0, value: s.points[last][1] })
+            }
+        }
+    }
+    out
+}
+
+/// Asks the `devour web` at `url`.
+pub layer HttpReadings(url: str): Readings needs { http.Client } {
+    fn services() -> Option<Vec<ServiceNumbers>> {
+        let body: str = asked("$url/api/services?since=1m") ?? return .None
+        try { .Some(std.json.decode<Services>(body)?.services.clone()) } catch { std.json.Bad { .. } => .None }
+    }
+    fn newest(name: str) -> Vec<Newest> {
+        let body: str = asked("$url/api/series?since=1m&name=$name") ?? return Vec.new<Newest>()
+        try { newest_of(std.json.decode<SeriesList>(body)?) } catch { std.json.Bad { .. } => Vec.new<Newest>() }
+    }
+}
+
+/// For a server that was given no `--devour-api`.
+pub layer NoReadings: Readings {
+    fn services() -> Option<Vec<ServiceNumbers>> { .None }
+    fn newest(_name: str) -> Vec<Newest> { Vec.new<Newest>() }
+}
+
+/// `.None` is "no data", never zero.
+@derive(std.Json)
+pub struct AppRow {
+    pub app: str,
+    pub requests: Option<u64>,
+    pub failed: Option<u64>,
+    pub per_second: Option<f64>,
+    pub p50_ms: Option<f64>,
+    pub p95_ms: Option<f64>,
+    pub fuel_per_second: Option<f64>,
+    pub busy_ms_per_second: Option<f64>,
+    pub memory_peak_kib: Option<f64>,
+    pub slots: Vec<u64>,
+}
+
+@derive(std.Json)
+pub struct Overview { pub devour: str, pub apps: Vec<AppRow> }
+
+/// The series' point for `app`, if it is under 10 s old.
+priv fn live(all: [Newest], app: str, now_ms: f64) -> Option<Newest> {
+    for n in all {
+        if n.app == app && n.at_ms + 10000.0 > now_ms { return .Some(Newest { app: n.app.clone(), at_ms: n.at_ms, value: n.value }) }
+    }
+    .None
+}
+
+priv fn value_of(all: [Newest], app: str, now_ms: f64) -> Option<f64> {
+    let n: Newest = live(all, app, now_ms) ?? return .None
+    n.value
+}
+
+/// Every deployed app, whether or not Devour has heard of it.
+priv fn overview(data: str) -> Overview needs { Readings, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let answered: Option<Vec<ServiceNumbers>> = Readings.services()
+    let state: str = if answered is .None { "unreachable" } else { "ok" }
+    let services: Vec<ServiceNumbers> = answered ?? Vec.new<ServiceNumbers>()
+    let fuel: Vec<Newest> = Readings.newest("vexxel_fuel_total")
+    let busy: Vec<Newest> = Readings.newest("vexxel_busy_ns_total")
+    let memory: Vec<Newest> = Readings.newest("vexxel_guest_memory_peak_bytes")
+    let now_ms: f64 = (std.sys.Clock.wall().ns / 1000000).to_f64()
+    let rows: Vec<AppRow> = []
+    for app in apps.deployed(data)? {
+        let row: AppRow = AppRow { app: app.clone(), requests: .None, failed: .None, per_second: .None, p50_ms: .None, p95_ms: .None, fuel_per_second: .None, busy_ms_per_second: .None, memory_peak_kib: .None, slots: Vec.new<u64>() }
+        // Its counters arrive and Devour has no request of it in the last minute: a measured zero.
+        if state == "ok" && live(fuel.view_of(), app, now_ms) is .Some(_) {
+            row.requests = .Some(0)
+            row.failed = .Some(0)
+            row.per_second = .Some(0.0)
+        }
+        for s in services {
+            if s.service == app {
+                row.requests = .Some(s.requests)
+                row.failed = .Some(s.failed)
+                row.per_second = s.requests_per_second
+                row.p50_ms = s.p50_ms_at_most
+                row.p95_ms = s.p95_ms_at_most
+                row.slots = s.requests_by_slot.clone()
+            }
+        }
+        row.fuel_per_second = value_of(fuel.view_of(), app, now_ms)
+        if value_of(busy.view_of(), app, now_ms) is .Some(v) { row.busy_ms_per_second = .Some(v / 1000000.0) }
+        if value_of(memory.view_of(), app, now_ms) is .Some(v) { row.memory_peak_kib = .Some(v / 1024.0) }
+        rows.push(move row)
+    }
+    Overview { devour: state, apps: rows }
+}
+
+priv fn count(v: Option<u64>) -> str {
+    let x: u64 = v ?? return "no data"
+    "$x"
+}
+
+priv fn number(v: Option<f64>) -> str {
+    let x: f64 = v ?? return "no data"
+    let tenths: u64 = (x * 10.0 + 0.5).to_u64()
+    "${tenths / 10}.${tenths % 10}"
+}
+
+/// Requests in each second of the last minute, as SVG polyline points in a 180 by 24 box.
+priv fn spark(slots: [u64]) -> str {
+    let top: u64 = 1
+    for n in slots { if n > top { top = n } }
+    let out: str = ""
+    for i in 0..slots.len() { out.push("${i * 3},${23 - slots[i] * 22 / top} ") }
+    out
+}
+
+priv const STYLE: str = "body{font:14px system-ui,sans-serif;margin:1.5rem;color:#1b1f24}table{border-collapse:collapse}th,td{padding:.4rem .5rem;border-bottom:1px solid #d0d7de;text-align:right}th:first-child,td:first-child{text-align:left}th{vertical-align:bottom}small{display:block;font-weight:400;font-size:11px;color:#57606a}.bad{color:#b42318;font-weight:600}p{color:#57606a}polyline{fill:none;stroke:#2563eb;stroke-width:1.5}input{font:inherit;padding:.3rem;width:34rem}button{font:inherit;padding:.3rem 1rem}"
+
+priv fn app_row(a: AppRow) -> html.Html {
+    let mark: str = if (a.failed ?? 0) > 0 { "bad" } else { "" }
+    html"""
+        <tr data-app="${a.app}"><td>${a.app}</td><td>${count(a.requests)}</td><td>${number(a.per_second)}</td><td class="$mark">${count(a.failed)}</td><td>${number(a.p50_ms)}</td><td>${number(a.p95_ms)}</td><td>${number(a.fuel_per_second)}</td><td>${number(a.busy_ms_per_second)}</td><td>${number(a.memory_peak_kib)}</td><td><svg width="180" height="24"><polyline points="${spark(a.slots.view_of())}"/></svg></td></tr>
+        """
+}
+
+/// Plain HTML that reloads itself every 3 s; no script.
+priv fn dashboard_page(o: Overview) -> http.Response {
+    let rows: html.Html = html.Html.concat([app_row(a) for a in o.apps])
+    let note: str = if o.devour == "ok" { "Numbers from Devour. Reloads every 3 seconds. 0 is a measured zero; \"no data\" means Devour holds nothing for that app." } else { "Devour is not answering: the apps are listed, their numbers are not." }
+    let page: html.Html = html"""
+        <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="3"><title>Vexxel apps</title><style>${html.Css.raw_trusted(STYLE.clone())}</style></head><body><h1>Vexxel apps</h1><p>$note <a href="/logout">Sign out</a></p><table><tr><th>App</th><th>Requests<small>count, last 1 min</small></th><th>Request rate<small>per s, 1 min avg</small></th><th>Failed<small>count, last 1 min</small></th><th>Latency p50<small>ms ≤, last 1 min</small></th><th>Latency p95<small>ms ≤, last 1 min</small></th><th>Fuel<small>instructions per s, now</small></th><th>Request time<small>ms per s, now</small></th><th>Guest memory<small>KiB peak, since start</small></th><th>Requests<small>per s, last 1 min</small></th></tr>$rows</table></body></html>
+        """
+    http.Response.html(200, move page)
+}
+
+priv fn login_page(why: str) -> http.Response {
+    let page: html.Html = html"""
+        <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Sign in to Vexxel</title><style>${html.Css.raw_trusted(STYLE.clone())}</style></head><body><h1>Sign in to Vexxel</h1><p class="bad">$why</p><form method="post" action="/login"><label>Shared key <input type="password" name="key" autocomplete="current-password" autofocus></label> <button>Open</button></form></body></html>
+        """
+    http.Response.html(401, move page)
+}
