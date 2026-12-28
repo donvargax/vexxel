@@ -69,7 +69,8 @@ Roll back and list as for any app: `vexxel rollback APP` and `vexxel list` (see 
 An app is what a pushed app is (see the main README), written as two packages: `NAMEcore` holds
 its logic and tests, and `NAME` is the Wasm guest around it. [`examples/greet`](examples/greet)
 is one. The split is needed because the guest's link flag breaks a test's link.
-It declares and keeps data as a pushed app does, and a publish changes its shape the same way.
+A publish deploys as a push does, so a declared [database shape](../README.md#an-apps-data) is
+handled the same way; this has not been tried with a store app that keeps data.
 
 ## Who can do what
 
