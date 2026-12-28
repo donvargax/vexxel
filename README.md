@@ -112,14 +112,15 @@ pins and the release before it):
 | Pull request and push to `main`, `image` | Linux: the container image builds and runs the [quick start](#quick-start). Skipped while `CI_RUNNER` is set. |
 | Pull request | Linux: type check, lint, audit, scenario tests' freshness, and the fake tests tagged `smoke` or reaching a changed `.blood` file. |
 | Push to `main`, `ci` | Linux: the same checks and every fake test, less what a pull request's run already passed on the same tree. |
-| Push to `main`, `cd` | Linux, macOS and Windows: every test, in process and against the built programs. |
+| Push to `main`, `cd` | Linux, macOS and Windows (Linux only with `CI_RUNNER` set): every test, in process and against the built programs. |
 
 A fake test starts no process; no test on a pull request builds or runs a program. Tag a test
 `@tag("smoke")`, or a scenario `@smoke`, to run it on every pull request. With none tagged, a pull
 request runs every fake test.
 
-macOS and Windows runners are GitHub's; set the repository variable `CI_RUNNER` to run the Linux
-jobs on your own; `image` needs Docker and is then skipped.
+With the repository variable `CI_RUNNER` unset, the jobs run on GitHub's runners. Set it to run
+every job on your own Linux runner: `cd` then covers Linux only, on both Blood versions, and
+macOS and Windows are not tested. `image` needs Docker and is then skipped.
 
 ## Licence
 
