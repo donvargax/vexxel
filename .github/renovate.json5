@@ -1,0 +1,56 @@
+{
+	$schema: "https://docs.renovatebot.com/renovate-schema.json",
+	extends: ["config:recommended"],
+	enabledManagers: ["mise", "github-actions", "renovate-config", "custom.regex"],
+
+	// Every update lands through its own pull request, once CI passes, with its message as written.
+	automergeType: "pr",
+	automergeStrategy: "rebase",
+	automergeSchedule: ["at any time"],
+	semanticCommits: "enabled",
+
+	// Blood has no registry: its releases, and the Git dependencies' tags, are GitHub's. Renovate
+	// cannot write package.lock, so these pull requests stay red until a person does
+	// (docs/upgrading.md).
+	customManagers: [
+		{
+			customType: "regex",
+			managerFilePatterns: ["/^workspace\\.blood$/"],
+			matchStrings: ["toolchain: \"(?<currentValue>[^\"]+)\""],
+			depNameTemplate: "anomalyco/blood",
+			datasourceTemplate: "github-releases",
+			extractVersionTemplate: "^v(?<version>.+)$",
+		},
+		{
+			customType: "regex",
+			managerFilePatterns: ["/(^|/)package\\.blood$/"],
+			matchStrings: ["url: \"https://github\\.com/(?<depName>[^\"]+?)\\.git\", tag: \"(?<currentValue>[^\"]+)\""],
+			datasourceTemplate: "github-releases",
+		},
+	],
+
+	packageRules: [
+		{
+			matchPackageNames: ["*"],
+			semanticCommitType: "build",
+			semanticCommitScope: null,
+			// One dependency's updates share a branch name, so they move together.
+			groupName: "{{depName}}",
+		},
+		{
+			matchManagers: ["github-actions", "renovate-config"],
+			semanticCommitType: "ci",
+		},
+		{
+			matchManagers: ["github-actions"],
+			pinDigests: true,
+		},
+		{
+			// A Blood release moves the compiler pin as soon as it is out, with no
+			// wait and no window.
+			matchDepNames: ["anomalyco/blood"],
+			minimumReleaseAge: null,
+			schedule: ["at any time"],
+		},
+	],
+}

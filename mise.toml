@@ -1,0 +1,79 @@
+# The project's commands. `mise run ci` is everything CI checks, for this system. Blood is not listed here:
+# workspace.blood pins the compiler.
+[tools]
+"github:anveld-dev/bandage" = "0.2.1"
+git-cliff = "2.14.2"
+
+[tasks.ci]
+description = "Every check, test and program on this system"
+run = [
+    { task = "fetch" },
+    { task = "static" },
+    { task = "test" },
+]
+
+[tasks.pr]
+description = "What a pull request checks, with every fake test: no program is built or run"
+run = [
+    { task = "fetch" },
+    { task = "static" },
+    { task = "fake" },
+]
+
+[tasks.static]
+description = "Type check, lint, audit and the scenario tests' freshness"
+run = [
+    { task = "check" },
+    { task = "lint" },
+    { task = "audit" },
+    { task = "scenarios" },
+]
+
+[tasks.fetch]
+description = "Fetch the locked dependencies"
+run = "blood pkg fetch"
+
+[tasks.check]
+description = "Type check"
+run = "blood check"
+
+[tasks.lint]
+description = "Blood's lint"
+run = "blood lint"
+
+[tasks.audit]
+description = "What the change made worse than BASE (origin/main), by bandage"
+run = '''
+base=${BASE:-origin/main}
+# A new repository, and a first push, have no base: then only the working tree is judged.
+git rev-parse -q --verify "$base^{commit}" >/dev/null || base=HEAD
+bandage audit --base "$base" ${GITHUB_ACTIONS:+--format github}
+'''
+
+[tasks.generate]
+description = "Write the scenario tests from the feature files"
+run = '''
+set -eu
+for dir in pkg/*gen; do
+  [ -d "$dir" ] || continue
+  blood run "$(basename "$dir").main"
+done
+'''
+
+[tasks.scenarios]
+description = "Fail when the scenario tests are stale"
+run = '''
+set -eu
+for dir in pkg/*gen; do
+  [ -d "$dir" ] || continue
+  blood run "$(basename "$dir").main" -- --check
+done
+'''
+
+[tasks.fake]
+description = "Run every test that starts no process"
+run = "bash .github/scripts/fake-tests.sh"
+
+[tasks.test]
+description = "Build the programs and run every test"
+run = "bash .github/scripts/full-tests.sh"
