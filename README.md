@@ -410,7 +410,10 @@ attacked it.** An app's declared effects record what it says it needs; they do n
 Native code can reach everything the server can: its files, the shared key, its environment, every
 app's data and the network. Deploy only code you would run as the server's user.
 
-Build the compiler once (about 8 GiB of memory and ten minutes; it needs a checkout of Blood at
+The container image carries the compiler, off unless you ask for it: add
+`--native /opt/vexxel/compiler` after the image name.
+
+Outside the image, build the compiler once (about 8 GiB of memory and ten minutes; it needs a checkout of Blood at
 v0.0.25, that release's toolchain, clang, lld, g++ and LLVM's `llvm-config`), then start the
 server with it. `--data` and `--native` must be absolute paths:
 
