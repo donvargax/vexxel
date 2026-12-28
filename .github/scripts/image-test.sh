@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Runs the README's quick start as written, then checks that the sample app answers, that no
+# Builds the image as the README's "from source" says, then runs its quick start as written on that
+# image, the live edit that follows it included, then checks that
+# the sample app answers, that the edit is served and is still there after a restart, that no
 # process in the container runs as root, that Devour holds the app's log, that the
 # control door wants the key, and that the server never wrote the key to its log. It takes the
 # names, ports and volume the quick start uses, and stops before doing anything when the container,
@@ -8,8 +10,15 @@
 # The key is only ever in files: nothing here may expand it into a command, which a trace shows.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-quickstart=$(sed -n '/^<!-- quick-start -->$/,/^```$/p' README.md | sed '1,2d;$d')
-if [ -z "$quickstart" ]; then echo "README.md has no quick start" >&2; exit 1; fi
+block() { sed -n "/^<!-- $1 -->\$/,/^\`\`\`\$/p" README.md | sed '1,2d;$d'; }
+source=$(block from-source)
+quickstart=$(block quick-start)
+live=$(block live-quick-start)
+if [ -z "$source" ] || [ -z "$quickstart" ] || [ -z "$live" ]; then
+    echo "README.md lacks the source build or the quick start" >&2
+    exit 1
+fi
+quickstart=$source$'\n'$quickstart$'\n'$live
 there=
 if docker container inspect vexxel >/dev/null 2>&1; then there+=' the container vexxel,'; fi
 if docker volume inspect vexxel-data >/dev/null 2>&1; then there+=' the volume vexxel-data,'; fi
@@ -38,7 +47,7 @@ processes=$(docker exec vexxel bash -c 'for p in /proc/[0-9]*; do
     if [ -n "$uid" ]; then echo "uid $uid: $cmd"; fi
 done')
 echo "$processes"
-for wanted in 'devour serve' 'devour web' 'vexxeld serve'; do
+for wanted in 'devour serve' 'devour web' 'vexxeld serve' '/opt/vexxel/compiler/blood --truth-serve'; do
     grep -qF ": $wanted " <<< "$processes" || { echo "not running: $wanted" >&2; exit 1; }
 done
 if grep -qE '^uid ([0-9]+ )*0[ :]' <<< "$processes"; then echo "a process runs as root" >&2; exit 1; fi
@@ -55,6 +64,25 @@ echo "GET /control/apps without the key: $status"
 [ "$status" = 401 ]
 if curl -sS "http://$control/control/apps" >/dev/null 2>&1; then echo "plain HTTP was answered" >&2; exit 1; fi
 echo "plain HTTP: no answer"
+greet() { curl -sS "http://127.0.0.1:${VEXXEL_PORT:-8080}/greet/ana"; }
+answer=$(greet)
+echo "GET /greet/ana: $answer"
+[ "$answer" = 'hello there, ana' ]
+# The same volume, a new start: the edit is still served, and the store takes another one.
+docker restart vexxel >/dev/null
+control_api() {
+    curl -sS --cacert "$scratch/ca.pem" -H @"$scratch/header" "$@"
+}
+{ printf 'Authorization: Bearer '; cat "$scratch/key"; } > "$scratch/header"
+control_api --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null "https://$control/control/apps"
+answer=$(greet)
+echo "after a restart, GET /greet/ana: $answer"
+[ "$answer" = 'hello there, ana' ]
+again='{"base":"","targets":["greetcore"],"ops":[{"kind":"update","file":"greetcore/text.blood","label":"pub fn greeting","after":"","text":"pub fn greeting() -> str { \"still here, \" }\n"}]}'
+control_api --data-binary "$again" "https://$control/control/more/publish"
+answer=$(greet)
+echo "after another publish, GET /greet/ana: $answer"
+[ "$answer" = 'still here, ana' ]
 docker logs vexxel > "$scratch/log" 2>&1
 if grep -qF -f "$scratch/key" "$scratch/log"; then echo "the key is in the server's log" >&2; exit 1; fi
 echo "the key is not in the log"

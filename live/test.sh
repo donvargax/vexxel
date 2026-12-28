@@ -21,4 +21,6 @@ else
 fi
 blood build live.main -o "$ws/vexxeld-live"
 export LIVE_BIN="$ws/vexxeld-live" LIVE_COMPILER="$compiler" LIVE_EXAMPLE="$live/examples/greet"
-blood test pkg/live/scenarios_tests.blood "$@"
+# Each case starts its own compiler and builds cold, about 20 s on a quiet machine: more than the
+# runner's 30 s on a slow or busy one.
+BLOOD_TEST_TIMEOUT_MS=${BLOOD_TEST_TIMEOUT_MS:-180000} blood test pkg/live/scenarios_tests.blood "$@"

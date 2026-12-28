@@ -21,7 +21,7 @@ if [ -n "${BLOOD_DB:-}" ]; then
 fi
 cd "$work/blood"
 rm -rf .git && git init -q .
-for p in compiler quick-path integrate hosting; do git apply "$here/$p.patch"; done
+sh "$here/apply.sh" .
 rm -rf .git
 export BLOOD_CACHE_DIR="$work/cache"
 "$STOCK/blood" --db "$work/db" build -o "$out/blood"

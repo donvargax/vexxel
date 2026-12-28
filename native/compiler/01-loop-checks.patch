@@ -1,0 +1,242 @@
+diff --git a/compiler/drive_core/link_policy.blood b/compiler/drive_core/link_policy.blood
+index 897e48b..a02e940 100644
+--- a/compiler/drive_core/link_policy.blood
++++ b/compiler/drive_core/link_policy.blood
+@@ -1479,14 +1479,15 @@ pub fn cdylib_hidden_syms() -> Vec<str> {
+     out
+ }
+ 
+-/// The five C entry points a `--cdylib` host may resolve directly beside its `@export` roots
++/// The six C entry points a `--cdylib` host may resolve directly beside its `@export` roots
+ /// (`compiler/llvm/ffi/cdylib_embed.blood`); the exact export allowlist always keeps them.
+-pub const CDYLIB_HOST_HOOKS: [str; 5] = [
++pub const CDYLIB_HOST_HOOKS: [str; 6] = [
+     "blood_thread_enter",
+     "blood_thread_leave",
+     "blood_last_trap_code",
+     "blood_last_trap_msg",
+     "blood_cdylib_last_trap",
++    "blood_cpu_flag_addr",
+ ]
+ 
+ /// Platform loader entry points kept visible in every Android `CDylib`. Apps define
+@@ -1516,7 +1517,7 @@ pub fn rt_prefix_effective(p: str) -> str {
+     if p == "blood" { "" } else { p.clone() }
+ }
+ 
+-/// The five host hooks a library with `--rt-prefix pfx` publishes: [[CDYLIB_HOST_HOOKS]] with
++/// The six host hooks a library with `--rt-prefix pfx` publishes: [[CDYLIB_HOST_HOOKS]] with
+ /// `blood_` replaced by `<pfx>_`, in the same order; the plain table when `pfx` is empty or
+ /// `blood`. Two Blood libraries in one process (two `RTLD_GLOBAL` `--cdylib`s, or two
+ /// `--staticlib`s in one app) each keep their own surface this way.
+diff --git a/compiler/drive_core/toolchain/rt_prefix_tests.blood b/compiler/drive_core/toolchain/rt_prefix_tests.blood
+index c337906..d2cde4e 100644
+--- a/compiler/drive_core/toolchain/rt_prefix_tests.blood
++++ b/compiler/drive_core/toolchain/rt_prefix_tests.blood
+@@ -1,21 +1,22 @@
+-/// `--rt-prefix`: two Blood libraries in one process each keep their own five host hooks, both as
++/// `--rt-prefix`: two Blood libraries in one process each keep their own six host hooks, both as
+ /// `--cdylib`s loaded `RTLD_GLOBAL` and as `--staticlib`s linked into one app.
+ namespace blood.drive_core;
+ 
+-test "--rt-prefix renames the five host hooks in the allowlist, the version script, the Mach-O list, every format's link aliases and the archive prelink" {
++test "--rt-prefix renames the six host hooks in the allowlist, the version script, the Mach-O list, every format's link aliases and the archive prelink" {
+     assert rt_prefix_ok("liba") && rt_prefix_ok("Lib_2") && rt_prefix_ok("blood") && rt_prefix_ok("a")
+     for bad in ["", "1lib", "_lib", "lib_", "li-b", "lib.a", "li b", "abcdefghijklmnopqrstuvwxyzabcdefg"] { assert !rt_prefix_ok(bad) }
+     assert rt_prefix_effective("blood") == "" && rt_prefix_effective("") == "" && rt_prefix_effective("liba") == "liba"
+     let plain = cdylib_host_hooks_for("")
+-    assert plain.len() == 5u64
+-    for i in 0..5 { assert plain[i] == CDYLIB_HOST_HOOKS[i] && cdylib_host_hooks_for("blood")[i] == CDYLIB_HOST_HOOKS[i] }
++    assert plain.len() == 6u64
++    for i in 0..6 { assert plain[i] == CDYLIB_HOST_HOOKS[i] && cdylib_host_hooks_for("blood")[i] == CDYLIB_HOST_HOOKS[i] }
+     let hooks = cdylib_host_hooks_for("liba")
+-    assert hooks.len() == 5u64
++    assert hooks.len() == 6u64
+     assert hooks[0] == "liba_thread_enter" && hooks[1] == "liba_thread_leave" && hooks[2] == "liba_last_trap_code"
+     assert hooks[3] == "liba_last_trap_msg" && hooks[4] == "liba_cdylib_last_trap"
++    assert hooks[5] == "liba_cpu_flag_addr"
+ 
+     let allow = cdylib_export_allowlist_for(["c_add", "__blood_rt_init"], "liba")
+-    assert allow.len() == 6u64 && allow.contains("c_add")
++    assert allow.len() == 7u64 && allow.contains("c_add")
+     for h in hooks { assert allow.contains(h) }
+     for h in CDYLIB_HOST_HOOKS { assert !allow.contains(h) }
+     let ver = cdylib_elf_version_script_prefixed(Option.Some(["c_add"]), "liba", LINUX_X64)
+@@ -25,9 +26,9 @@ test "--rt-prefix renames the five host hooks in the allowlist, the version scri
+     assert mac.contains("_c_add\n") && mac.contains("_liba_thread_enter\n") && !mac.contains("_blood_thread_enter")
+ 
+     let elf = rt_prefix_link_args(LINUX_X64, "liba")
+-    assert elf.len() == 5u64 && elf.contains("-Wl,--defsym=liba_thread_enter=blood_thread_enter") && elf.contains("-Wl,--defsym=liba_cdylib_last_trap=blood_cdylib_last_trap")
++    assert elf.len() == 6u64 && elf.contains("-Wl,--defsym=liba_thread_enter=blood_thread_enter") && elf.contains("-Wl,--defsym=liba_cdylib_last_trap=blood_cdylib_last_trap")
+     let macho = rt_prefix_link_args(MACOS_ARM64, "liba")
+-    assert macho.len() == 5u64 && macho.contains("-Wl,-alias,_blood_last_trap_msg,_liba_last_trap_msg")
++    assert macho.len() == 6u64 && macho.contains("-Wl,-alias,_blood_last_trap_msg,_liba_last_trap_msg")
+     let coff = rt_prefix_link_args(WINDOWS_X64, "liba")
+     assert coff.len() == 10u64 && coff.contains("/EXPORT:liba_last_trap_code=blood_last_trap_code") && coff[0] == "-Xlinker"
+     assert rt_prefix_link_args(WASM32_UNKNOWN, "liba").len() == 0u64
+diff --git a/compiler/emit/cdylib_header.blood b/compiler/emit/cdylib_header.blood
+index 02aacd6..c5bfa25 100644
+--- a/compiler/emit/cdylib_header.blood
++++ b/compiler/emit/cdylib_header.blood
+@@ -185,7 +185,7 @@ priv fn hdr_root_contents(root_lins: Vec<blood.ingest.Lineage>) -> Set<blood.Has
+ }
+ 
+ /// Return-type prefixes for `blood.drive_core.CDYLIB_HOST_HOOKS`, in matching index order.
+-priv const HDR_HOST_HOOK_RETS: [str; 5] = ["int32_t ", "void ", "int32_t ", "const char *", "int32_t "]
++priv const HDR_HOST_HOOK_RETS: [str; 6] = ["int32_t ", "void ", "int32_t ", "const char *", "int32_t ", "int64_t *"]
+ 
+ priv struct HdrCollected {
+     priv st: HdrShim
+diff --git a/compiler/llvm/body/function.blood b/compiler/llvm/body/function.blood
+index c832fc9..cf36b1a 100644
+--- a/compiler/llvm/body/function.blood
++++ b/compiler/llvm/body/function.blood
+@@ -187,8 +187,9 @@ pub fn prepare_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> IrFnDef f
+     for i in 0..f.blocks.len() { if prof.get(i).len() == 0 { let w = fallible_edge_prof(e.memo, f.blocks[i]); if w.len() > 0 { prof.set(i, w) } } }
+     let dbg: str = if e.md.debug { " !dbg !$sp" } else { "" }
+     let has_cont_req: bool = run.cont_req is Option.Some
+-    let mem: str = if has_cont_req { "" } else { fn_effect_attrs(m, mut e.memo, f, c.abi, c.ownership, e.bounds, steps, run.linkage) }
+-    let decl_attrs: str = if !has_cont_req && steps is StepCount.Off { run.decl_attrs.clone() } else { "" }
++    let checked: bool = run.loop_checks && cpu_checked_body(f)
++    let mem: str = if has_cont_req || checked { "" } else { fn_effect_attrs(m, mut e.memo, f, c.abi, c.ownership, e.bounds, steps, run.linkage) }
++    let decl_attrs: str = if !has_cont_req && !checked && steps is StepCount.Off { run.decl_attrs.clone() } else { "" }
+     let allow_noalias_decl = effect_allows_noalias_decl(mem, decl_attrs)
+     let head = IrFnDef { cold: f.cold, decl_attrs, ..ir_fn_head(c.abi, llvm_sret_ty(m, mut e.memo, c.abi.ret), fn_sym, run.linkage, "${attrs}${mem}", dbg) }
+     let dbg0: u64 = if e.md.debug { debug_location(mut e.md, sp, 0) } else { 0 }
+@@ -540,6 +541,7 @@ pub fn emit_function_blocks(mut e: Emit, mut run: FnEmit, m: BirModule) fails {
+                 run.state.debug = DebugInfo.Dwarfd { location: debug_location_col(mut e.md, scope, ln, col) }
+             }
+             if tre.active && b == tre.block_idx && j == tre.call_inst_j {
++                if run.loop_checks { cpu_check(mut e.out, mut run.state, origin) }
+                 emit_tre_latch(mut e.out, mut run.state, tre, e.memo.abi.ptr)
+                 next = bstart + run.ctx.f.blocks[b].insts.len()
+                 break true
+@@ -708,6 +710,7 @@ pub fn emit_function_blocks(mut e: Emit, mut run: FnEmit, m: BirModule) fails {
+         if batch_steps {
+             step_charge_n(mut e.out, mut run.state, pending_steps + 1u64, term_origin(run.ctx.f.blocks[b].term))
+         } else if steps_on { step_charge(mut e.out, mut run.state, term_origin(run.ctx.f.blocks[b].term)) }
++        if run.loop_checks && term_branches_back(run.ctx.f.blocks[b].term, id) { cpu_check(mut e.out, mut run.state, term_origin(run.ctx.f.blocks[b].term)) }
+         if jt.active && jt.edge_start[b] < jt.edge_end[b] {
+             let term = jt_rewrite_term(jt, b, run.ctx.f.blocks[b].term)
+             if term_branches_back(term, id) { run.state.looped = true }
+diff --git a/compiler/llvm/cpu_check.blood b/compiler/llvm/cpu_check.blood
+new file mode 100644
+index 0000000..1613a0a
+--- /dev/null
++++ b/compiler/llvm/cpu_check.blood
+@@ -0,0 +1,51 @@
++/// Loop checks: a compiled-in CPU budget for tenant code.
++///
++/// At every loop back-edge the emitted code reads a per-thread word the embedding host sets when the
++/// running call is over its CPU budget, and raises the ordinary recoverable step-budget trap, which
++/// the `@export` boundary turns into a refused call. The word is defined weakly in every unit that
++/// has a check, so an image whose host never sets it only pays the load and the branch.
++namespace compiler;
++
++pub const CPU_FLAG_SYM: str = "@__blood_cpu_flag"
++pub const CPU_FLAG_DEF: str = "@__blood_cpu_flag = linkonce_odr hidden thread_local global i64 0, align 8"
++
++/// Emits one check; the block it leaves open is `cpu_ok_N`.
++pub fn cpu_check(mut out: str, mut fe: FnEmitter, origin: Option<u32>) {
++    if fe.signal_safe { return () }
++    let row = global_row(CPU_FLAG_SYM, CPU_FLAG_DEF.clone(), true)
++    let dup: bool = for i in 0u64..fe.traps.sites.len() {
++        if fe.traps.sites[i].key == row.key { break true }
++    } else { false }
++    if !dup { fe.traps.sites.push(move row) }
++    let n = fresh_tmp(mut fe)
++    out.push("  %cpu_a_$n = call ptr @llvm.threadlocal.address.p0(ptr $CPU_FLAG_SYM)\n")
++    out.push("  %cpu_f_$n = load atomic volatile i64, ptr %cpu_a_$n monotonic, align 8\n")
++    out.push("  %cpu_h_$n = icmp ne i64 %cpu_f_$n, 0\n")
++    out.push("  br i1 %cpu_h_$n, label %cpu_trap_$n, label %cpu_ok_$n\n")
++    out.push("cpu_trap_$n:\n")
++    push_body_trap(mut out, mut fe, origin, BirTrapKind.StepBudgetExceeded)
++    out.push("cpu_ok_$n:\n")
++}
++
++/// Whether the body holds a loop the check must cover: a back-edge, or a direct self-call (which the
++/// emitter or LLVM may turn into a loop).
++pub fn cpu_checked_body(f: BirFunction) -> bool {
++    for i in 0u64..f.blocks.len() {
++        let blk = f.blocks[i]
++        if term_branches_back(blk.term, blk.id) { return true }
++        for j in 0u64..blk.insts.len() {
++            if blk.insts[j].op is BirOp.Call { callee, .. } && callee == f.def { return true }
++        }
++    }
++    false
++}
++
++/// Bodies the checks leave alone: the runtime's own locks and scheduler must not trap half-way.
++/// A unit's name here is its content hash, so the runtime is told apart by its source file.
++pub fn cpu_check_wanted(unit_name: str, source: Option<UnitSource>) -> bool {
++    if unit_name_is_step_uncounted(unit_name) { return false }
++    match source {
++        Option.Some(s) => !s.file.contains("std/rt/") && !s.file.contains("std/sync")
++        Option.None => true
++    }
++}
+diff --git a/compiler/llvm/ffi/cdylib_embed.blood b/compiler/llvm/ffi/cdylib_embed.blood
+index 18a3bd1..deae2a1 100644
+--- a/compiler/llvm/ffi/cdylib_embed.blood
++++ b/compiler/llvm/ffi/cdylib_embed.blood
+@@ -197,6 +197,8 @@ pub fn write_trap_guard_reset(mut out: str, link: str) {
+ pub fn write_embed_api(mut out: str, target: LlvmTarget, buf_flush: Option<UnitSym>) {
+     let dll = embed_dll(target)
+     let flush_call = buf_flush_call_ir(buf_flush)
++    if !out.contains("$CPU_FLAG_SYM =") { out.push("$CPU_FLAG_DEF\n") }
++    out.push("define ${dll}ptr @blood_cpu_flag_addr() nounwind #0 {\nentry:\n  %p = call ptr @llvm.threadlocal.address.p0(ptr $CPU_FLAG_SYM)\n  ret ptr %p\n}\n\n")
+     out.push("define ${dll}i32 @blood_thread_enter() nounwind #0 {\nentry:\n  call void @__blood_arena_thread_attach()\n  ret i32 0\n}\n\n")
+     out.push("define ${dll}void @blood_thread_leave() nounwind #0 {\n")
+     out.push("entry:\n  call void @__blood_arena_foreign_exit()\n${flush_call}  ret void\n}\n\n")
+diff --git a/compiler/llvm/llvm_body.blood b/compiler/llvm/llvm_body.blood
+index b88f547..d94f8a8 100644
+--- a/compiler/llvm/llvm_body.blood
++++ b/compiler/llvm/llvm_body.blood
+@@ -724,6 +724,8 @@ pub struct FnEmit {
+     decl_attrs: str = ""
+     /// Opt-in stackless continuation split request (`None` leaves emitted IR byte-identical).
+     cont_req: Option<ContSplitRequest> = Option<ContSplitRequest>.None
++    /// Compile a CPU-budget check into every loop of this body ([[cpu_check]]).
++    loop_checks: bool = false
+     /// Cell-bound continuation plan populated by `prepare_function` when `cont_req` is `Some`.
+     cont_plan: Option<ContEmitPlan> = Option<ContEmitPlan>.None
+     /// Optional precomputed CFG cycles reused by `prepare_function` to avoid recomputing SCCs.
+diff --git a/compiler/llvm/llvm_unit.blood b/compiler/llvm/llvm_unit.blood
+index f64db4b..abae385 100644
+--- a/compiler/llvm/llvm_unit.blood
++++ b/compiler/llvm/llvm_unit.blood
+@@ -340,6 +340,7 @@ priv fn emit_unit_body_in(
+         key: SymbolHash { a: 0, b: 0, c: 0, d: 0 }, steps: eff_steps, ops, scan,
+         linkage: if spec { .Internal } else { run_linkage },
+         call_sites: if spec { 0 } else { input.internal_call_sites },
++        loop_checks: cpu_check_wanted(input.self_sym.unit_name, input.source),
+         source: input.source.clone(), decl_attrs: if spec { "" } else { run_decl_attrs },
+         precomputed_cycles: cdec.cycles,
+         clmul_override: if spec { .Direct } else { .Auto },
+diff --git a/compiler/llvm/llvm_unit/batch.blood b/compiler/llvm/llvm_unit/batch.blood
+index a37be1a..9fcab52 100644
+--- a/compiler/llvm/llvm_unit/batch.blood
++++ b/compiler/llvm/llvm_unit/batch.blood
+@@ -520,7 +520,7 @@ priv fn emit_unit_leaves(
+             },
+             key: SymbolHash { a: 0, b: 0, c: 0, d: 0 }, steps: StepCount.Off, ops: move lops,
+             scan: check_scan(), inline_attr,
+-            linkage: IrLinkage.AvailableExternally, source: leaf_source,
++            linkage: IrLinkage.AvailableExternally, loop_checks: cpu_check_wanted("", leaf_source), source: leaf_source,
+             decl_attrs: input.leaves[li].decl_attrs.clone(),
+         }
+         let leaf_def = match box_prim {
+diff --git a/compiler/llvm/runtime/needs.blood b/compiler/llvm/runtime/needs.blood
+index 770330a..6fc9996 100644
+--- a/compiler/llvm/runtime/needs.blood
++++ b/compiler/llvm/runtime/needs.blood
+@@ -406,6 +406,8 @@ priv fn scan_unit_rt_needs(f: BirFunction, steps: StepCount, policy: BoundsPolic
+     let unchecked = policy is BoundsPolicy.Unchecked
+     let steps_off = steps is StepCount.Off
+     if !steps_off { lo = lo.with(RtLoBit.StepsLeft).with(RtLoBit.TrapStepBudgetExceeded) }
++    // loop checks ([[cpu_check]]) raise this trap without any mention of it in the BIR
++    lo = lo.with(RtLoBit.TrapStepBudgetExceeded)
+     if f.budget is Option.Some(b) {
+         if b.max_heap_allocs is Option.Some { lo = lo.with(RtLoBit.HeapAllocs).with(RtLoBit.HeapDeadline).with(RtLoBit.TrapHeapBudgetExceeded) }
+         if b.max_buffer_copies is Option.Some { lo = lo.with(RtLoBit.BufferCopies).with(RtLoBit.CopyDeadline).with(RtLoBit.TrapBufferCopyBudgetExceeded) }
