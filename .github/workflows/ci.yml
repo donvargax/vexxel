@@ -139,5 +139,17 @@ jobs:
             [ -d "$dir" ] || continue
             blood run "$(basename "$dir").main" -- --check
           done
+      # The server scenarios' apps are Wasm guests, which need LLVM's wasm-ld. Windows' LLVM
+      # has it.
+      - name: wasm-ld
+        if: matrix.os != 'windows'
+        run: |
+          if command -v wasm-ld; then exit 0; fi
+          if [ "$RUNNER_OS" = Linux ]; then
+            apt-get update && apt-get install -y --no-install-recommends lld
+          else
+            brew install lld
+            echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          fi
       - name: Build and test
         run: bash .github/scripts/full-tests.sh

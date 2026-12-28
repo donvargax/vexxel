@@ -1,0 +1,6 @@
+Package {
+    name: "hog"
+    entry: "hog.main"
+    caps: []
+    ffi: Ffi { symbols: ["request_read", "respond", "log_line"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

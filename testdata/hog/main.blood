@@ -1,0 +1,28 @@
+/// The scenarios' misbehaving app: `spin` never ends, `memory` asks for more than any app may
+/// have, and anything else answers "hog here".
+namespace hog
+
+pub extern service Http {
+    fn read(mut data: [u8]) -> u32 = "request_read"
+    fn respond(data: [u8]) -> u32 = "respond"
+}
+
+pub extern service Log { fn line(data: [u8]) -> u32 = "log_line" }
+
+pub fn main() -> u8 { provide { Http, Log } { handle() } }
+
+priv fn handle() -> u8 needs { Http, Log } {
+    let path: [u8; 64] = [0; 64]
+    let n: u64 = Http.read(mut path).to_u64()
+    let _ = Log.line(b"hog got a request")
+    if n == 4 && path[0] == 115 {
+        let i: u64 = 0
+        while i != 1 { i = (i + 2) & 65535 }
+    }
+    if n == 6 && path[0] == 109 {
+        let held: Vec<Vec<u8>> = []
+        while held.len() < 1024 { held.push(Vec.filled<u8>(262144, 1u8)) }
+    }
+    let _ = Http.respond(b"hog here")
+    0
+}

@@ -1,0 +1,164 @@
+/// The two doors. The public one serves the apps: `GET /APP/PATH`, run by the app's module
+/// inside its limits. The control one deploys, rolls back, lists and counts, and asks for no
+/// key: sign-in belongs in front of `Control`. Every log and span is filed under its app.
+namespace vexxeld
+
+pub struct Site {
+    pub data: str,
+    pub limits: apps.LimitsFile,
+}
+
+@derive(std.Json)
+struct Deployed { app: str, id: str, previous: str }
+
+@derive(std.Json)
+struct Listed { app: str, current: str, history: Vec<str> }
+
+@derive(std.Json)
+struct Listing { apps: Vec<Listed> }
+
+@derive(std.Json)
+struct Problem { error: str, message: str }
+
+priv fn problem(status: u16, rule: str, message: str) -> http.Response {
+    http.Response.json(status, Problem { error: rule.clone(), message: message.clone() })
+}
+
+priv fn refused(r: apps.Refusal) -> http.Response { problem(r.status, r.rule, r.message) }
+
+priv fn list(site: Site) -> http.Response needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let out: Vec<Listed> = []
+    for app in apps.deployed(site.data)? {
+        let h: apps.History = apps.history_of(site.data, app)?
+        out.push(Listed { app: app.clone(), current: h.current(), history: h.ids.clone() })
+    }
+    http.Response.json(200, Listing { apps: out })
+}
+
+pub fn deploy(site: Site, app: str, module: [u8]) -> http.Response needs { apps.Runner, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    match apps.deploy(site.data, app, module, apps.limits_of(site.limits, app))? {
+        .Ok((id, previous)) => {
+            std.Log.log(.Info, app, "deployed", [std.log.Field.Str("deployment", id[0..12].clone())])
+            http.Response.json(200, Deployed { app: app.clone(), id, previous })
+        },
+        .Err(r) => refused(r),
+    }
+}
+
+pub fn rollback(site: Site, app: str) -> http.Response needs { std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    match apps.rollback(site.data, app)? {
+        .Ok((id, previous)) => {
+            std.Log.log(.Info, app, "rolled back", [std.log.Field.Str("deployment", id[0..12].clone())])
+            http.Response.json(200, Deployed { app: app.clone(), id, previous })
+        },
+        .Err(r) => refused(r),
+    }
+}
+
+/// What the server answers when a request cannot reach the guest, and what the guest said when it
+/// does. Counts the request for the app.
+priv fn run_app(site: Site, app: str, path: str) -> http.Response needs { apps.Runner, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let id: str = apps.history_of(site.data, app)?.current()
+    let limits: apps.Limits = apps.limits_of(site.limits, app)
+    let verdict: apps.Verdict = apps.Meter.enter(app, limits, std.sys.Clock.now())
+    if verdict != .In {
+        let why: str = if verdict == .NoSlot { "no free request slot" } else { "instruction budget spent" }
+        Stats.refused(app)
+        std.Log.log(.Warn, app, "request refused: $why", [std.log.Field.Str("path", path.clone())])
+        return http.Response.text(429, "$why\n")
+    }
+    let used: u64 = 0
+    defer apps.Meter.leave(app, used)
+    let started: u64 = std.sys.Clock.now()
+    let module: Vec<u8> = apps.module_of(site.data, app, id)?
+    if apps.hex(module) != id {
+        std.Log.log(.Error, app, "the deployment does not match its name", [std.log.Field.Str("deployment", id[0..12].clone())])
+        return http.Response.text(503, "the deployment does not match its name\n")
+    }
+    let span = std.Log.span_at(.Info, app, .None, "guest.run")
+    let ran: apps.Ran = apps.Runner.run(module, path, apps.Bounds { app: app.clone(), deployment: id[0..12].clone(), limits, kv_dir: apps.kv_dir(site.data, app) })
+    used = ran.fuel
+    let failed: bool = !ran.fault.is_empty() || ran.code != 0
+    span.end_with(if failed { .Error } else { .Unset }, [std.log.Field.Str("deployment", id[0..12].clone()), std.log.Field.Uint("fuel", ran.fuel), std.log.Field.Uint("exit_code", ran.code.to_u64())])
+    Stats.request(app, failed, ran.fuel, std.sys.Clock.now() - started, ran.memory)
+    if !ran.fault.is_empty() {
+        std.Log.log(.Error, app, "stopped: ${ran.fault}", [std.log.Field.Str("path", path.clone())])
+        return http.Response.text(503, "${ran.fault}\n")
+    }
+    http.Response.bytes(if ran.code == 0 { 200 } else { 500 }, ran.body.clone()).with_header("x-deployment", id)
+}
+
+/// One public request inside its app's root span. A name that serves nothing leaves no trace.
+pub fn serve_app(site: Site, app: str, path: str) -> http.Response needs { apps.Runner, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+    try {
+        if apps.history_of(site.data, app)?.ids.is_empty() { return problem(404, "app.unknown", "no app named $app") }
+        let span = std.Log.span_at(.Info, app, .None, "GET /$app/$path")
+        let res: http.Response = try { run_app(site, app, path)? } catch {
+            std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => {
+                std.Log.log(.Error, app, "the server could not read the app", [])
+                problem(503, "server.io", "the server could not read the app")
+            },
+        }
+        span.end_with(if res.status >= 500 { .Error } else { .Unset }, [std.log.Field.Str("path", path.clone()), std.log.Field.Uint("http.response.status_code", res.status.to_u64())])
+        res
+    } catch {
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => problem(503, "server.io", "the server could not read the app"),
+    }
+}
+
+priv fn control_act(site: Site, req_path: str, app: str, body: [u8]) -> http.Response needs { apps.Runner, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+    try {
+        if req_path == "/metrics" { return http.Response.text(200, Stats.render()) }
+        if req_path == "/control/apps" { return list(site)? }
+        if req_path.ends_with("/deploy") { return deploy(site, app, body)? }
+        rollback(site, app)?
+    } catch {
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => problem(503, "server.io", "the server's storage failed"),
+    }
+}
+
+/// The most the control door reads; each app's `max_wasm` is checked after.
+priv const BODY_MAX: u64 = 16777216
+
+pub layer Control(site: Site): http.Exchange needs { apps.Runner, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Get, "/metrics", 0, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Get, "/control/apps", 1, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Post, "/control/apps/{app}/deploy", 2, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
+        b.add_with_plan(.Post, "/control/apps/{app}/rollback", 3, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
+    }
+
+    /// The control door has no worker lane, so its acts run one at a time on the accept loop.
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(res) { return http.Outcome.Reply(move res) }
+        let path: str = std.text.from_utf8_slice(req.path()) ?? ""
+        let app: str = req.param(0) ?? ""
+        http.Outcome.Reply(control_act(site, path, app, req.body_bytes()))
+    }
+}
+
+priv fn app_request(site: Site, mut req: http.Request) -> http.Response needs { apps.Runner, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+    let app: str = req.param(0) ?? ""
+    let path: str = req.param(1) ?? ""
+    serve_app(site, app, path)
+}
+
+/// Public requests on a worker thread.
+pub layer Workers(site: Site): http.WorkerHandler needs { apps.Runner, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        http.Outcome.Reply(app_request(site, mut req))
+    }
+}
+
+pub layer Public(site: Site): http.Exchange needs { apps.Runner, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Get, "/{app}", 0, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Get, "/{app}/*path", 1, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
+    }
+
+    /// Reached only without a worker lane, as in tests.
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(res) { return http.Outcome.Reply(move res) }
+        http.Outcome.Reply(app_request(site, mut req))
+    }
+}

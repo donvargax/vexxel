@@ -1,0 +1,78 @@
+/// Whether a request is let in: a count of the app's requests running now and a budget of
+/// instructions that refills each second, up to one second's worth. A request let in may run its
+/// whole `fuel`; what it spends beyond the budget is owed, and nothing more is let in until the
+/// refill has paid it. A refusal costs nothing of the app's.
+namespace apps
+
+@derive(Copy)
+pub struct Use {
+    pub running: u64,
+    pub budget: u64,
+    pub owed: u64,
+    /// When the budget was last refilled.
+    pub at_ns: u64,
+}
+
+@derive(Copy, Eq)
+pub enum Verdict { In, NoSlot, Spent }
+
+pub fn fresh_use(limits: Limits, now_ns: u64) -> Use { Use { running: 0, budget: limits.fuel_per_sec, owed: 0, at_ns: now_ns } }
+
+pub fn Use.admit(mut u: Use, limits: Limits, now_ns: u64) -> Verdict {
+    let gone: u64 = if now_ns > u.at_ns { (now_ns - u.at_ns) / 1000 } else { 0 }
+    // An hour pays any debt a sane limit can run up, and keeps the product in range.
+    let gone_us: u64 = if gone > 3600000000 { 3600000000 } else { gone }
+    let per_sec: u64 = limits.fuel_per_sec
+    let gain: u64 = per_sec / 1000000 * gone_us + per_sec % 1000000 * gone_us / 1000000
+    // The clock moves only when something was gained, so that short gaps still add up.
+    if gain > 0 {
+        let paid: u64 = if gain > u.owed { u.owed } else { gain }
+        u.owed -= paid
+        let rest: u64 = gain - paid
+        u.budget = if rest >= per_sec - u.budget { per_sec } else { u.budget + rest }
+        u.at_ns = now_ns
+    }
+    if u.running >= limits.slots { return Verdict.NoSlot }
+    if u.budget == 0 { return Verdict.Spent }
+    u.running += 1
+    Verdict.In
+}
+
+/// A request let in has ended, having run `used` instructions.
+pub fn Use.release(mut u: Use, used: u64) {
+    u.running -= 1
+    if used > u.budget {
+        u.owed += used - u.budget
+        u.budget = 0
+    } else {
+        u.budget -= used
+    }
+}
+
+pub shareable service Meter {
+    fn enter(app: str, limits: Limits, now_ns: u64) -> Verdict
+    fn leave(app: str, used: u64)
+}
+
+pub layer Meters: Meter {
+    let all: std.sync.Shared<std.sync.Mutex<Map<str, Use>>> = std.sync.Shared.new_mutex<Map<str, Use>>(Map.new<str, Use>())
+
+    fn enter(app: str, limits: Limits, now_ns: u64) -> Verdict {
+        std.sync.Shared.with_mutex<Map<str, Use>, Verdict>(all, |mut m: Map<str, Use>| -> Verdict {
+            let u: Use = m.lookup(app) ?? fresh_use(limits, now_ns)
+            let verdict: Verdict = u.admit(limits, now_ns)
+            m.insert(app.clone(), u)
+            verdict
+        })
+    }
+
+    fn leave(app: str, used: u64) {
+        std.sync.Shared.with_mutex<Map<str, Use>, ()>(all, |mut m: Map<str, Use>| -> () {
+            if m.lookup(app) is .Some(found) {
+                let u: Use = found
+                u.release(used)
+                m.insert(app.clone(), u)
+            }
+        })
+    }
+}
