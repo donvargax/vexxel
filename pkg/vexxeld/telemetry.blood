@@ -1,0 +1,119 @@
+/// Each app's logs and traces for Devour, under the app's own name. `log.Ring` buffers what
+/// `std.Log` is told, a record's target being its app; `export_loop` sends it grouped by app,
+/// because `log.otlp`'s own exporter has one `service.name` for the whole process. What the
+/// collector cannot take yet waits in memory, with no bound, and is lost if the process dies.
+namespace vexxeld
+
+/// What the collector made of one OTLP request.
+@derive(Copy, Eq)
+pub enum Delivery { Taken, Later, Refused }
+
+/// Where OTLP requests go: `signal` is `logs` or `traces`.
+pub shareable service Sink {
+    fn post(signal: str, body: [u8]) -> Delivery
+}
+
+/// Sends to the OTLP/HTTP collector at `url`. A send gives up after 5 s, so that a stop does not
+/// wait on a silent collector.
+pub layer HttpSink(url: str): Sink needs { http.Client } {
+    fn post(signal: str, body: [u8]) -> Delivery {
+        try {
+            let limit: http.ClientTimeout = http.ClientTimeout { connect_ms: 5000, headers_ms: 5000, total_ms: 5000, idle_ms: 5000 }
+            let req = http.ClientRequest.post("$url/v1/$signal").with_header("Content-Type", "application/x-protobuf")?.with_bytes_body(body.to_vec()).with_timeout(limit)
+            let response = http.Client.open(req)?
+            let (status, _headers, handle) = http.OpenedResponse.into_parts(move response)
+            http.Client.close_body_quiet(move handle)
+            // The statuses OTLP says to send again on.
+            if status >= 200 && status < 300 {
+                Delivery.Taken
+            } else if status == 429 || status == 502 || status == 503 || status == 504 {
+                Delivery.Later
+            } else {
+                Delivery.Refused
+            }
+        } catch {
+            _ => Delivery.Later,
+        }
+    }
+}
+
+/// Sits under `log.Ring`, which takes the IDs of the layer below it. Ring's own count from 1 in
+/// every process; these are seeded from the clock once a process. They are not random: they can be
+/// guessed from the start time.
+pub layer SeededIds: std.Log needs { std.sys.Clock } {
+    fn enabled(_level: std.log.Level, _target: str) -> bool { false }
+    fn emit(_level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, _msg: str, _fields: [std.log.Field]) {}
+    fn begin_span(_level: std.log.Level, _target: str, parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
+        let wall: i64 = std.sys.Clock.wall().ns
+        let now: u64 = std.sys.Clock.now()
+        let ids = log.internal.id_gen_seeded(if wall < 0 { 0 } else { wall.to_u64() }, now)
+        let (meta, _) = log.internal.resolve_span_meta(ids, parent, .None, now)
+        .Some(log.internal.span_meta_pack(meta))
+    }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
+        let _ = std.log.SpanOpen.into_parts(move open)
+    }
+}
+
+/// One encoded request waiting to be delivered.
+struct Batch { signal: str, body: Vec<u8>, records: u64 }
+
+/// Encodes what is buffered, one request per app and signal, onto the back of `waiting`.
+pub fn encode(buf: log.Ring.Buffer, mut waiting: std.VecDeque<Batch>) needs { Stats } {
+    let rest = buf.drain()
+    Stats.dropped(buf.dropped())
+    while rest.len() > 0 {
+        let app: str = rest[0].target.clone()
+        let mine: Vec<log.OwnedRecord> = []
+        let other: Vec<log.OwnedRecord> = []
+        for r in move rest {
+            if r.target == app { mine.push(move r) } else { other.push(move r) }
+        }
+        let events: u64 = 0
+        let spans: u64 = 0
+        for r in mine {
+            if r.kind == .Event { events += 1 }
+            if r.kind == .SpanEnd { spans += 1 }
+        }
+        if events > 0 { waiting.push_back(Batch { signal: "logs", body: log.otlp.encode_logs(app, mine.view_of()), records: events }) }
+        if spans > 0 { waiting.push_back(Batch { signal: "traces", body: log.otlp.encode_traces(app, mine.view_of()), records: spans }) }
+        rest = other
+    }
+}
+
+/// Sends from the front until the queue is empty or the collector cannot take more now; what is
+/// left goes on a later pass, in order.
+pub fn deliver(mut waiting: std.VecDeque<Batch>) needs { Stats, Sink } {
+    while waiting.pop_front() is .Some(batch) {
+        let got: Delivery = Sink.post(batch.signal, batch.body)
+        if got == .Later {
+            Stats.retried()
+            waiting.push_front(move batch)
+            break
+        }
+        if got == .Taken { Stats.sent(batch.records, 0) } else { Stats.sent(0, batch.records) }
+    }
+    let records: u64 = 0
+    for i in 0..waiting.len() {
+        if waiting.get(i) is .Some(b) { records += b.records }
+    }
+    Stats.waiting(records)
+}
+
+/// Sends every 200 ms until `stop`, then drains once more and tries for 2 s.
+pub fn export_loop(buf: log.Ring.Buffer, stop: std.sync.WaitFlag) needs { Stats, Sink, std.sys.Clock, std.sys.Stdio } {
+    let waiting: std.VecDeque<Batch> = std.VecDeque.new<Batch>()
+    while !stop.wait_timeout(200000000) {
+        encode(buf, mut waiting)
+        deliver(mut waiting)
+    }
+    encode(buf, mut waiting)
+    let deadline: u64 = std.sys.Clock.now() + 2000000000
+    while true {
+        deliver(mut waiting)
+        if waiting.len() == 0 { return }
+        if std.sys.Clock.now() >= deadline { break }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    std.sys.Stdio.eprintln("vexxeld: ${waiting.len()} telemetry batches not delivered at shutdown")
+}
