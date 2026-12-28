@@ -1,6 +1,7 @@
 /// How an app's module runs, behind `Runner` so that another kind of execution can take its place.
 /// Today a module is a Wasm guest in this process. It gets the host functions in `arity`, `proc_exit`
-/// and `fd_write`, and nothing else; each is bound to the app's own name and folder.
+/// and `fd_write`, and nothing else; each is bound to the app's own name and folder. A guest
+/// reaches its app's database with `db_query` and `db_exec` (`data.blood`).
 namespace apps
 
 /// What a request is run with.
@@ -9,6 +10,8 @@ pub struct Bounds {
     pub deployment: str,
     pub limits: Limits,
     pub kv_dir: str,
+    /// The app's database; empty for a run that has none.
+    pub data_file: str,
 }
 
 pub struct Ran {
@@ -26,6 +29,8 @@ pub struct Ran {
 pub shareable service Runner {
     /// Why the module could never run here, when it could not.
     fn check(module: [u8]) -> Option<str>
+    /// Whether the module asks for a database, and so declares its shape.
+    fn stores(module: [u8]) -> bool
     fn run(module: [u8], path: str, bounds: Bounds) -> Ran
 }
 
@@ -34,7 +39,7 @@ priv fn arity(name: str) -> Option<(u64, u64)> {
     if name == "request_read" || name == "respond" || name == "log_line" || name == "span_start" { return .Some((2, 1)) }
     if name == "log_at" { return .Some((3, 1)) }
     if name == "span_end" { return .Some((1, 1)) }
-    if name == "kv_get" || name == "kv_put" { return .Some((4, 1)) }
+    if name == "kv_get" || name == "kv_put" || name == "db_query" || name == "db_exec" { return .Some((4, 1)) }
     .None
 }
 
@@ -116,6 +121,9 @@ priv fn kv_path(b: Bounds, key: [u8]) -> str { "${b.kv_dir}/${hex(key)}" }
 
 priv const ABSENT: u64 = 4294967295
 
+@derive(std.Json)
+struct Ask { sql: str, args: Vec<str> }
+
 priv fn kv_get(mut x: wasm.Instance, b: Bounds, args: Vec<u64>) -> u64 needs { std.sys.Fs } fails { wasm.Fault, std.sys.IoError } {
     charge(mut x, 2000 + (args[1] & 4294967295))?
     let path: str = kv_path(b, read_mem(x, args[0], args[1])?)
@@ -137,8 +145,25 @@ priv fn kv_put(mut x: wasm.Instance, b: Bounds, args: Vec<u64>) -> u64 needs { s
     0
 }
 
+/// A JSON `{"sql", "args"}` in, a JSON answer out, in a span of its own. Returns the answer's
+/// length, which is more than the guest's buffer holds when the answer is cut off.
+priv fn db_call(mut x: wasm.Instance, b: Bounds, query: bool, args: Vec<u64>) -> u64 needs { AppDb, std.Log } fails { wasm.Fault } {
+    charge(mut x, 20000 + (args[1] & 4294967295))?
+    let asked: str = std.text.from_utf8_lossy(read_mem(x, args[0], args[1])?)
+    let span = std.Log.span_at(.Info, b.app, .None, if query { "db.query" } else { "db.exec" })
+    let answer: str = try {
+        let ask: Ask = std.json.decode<Ask>(asked)?
+        AppDb.run(query, ask.sql, ask.args.clone())
+    } catch { std.json.Bad { .. } => "{\"error\":\"not a request\",\"changes\":0,\"rows\":[]}" }
+    span.end_with(.Unset, [std.log.Field.Str("deployment", b.deployment.clone())])
+    let out: Vec<u8> = std.bytes.of_str(answer)
+    charge(mut x, out.len())?
+    let _ = give(mut x, args[2], args[3], out)?
+    out.len()
+}
+
 /// One host call of the guest's: its results, or `.None` when the guest exits.
-priv fn host(mut x: wasm.Instance, b: Bounds, what: str, args: Vec<u64>, path: str, mut open: Vec<std.log.Span>, mut lines: u64, mut ran: Ran) -> Option<Vec<u64>> needs { std.sys.Fs, std.Log } fails { wasm.Fault, std.sys.IoError } {
+priv fn host(mut x: wasm.Instance, b: Bounds, what: str, args: Vec<u64>, path: str, mut open: Vec<std.log.Span>, mut lines: u64, mut ran: Ran) -> Option<Vec<u64>> needs { AppDb, std.sys.Fs, std.Log } fails { wasm.Fault, std.sys.IoError } {
     charge(mut x, 100)?
     let out: Vec<u64> = []
     if what == "proc_exit" && args.len() == 1 {
@@ -176,6 +201,8 @@ priv fn host(mut x: wasm.Instance, b: Bounds, what: str, args: Vec<u64>, path: s
         out.push(kv_get(mut x, b, args)?)
     } else if what == "kv_put" {
         out.push(kv_put(mut x, b, args)?)
+    } else if what == "db_query" || what == "db_exec" {
+        out.push(db_call(mut x, b, what == "db_query", args)?)
     } else {
         let ptr: u64 = args[0]
         let len: u64 = args[1]
@@ -202,7 +229,7 @@ priv fn end_all(move open: Vec<std.log.Span>, b: Bounds) needs { std.Log } {
     for top in move open { end_span(move top, b, true) }
 }
 
-priv fn drive(m: wasm.Module, mut x: wasm.Instance, b: Bounds, path: str, mut ran: Ran) needs { std.sys.Fs, std.Log } fails { wasm.Fault, std.sys.IoError } {
+priv fn drive(m: wasm.Module, mut x: wasm.Instance, b: Bounds, path: str, mut ran: Ran) needs { AppDb, std.sys.Fs, std.Log } fails { wasm.Fault, std.sys.IoError } {
     let open: Vec<std.log.Span> = []
     // Spans the guest left open, or that a fault cut off, end as errors.
     defer end_all(move open, b)
@@ -217,7 +244,26 @@ priv fn drive(m: wasm.Module, mut x: wasm.Instance, b: Bounds, path: str, mut ra
 }
 
 /// Runs guests in this process with the interpreter in `wasm`.
-pub layer WasmRunner: Runner needs { std.sys.Fs, std.Log } {
+priv fn asks_database(m: wasm.Module) -> bool {
+    for i in m.imports {
+        if i.from == "env" && (i.name == "db_query" || i.name == "db_exec") { return true }
+    }
+    false
+}
+
+/// Runs the guest with its app's database, when it asks for one and the run has one. The file is
+/// opened and closed per request.
+priv fn drive_with_data(m: wasm.Module, mut x: wasm.Instance, b: Bounds, path: str, mut ran: Ran) needs { std.sys.Fs, std.sys.Clock, std.Log } fails { wasm.Fault, std.sys.IoError, sql.Error } {
+    if b.data_file.is_empty() || !asks_database(m) {
+        provide { NoAppDb } { drive(m, mut x, b, path, mut ran)? }
+        return
+    }
+    provide { sql.sqlite.Open(b.data_file, sql.sqlite.OpenOptions { trusted: true }) } {
+        provide { SqlAppDb } { drive(m, mut x, b, path, mut ran)? }
+    }
+}
+
+pub layer WasmRunner: Runner needs { std.sys.Fs, std.sys.Clock, std.Log } {
     fn check(module: [u8]) -> Option<str> {
         try {
             let m: wasm.Module = wasm.load(module)?
@@ -226,6 +272,10 @@ pub layer WasmRunner: Runner needs { std.sys.Fs, std.Log } {
             }
             .None
         } catch { wasm.Fault { why } => .Some(why) }
+    }
+
+    fn stores(module: [u8]) -> bool {
+        try { asks_database(wasm.load(module)?) } catch { wasm.Fault { .. } => false }
     }
 
     /// One request in a fresh instance.
@@ -238,10 +288,11 @@ pub layer WasmRunner: Runner needs { std.sys.Fs, std.Log } {
                 ran.fuel = bounds.limits.fuel - x.fuel
                 ran.memory = x.mem.len()
             }
-            drive(m, mut x, bounds, path, mut ran)?
+            drive_with_data(m, mut x, bounds, path, mut ran)?
         } catch {
             wasm.Fault { why } => { ran.fault = why },
             std.sys.IoError { .. } => { ran.fault = "the app's storage failed" },
+            _ => { ran.fault = "the app's database could not be opened" },
         }
         ran
     }

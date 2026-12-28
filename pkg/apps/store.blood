@@ -1,5 +1,5 @@
-/// What is deployed, on disk: DATA/apps/APP/ holds `deployments/ID.wasm`, `history.json`, `kv/`
-/// and `audit.log`, one line per control act. ID is the SHA-256 of the module's bytes. Acts on the
+/// What is deployed, on disk: DATA/apps/APP/ holds `deployments/ID.wasm`, `history.json`, `kv/`,
+/// `audit.log`, one line per control act, and for an app with a database what `data.blood` names. ID is the SHA-256 of the module's bytes. Acts on the
 /// store are not safe against each other: the server makes them one at a time.
 namespace apps
 
@@ -8,6 +8,18 @@ pub struct Refusal {
     pub rule: str,
     pub status: u16,
     pub message: str,
+}
+
+/// What a deploy or a rollback did: `id` is served now, `previous` was before. `changes` are the
+/// statements run on the app's database and `copy` the copy taken before them; `warning` says
+/// what this code cannot read, and `offered` is a copy it can.
+pub struct Switched {
+    pub id: str,
+    pub previous: str,
+    pub changes: Vec<str>,
+    pub copy: str,
+    pub warning: str,
+    pub offered: str,
 }
 
 priv fn refusal(rule: str, status: u16, message: str) -> Refusal {
@@ -60,8 +72,76 @@ pub fn module_of(data: str, app: str, id: str) -> Vec<u8> needs { std.sys.Fs } f
     std.sys.Fs.read(module_path(data, app, id))?
 }
 
-/// Keeps `module` and points the app's name at it: (its id, what was served before).
-pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<(str, str), Refusal> needs { Runner, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+/// The shape the module declares: one run with the path `__schema` and no database.
+priv fn declared(data: str, app: str, module: [u8], id: str, limits: Limits) -> Result<Schema, Refusal> needs { Runner } {
+    let ran: Ran = Runner.run(module, "__schema", Bounds { app: app.clone(), deployment: id[0..12].clone(), limits, kv_dir: kv_dir(data, app), data_file: "" })
+    let why: str = "the app asks for a database but does not declare its shape on the path __schema"
+    if !ran.fault.is_empty() || ran.code != 0 { return .Err(refusal("schema.invalid", 400, why)) }
+    try {
+        let want: Schema = std.json.decode<Schema>(std.text.from_utf8_slice(ran.body)?)?
+        check_schema(want)?
+        .Ok(want)
+    } catch {
+        std.json.Bad { .. } | std.Malformed { .. } => .Err(refusal("schema.invalid", 400, why)),
+        _ => .Err(refusal("schema.invalid", 400, "a table or column name in the declared shape is not a plain name")),
+    }
+}
+
+/// What the code now served cannot read. A check that fails is itself the warning: the switch has
+/// happened and is not undone.
+priv fn told(data: str, app: str, want: Schema) -> Judged needs { std.sys.Fs, std.sys.Clock } {
+    try { judge(data, app, want)? } catch {
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => unchecked(),
+        _ => unchecked(),
+    }
+}
+
+priv fn unchecked() -> Judged { Judged { warning: "the server could not check that this code reads the current data", offered: "" } }
+
+priv fn record(data: str, app: str, act: str, s: Switched) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let line: str = "$act id=${s.id} previous=${s.previous}"
+    if !s.changes.is_empty() { line = "$line changes=${s.changes.len()}" }
+    if !s.copy.is_empty() { line = "$line copy=${s.copy}" }
+    if !s.offered.is_empty() { line = "$line offered=${s.offered}" }
+    if !s.warning.is_empty() { line = "$line warning=\"${s.warning}\"" }
+    audit(data, app, line)?
+}
+
+/// Changes the app's database as `want` declares, then points the name at `id`.
+priv fn point(data: str, app: str, id: str, want: Option<Schema>) -> Result<Switched, Refusal> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let s: Switched = Switched { id: id.clone(), previous: "", changes: [], copy: "", warning: "", offered: "" }
+    let differs: Vec<str> = []
+    if want is .Some(shape) {
+        match try_migrate(data, app, shape)? {
+            .Ok(done) => {
+                s.changes = done.changes.clone()
+                s.copy = done.copy.clone()
+                differs = done.differs.clone()
+            },
+            .Err(why) => {
+                audit(data, app, "deploy refused=schema.failed")?
+                return .Err(refusal("schema.failed", 409, "the app's database could not be changed to the declared shape: it said $why. Nothing was deployed."))
+            },
+        }
+        keep_schema(data, app, id, shape)?
+    }
+    let h: History = history_of(data, app)?
+    s.previous = h.deploy(id)
+    keep(data, app, h)?
+    if want is .Some(shape) {
+        let judged: Judged = told(data, app, shape)
+        s.offered = judged.offered.clone()
+        let said: Vec<str> = []
+        if !differs.is_empty() { said.push("not changed: ${std.text.join(differs, "; ")}") }
+        if !judged.warning.is_empty() { said.push(judged.warning.clone()) }
+        s.warning = std.text.join(said, "; ")
+    }
+    record(data, app, "deploy", s)?
+    .Ok(s)
+}
+
+/// Keeps `module`, brings the app's database to the shape it declares and points the name at it.
+pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switched, Refusal> needs { Runner, Gate, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     if !valid_name(app) { return .Err(refusal("app.name-invalid", 400, "a name is 1 to 64 of a-z, 0-9 and -, not starting with -")) }
     if module.len() > limits.max_wasm { return .Err(refusal("module.too-large", 413, "the module is over ${limits.max_wasm} bytes")) }
     if Runner.check(module) is .Some(why) { return .Err(refusal("module.invalid", 400, why)) }
@@ -69,6 +149,16 @@ pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<(str,
     let all: str = "${app_dir(data, app)}/deployments"
     std.sys.Fs.make_dir_all(all)?
     std.sys.Fs.make_dir_all(kv_dir(data, app))?
+    let want: Option<Schema> = .None
+    if Runner.stores(module) {
+        match declared(data, app, module, id, limits) {
+            .Ok(shape) => { want = .Some(shape) },
+            .Err(r) => {
+                audit(data, app, "deploy refused=${r.rule}")?
+                return .Err(r)
+            },
+        }
+    }
     let path: str = module_path(data, app, id)
     if !std.sys.Fs.exists(path)? {
         if std.sys.Fs.list(all)?.len() >= limits.max_deployments {
@@ -77,25 +167,31 @@ pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<(str,
         }
         std.sys.Fs.write(path, module.to_vec())?
     }
-    let h: History = history_of(data, app)?
-    let previous: str = h.deploy(id)
-    keep(data, app, h)?
-    audit(data, app, "deploy id=$id previous=$previous")?
-    .Ok((id, previous))
+    close_app(app)
+    defer Gate.open(app)
+    point(data, app, id, want)?
 }
 
-/// Moves the app's name back: (what is served now, what it left).
-pub fn rollback(data: str, app: str) -> Result<(str, str), Refusal> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+/// Moves the app's name back and leaves its database as it is. Code that cannot read all of it is
+/// told, recorded and offered a copy; the rollback happens all the same.
+pub fn rollback(data: str, app: str) -> Result<Switched, Refusal> needs { Gate, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    if history_of(data, app)?.ids.is_empty() { return .Err(refusal("app.unknown", 404, "no app named $app")) }
+    close_app(app)
+    defer Gate.open(app)
     let h: History = history_of(data, app)?
-    if h.ids.is_empty() { return .Err(refusal("app.unknown", 404, "no app named $app")) }
     let .Some(left) = h.rollback() else {
         audit(data, app, "rollback refused=rollback.nothing")?
         return .Err(refusal("rollback.nothing", 409, "$app has no earlier deployment"))
     }
     keep(data, app, h)?
-    let now: str = h.current()
-    audit(data, app, "rollback id=$now previous=$left")?
-    .Ok((now, left))
+    let s: Switched = Switched { id: h.current(), previous: left, changes: [], copy: "", warning: "", offered: "" }
+    if kept_schema(data, app, s.id)? is .Some(shape) {
+        let judged: Judged = told(data, app, shape)
+        s.warning = judged.warning.clone()
+        s.offered = judged.offered.clone()
+    }
+    record(data, app, "rollback", s)?
+    .Ok(s)
 }
 
 /// The apps that serve something, by name.

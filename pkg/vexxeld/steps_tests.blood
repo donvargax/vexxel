@@ -216,13 +216,13 @@ priv fn site_of(limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>) 
     Site { data: DATA, limits: apps.parse_limits(limits_text(limits))? }
 }
 
-priv fn at_control(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
+priv fn at_control(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Control(site) } {
         answer_of(http.call_exchange(req))?
     }
 }
 
-priv fn at_public(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
+priv fn at_public(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Public(site) } {
         answer_of(http.call_exchange(req))?
     }
@@ -254,7 +254,7 @@ priv fn read_key(data: str) -> str needs { std.sys.Fs } fails { bdd.Failed } {
 
 priv fn only_binary() fails { bdd.Failed } { fail bdd.Failed { msg: "needs the built program" } }
 
-pub layer InProcess(buf: log.Ring.Buffer, hello: Vec<u8>, hog: Vec<u8>): Driver needs { apps.Runner, apps.Meter, Stats, Sink, Collected, Readings, std.Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub layer InProcess(buf: log.Ring.Buffer, hello: Vec<u8>, hog: Vec<u8>): Driver needs { apps.Runner, apps.Gate, apps.Meter, Stats, Sink, Collected, Readings, std.Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> = new_limits()
     let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
 
@@ -672,7 +672,7 @@ priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, ro
 // provide { std.Log.Null }
 // provide { SeededIds }
 // provide { log.Ring(buf) }
-// provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) }
+// provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) }
 // provide { apps.WasmRunner }
 // provide { InProcess(buf, hello, hog) }
 // @end

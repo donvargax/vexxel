@@ -38,7 +38,7 @@ test "ID-DASH-01 Each app's requests and failures are on the page [in-process]" 
             provide { std.Log.Null } {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
-                        provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
                             provide { apps.WasmRunner } {
                                 provide { InProcess(buf, hello, hog) } {
                                     let bdd_at: str = ""
@@ -114,7 +114,7 @@ test "ID-DASH-02 Without Devour the apps are listed and their numbers are not [i
             provide { std.Log.Null } {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
-                        provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
                             provide { apps.WasmRunner } {
                                 provide { InProcess(buf, hello, hog) } {
                                     let bdd_at: str = ""
@@ -194,7 +194,7 @@ test "ID-LIMIT-01 An app that never ends is stopped, then refused while it owes 
             provide { std.Log.Null } {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
-                        provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
                             provide { apps.WasmRunner } {
                                 provide { InProcess(buf, hello, hog) } {
                                     let bdd_at: str = ""
@@ -272,7 +272,7 @@ test "ID-LIMIT-02 An app that asks for too much memory fails alone [in-process]"
             provide { std.Log.Null } {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
-                        provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
                             provide { apps.WasmRunner } {
                                 provide { InProcess(buf, hello, hog) } {
                                     let bdd_at: str = ""
@@ -350,7 +350,7 @@ test "ID-SERVE-01 Two apps in one server are told apart [in-process]" {
             provide { std.Log.Null } {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
-                        provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
                             provide { apps.WasmRunner } {
                                 provide { InProcess(buf, hello, hog) } {
                                     let bdd_at: str = ""
@@ -432,7 +432,7 @@ test "ID-DEPLOY-01 A rollback serves what was served before [in-process]" {
             provide { std.Log.Null } {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
-                        provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
                             provide { apps.WasmRunner } {
                                 provide { InProcess(buf, hello, hog) } {
                                     let bdd_at: str = ""
@@ -506,7 +506,7 @@ test "ID-DEPLOY-02-r1 An act the server will not do says why [in-process]" {
             provide { std.Log.Null } {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
-                        provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
                             provide { apps.WasmRunner } {
                                 provide { InProcess(buf, hello, hog) } {
                                     let bdd_at: str = ""
@@ -580,7 +580,7 @@ test "ID-DEPLOY-02-r2 An act the server will not do says why [in-process]" {
             provide { std.Log.Null } {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
-                        provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
                             provide { apps.WasmRunner } {
                                 provide { InProcess(buf, hello, hog) } {
                                     let bdd_at: str = ""
@@ -654,7 +654,7 @@ test "ID-DEPLOY-02-r3 An act the server will not do says why [in-process]" {
             provide { std.Log.Null } {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
-                        provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
                             provide { apps.WasmRunner } {
                                 provide { InProcess(buf, hello, hog) } {
                                     let bdd_at: str = ""
@@ -728,7 +728,7 @@ test "ID-DEPLOY-02-r4 An act the server will not do says why [in-process]" {
             provide { std.Log.Null } {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
-                        provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
                             provide { apps.WasmRunner } {
                                 provide { InProcess(buf, hello, hog) } {
                                     let bdd_at: str = ""
@@ -808,7 +808,7 @@ test "ID-SIGNIN-01 Without the key, or with a wrong one, the control door gives 
             provide { std.Log.Null } {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
-                        provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
                             provide { apps.WasmRunner } {
                                 provide { InProcess(buf, hello, hog) } {
                                     let bdd_at: str = ""
@@ -888,7 +888,7 @@ test "ID-SIGNIN-02 A browser signs in, and its cookie only opens reading pages [
             provide { std.Log.Null } {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
-                        provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
                             provide { apps.WasmRunner } {
                                 provide { InProcess(buf, hello, hog) } {
                                     let bdd_at: str = ""
@@ -970,7 +970,7 @@ test "ID-SIGNIN-03 Replacing the key cuts off the old key and the open browser s
             provide { std.Log.Null } {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
-                        provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
                             provide { apps.WasmRunner } {
                                 provide { InProcess(buf, hello, hog) } {
                                     let bdd_at: str = ""
@@ -1183,7 +1183,7 @@ test "ID-TEL-01 Logs and traces [in-process]" {
             provide { std.Log.Null } {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
-                        provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
                             provide { apps.WasmRunner } {
                                 provide { InProcess(buf, hello, hog) } {
                                     let bdd_at: str = ""
@@ -1269,7 +1269,7 @@ test "ID-TEL-02 Counters [in-process]" {
             provide { std.Log.Null } {
                 provide { SeededIds } {
                     provide { log.Ring(buf) } {
-                        provide { std.sys.MemFs, apps.Meters, Counters, MemorySink(true) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
                             provide { apps.WasmRunner } {
                                 provide { InProcess(buf, hello, hog) } {
                                     let bdd_at: str = ""

@@ -6,6 +6,8 @@ Workspace {
     toolchain: "0.0.25"
     // What the server's HTTP library needs beyond what it is given.
     grants: [
+        // Blood's SQLite, behind the apps' databases.
+        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
