@@ -6,8 +6,9 @@
 #     again.
 #   Push to main (the cd job): every test against the built programs and in process, on Linux,
 #     macOS and Windows.
+#   Both (the image job): the container image builds and serves the README's quick start.
 # Nothing releases on its own: release.yml stays unused until a job here calls it.
-# Every job runs on two Blood versions: the one workspace.blood pins and the one named in the
+# The ci and cd jobs run on two Blood versions: the one workspace.blood pins and the one named in the
 # matrices below, the release before it. A fake test is one that starts no process
 # (.github/scripts/fake-tests.sh); everything else waits for cd.
 name: CI
@@ -160,3 +161,13 @@ jobs:
           done
       - name: Build and test
         run: bash .github/scripts/full-tests.sh
+
+  # The container image builds, and the README's quick start serves the sample app. Nothing is
+  # published.
+  image:
+    name: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: bash .github/scripts/image-test.sh
