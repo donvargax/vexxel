@@ -140,7 +140,8 @@ This is an internal build, and much of what the platform is meant to be is not t
 - The dashboard is one page, the list of apps. Logs and traces are read with the `devour` command
   in the container. Devour keeps everything it stores until you remove it.
 - The image is built for x86-64 Linux only.
-- **An app is a small Wasm module, not an ordinary Blood program.** Read
+- **An app is a small Wasm module, not an ordinary Blood program**, unless the server has been
+  given a compiler for [native apps](#native-apps), which are far less contained. Read
   [what a hosted app can do](#what-a-hosted-app-can-do), [its limits](#limits-of-each-app) and the
   server's [known limits](#known-limits) before writing one.
 
@@ -255,7 +256,8 @@ version to go back to. [The command's example](#try-it) deploys two versions and
 
 `vexxeld --help` lists the options. It has two doors, each on its own address:
 
-- **Public** (`127.0.0.1:8080`): `GET /APP` and `GET /APP/PATH` run the app. The reply carries
+- **Public** (`127.0.0.1:8080`): `GET /APP` and `GET /APP/PATH` run the app (a [native app](#native-apps)
+  takes any method). The reply carries
   `x-deployment`, the id of what served it. It is 500 when the app exits with an error, 503 when
   the server stops it (instructions, a fault), 429 when the app is over its limits and 404 when
   no app has the name.
@@ -348,6 +350,55 @@ was written after the copy is then gone, so keep the file you replace.
 
 Nothing limits the size of a database, and the work SQLite does is not counted in `fuel`.
 
+### Native apps
+
+**Early work, on x86-64 Linux, not in the container image.** A server started with
+`--native DIR` also takes ordinary Blood programs: it builds them from source and runs them as
+native code inside its own process.
+
+**The compiler's checks are the only wall between a native app and the server, and nobody has
+attacked it.** An app's declared effects record what it says it needs; they do not confine it.
+Native code can reach everything the server can: its files, the shared key, its environment, every
+app's data and the network. Deploy only code you would run as the server's user.
+
+Build the compiler once (about 8 GiB of memory and ten minutes; it needs a checkout of Blood at
+v0.0.25, that release's toolchain, clang, lld, g++ and LLVM's `llvm-config`), then start the
+server with it. `--data` and `--native` must be absolute paths:
+
+```sh
+BLOOD_SRC=/path/to/blood STOCK=$HOME/.blood/toolchains/v0.0.25 sh native/build.sh "$PWD/../vexxel-native"
+./vexxeld serve --data "${TMPDIR:-/tmp}/vexxel-native-try" --native "$(cd ../vexxel-native && pwd)"
+./vexxel deploy path/to/app --native --app todo
+```
+
+The app is a program whose `main` sets itself up and calls `http.serve`. It is not changed: the
+server's `http.serve` opens no port, and hands it the requests for `/APP/...` with that prefix
+removed, any method. What `main` set up lives until the version is replaced or the server stops.
+A second version and `vexxel rollback` work as for any app. A build takes some minutes; the
+running version keeps answering.
+
+- **A call that traps** (an index out of bounds, say) answers 503, and the app's next request
+  starts it again. The memory the failed call held is lost until the server restarts.
+- **No limit on time or memory.** `fuel`, `fuel_per_sec` and `max_pages` do not apply: an app
+  that loops holds its serving thread until the server is restarted, and four of those stop every
+  app. An app that takes all the memory takes the server with it.
+- **A crash in native code**, such as a segfault, ends the whole server.
+- One request at a time per app. A request is at most 64 KiB, a reply just under 1 MiB, and an
+  app's packed source at most `max_wasm` bytes. `slots` and `max_deployments` apply.
+- Only `http.serve`: not `serve_with`, `serve_on`, `serve_on_signals`, `listen_on` or
+  `BoundServer`. **Do not deploy an app that listens itself:** the deploy succeeds, the app opens
+  a real port inside the server, its first request through Vexxel takes a serving thread for
+  good, and the server no longer stops on `SIGTERM`.
+- An app gets no command-line arguments, and has no program file of its own to start again.
+- Relative paths are the app's folder, `DATA/apps/APP/files`, only while `main` sets up: open the
+  database there. Its files are not copied before a deploy, and a rollback leaves them as they are.
+- No third-party Git dependencies, and no `ffi` in the app's `package.blood`.
+- A `main` that fails to start shows at the first request, not at deploy.
+- What the app logs goes to the server's standard error, not to Devour.
+- A replaced version's code stays loaded until the server restarts.
+
+What may improve these is in the [roadmap](ROADMAP.md).
+
 ### Telemetry
 
 With `--devour http://127.0.0.1:4318` the server sends each app's logs and traces to
@@ -399,6 +450,7 @@ minute; fuel and request time are per second now; memory is the largest a reques
 | `pkg/vexxeldgen/` | Writes the scenario tests of `vexxeld`. |
 | `pkg/apps/` | Deployments, rollback, each app's limits and data, and the runner that executes a module. |
 | `pkg/wasm/` | The Wasm interpreter. |
+| `native/` | The compiler patches, the link pass, the package patches and the shim for [native apps](#native-apps). |
 | `examples/hello/` | The sample app. |
 | `testdata/` | Apps only the scenarios deploy. |
 
