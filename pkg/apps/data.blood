@@ -1,0 +1,391 @@
+/// One SQLite file per app (`DATA/apps/APP/data.sqlite`) and what a deploy or a rollback does with
+/// it. The app's code declares its shape (`Schema`, answered on the path `__schema`); a deploy only
+/// adds, or applies a declared rename, after copying the file to `copies/`; a rollback changes
+/// nothing. Code that cannot read all of the data is told, with the newest copy it can read.
+/// Database files are opened `trusted`: the server is their only writer. bsqlite has
+/// `PRAGMA table_info(t)` but not `pragma_table_info(?)`, and refuses `ATTACH`.
+namespace apps
+
+@derive(std.Json)
+pub struct Column { pub name: str, pub decl: str }
+
+@derive(std.Json)
+pub struct Table { pub name: str, pub columns: Vec<Column> }
+
+/// The one change that does not only add. Applied when `from` is there and `to` is not.
+@derive(std.Json)
+pub struct Rename { pub table: str, pub from: str, pub to: str }
+
+@derive(std.Json)
+pub struct Schema { pub tables: Vec<Table>, pub renames: Option<Vec<Rename>> }
+
+/// The renames an app's file has been through, kept beside it: older code does not declare them.
+@derive(std.Json)
+struct Applied { renames: Vec<Rename> }
+
+/// What a deploy did to the file: the statements run, what it declares that no statement changes,
+/// and the copy taken first, or "".
+pub struct Changed { pub changes: Vec<str>, pub differs: Vec<str>, pub copy: str }
+
+/// An empty `warning` means the code reads everything. `offered` is a copy it can read, or "".
+pub struct Judged { pub warning: str, pub offered: str }
+
+pub fn data_file(data: str, app: str) -> str { "${app_dir(data, app)}/data.sqlite" }
+
+priv fn schema_file(data: str, app: str, id: str) -> str { "${app_dir(data, app)}/schemas/$id.json" }
+
+/// A copy as replies and the audit log name it: relative to the data folder.
+priv fn copy_name(app: str, file: str) -> str { "apps/$app/copies/$file" }
+
+/// The names a declaration may use go into SQL as they are.
+pub fn check_schema(want: Schema) fails { sql.Error } {
+    for table in want.tables {
+        sql.validate_ident(table.name)?
+        for c in table.columns { sql.validate_ident(c.name)? }
+    }
+    for r in want.renames ?? [] {
+        sql.validate_ident(r.table)?
+        sql.validate_ident(r.from)?
+        sql.validate_ident(r.to)?
+    }
+}
+
+pub fn keep_schema(data: str, app: str, id: str, want: Schema) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${app_dir(data, app)}/schemas")?
+    std.sys.write_text(schema_file(data, app, id), std.json.encode(want))?
+}
+
+pub fn kept_schema(data: str, app: str, id: str) -> Option<Schema> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let path: str = schema_file(data, app, id)
+    if !std.sys.Fs.exists(path)? { return .None }
+    .Some(std.json.decode<Schema>(std.sys.Fs.read_text(path)?)?)
+}
+
+priv fn applied(data: str, app: str) -> Vec<Rename> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let path: str = "${app_dir(data, app)}/renames.json"
+    if !std.sys.Fs.exists(path)? { return [] }
+    std.json.decode<Applied>(std.sys.Fs.read_text(path)?)?.renames.clone()
+}
+
+pub fn cell(v: sql.Val) -> str {
+    match v {
+        .Text(s) => s.clone(),
+        .Int(n) => "$n",
+        .Real(n) => "$n",
+        .Bool(b) => "$b",
+        .Null => "",
+        _ => "<bytes>",
+    }
+}
+
+/// Every row of a statement, every cell a string.
+pub fn rows_of(text: str, args: Vec<sql.Val>) -> Vec<Vec<str>> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Vec<str>> = []
+    match sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Query, text, args, 0)? {
+        .Rows { rows } => {
+            for r in rows.items {
+                let line: Vec<str> = []
+                for v in r.vals { line.push(cell(v)) }
+                out.push(line)
+            }
+        },
+        .Exec { .. } => {},
+    }
+    out
+}
+
+/// A column as the file has it: its type and default as `PRAGMA table_info` writes them.
+struct Has { column: str, kind: str, unset: str }
+
+priv fn columns_of(table: str) -> Vec<Has> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Has> = []
+    for r in rows_of("PRAGMA table_info(\"$table\")", [])? {
+        out.push(Has { column: r[1].clone(), kind: std.text.ascii_upper_str(r[2]), unset: r[4].clone() })
+    }
+    out
+}
+
+priv fn kind_in(has: Vec<Has>, column: str) -> Option<str> {
+    for h in has { if h.column == column { return .Some(h.kind.clone()) } }
+    .None
+}
+
+priv fn kind_of(decl: str) -> str {
+    for word in decl.split(" ") { return std.text.ascii_upper_str(word) }
+    ""
+}
+
+priv fn rename_sql(r: Rename) -> str { "ALTER TABLE ${r.table} RENAME COLUMN ${r.from} TO ${r.to}" }
+
+/// The statements that bring the file up to `want`; `differs` gets what none of them changes.
+priv fn plan(want: Schema, mut differs: Vec<str>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for table in want.tables {
+        let has: Vec<Has> = columns_of(table.name)?
+        if has.is_empty() {
+            let columns: Vec<str> = []
+            for c in table.columns { columns.push("${c.name} ${c.decl}") }
+            out.push("CREATE TABLE ${table.name} (${std.text.join(columns, ", ")})")
+            continue
+        }
+        for c in table.columns {
+            if kind_in(has, c.name) is .Some(kind) {
+                if kind != kind_of(c.decl) { differs.push("${table.name}.${c.name} is $kind, declared ${kind_of(c.decl)}") }
+                continue
+            }
+            let step: str = "ALTER TABLE ${table.name} ADD COLUMN ${c.name} ${c.decl}"
+            for r in want.renames ?? [] {
+                if r.table == table.name && r.to == c.name && kind_in(has, r.from) is .Some(_) { step = rename_sql(r) }
+            }
+            out.push(step)
+        }
+    }
+    out
+}
+
+/// What `want` declares that the file does not have.
+priv fn lacking(want: Schema) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for table in want.tables {
+        let has: Vec<Has> = columns_of(table.name)?
+        for c in table.columns {
+            match kind_in(has, c.name) {
+                .None => out.push("${table.name}.${c.name}"),
+                .Some(kind) => if kind != kind_of(c.decl) { out.push("${table.name}.${c.name} (is $kind)") },
+            }
+        }
+    }
+    out
+}
+
+priv fn declares(table: Table, column: str) -> bool {
+    for c in table.columns { if c.name == column { return true } }
+    false
+}
+
+/// Whether `column` is in the file and holds a value that is not its default.
+priv fn holds_values(table: str, column: str) -> bool needs { sql.Db } fails { sql.Error } {
+    for h in columns_of(table)? {
+        if h.column != column { continue }
+        let unset: str = if h.unset.is_empty() { "NULL" } else { h.unset.clone() }
+        return rows_of("SELECT count(*) FROM $table WHERE $column IS NOT $unset", [])?[0][0] != "0"
+    }
+    false
+}
+
+priv fn gather(table: str, column: str, mut out: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let name: str = "$table.$column"
+    if holds_values(table, column)? && !out.contains(name) { out.push(name) }
+}
+
+/// Columns across an applied rename from the one `want` declares that hold values: code declaring
+/// `want` runs, but does not show them.
+priv fn hidden(want: Schema, renames: Vec<Rename>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for r in renames {
+        for table in want.tables {
+            if table.name != r.table || declares(table, r.from) == declares(table, r.to) { continue }
+            let old: bool = declares(table, r.from)
+            gather(table.name, if old { r.to } else { r.from }, mut out)?
+        }
+    }
+    out
+}
+
+/// A default as `PRAGMA table_info` writes it, as the value a cell holds.
+priv fn unquoted(d: str) -> str {
+    if d.len() >= 2 && d.starts_with("'") && d.ends_with("'") { d[1..d.len() - 1].clone() } else { d.clone() }
+}
+
+/// Every value in the file that is not its column's default, by table and row. Column names are
+/// left out, so that a value is the same value before and after a rename.
+priv fn cells() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for table in rows_of("SELECT name FROM sqlite_schema WHERE type = 'table'", [])? {
+        let name: str = table[0].clone()
+        let has: Vec<Has> = columns_of(name)?
+        for r in rows_of("SELECT rowid, * FROM \"$name\"", [])? {
+            for i in 1..r.len() {
+                if r[i].is_empty() || r[i] == unquoted(has[i - 1].unset) { continue }
+                out.push("$name|${r[0]}|${r[i]}")
+            }
+        }
+    }
+    out
+}
+
+/// Why code declaring `want` cannot read all of a file.
+priv fn short_of(path: str, want: Schema, renames: Vec<Rename>) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let why: Vec<str> = []
+    provide { sql.sqlite.Open(path, sql.sqlite.OpenOptions { trusted: true }) } {
+        let lacks: Vec<str> = lacking(want)?
+        if !lacks.is_empty() { why.push("it wants ${std.text.join(lacks, ", ")}") }
+        let hides: Vec<str> = hidden(want, renames)?
+        if !hides.is_empty() { why.push("it does not show the values in ${std.text.join(hides, ", ")}") }
+    }
+    why
+}
+
+priv fn cells_of(path: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(path, sql.sqlite.OpenOptions { trusted: true }) } { cells()? }
+}
+
+priv fn holds_all(path: str, live: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let held: Map<str, bool> = Map.new<str, bool>()
+    for c in cells_of(path)? { held.insert(c.clone(), true) }
+    for c in cells_of(live)? { if held.lookup(c) is .None { return false } }
+    true
+}
+
+priv fn copy_file(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("$to.new", std.sys.Fs.read(from)?)?
+    std.sys.Fs.rename("$to.new", to)?
+}
+
+priv fn remove_database(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for side in ["", "-wal", "-shm"] {
+        if std.sys.Fs.exists("$path$side")? { std.sys.Fs.remove("$path$side")? }
+    }
+}
+
+/// File names of an app's copies, oldest first: the time in the name has a fixed width.
+priv fn copies(data: str, app: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir: str = "${app_dir(data, app)}/copies"
+    let out: Vec<str> = []
+    if std.sys.Fs.exists(dir)? {
+        for entry in std.sys.Fs.list(dir)? { if entry.name.ends_with(".sqlite") { out.push(entry.name.clone()) } }
+    }
+    out.sort()
+    out
+}
+
+/// The newest copy that code declaring `want` can read, and whether it holds every value the live
+/// file does.
+priv fn offer(data: str, app: str, want: Schema, renames: Vec<Rename>) -> (str, bool) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+    let all: Vec<str> = copies(data, app)?
+    let i: u64 = all.len()
+    while i > 0 {
+        i -= 1
+        // A scratch copy: opening a database may write to it.
+        let scratch: str = "${app_dir(data, app)}/probe.sqlite"
+        remove_database(scratch)?
+        copy_file("${app_dir(data, app)}/copies/${all[i]}", scratch)?
+        defer { let _ = try remove_database(scratch) }
+        if short_of(scratch, want, renames)?.is_empty() {
+            return (copy_name(app, all[i]), holds_all(scratch, data_file(data, app))?)
+        }
+    }
+    ("", false)
+}
+
+/// Says what code declaring `want` cannot read of the app's data. Changes nothing in it.
+pub fn judge(data: str, app: str, want: Schema) -> Judged needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error } {
+    let renames: Vec<Rename> = applied(data, app)?
+    let why: Vec<str> = short_of(data_file(data, app), want, renames)?
+    if why.is_empty() { return Judged { warning: "", offered: "" } }
+    let (copy, whole) = offer(data, app, want, renames)?
+    let about: str = if copy.is_empty() { "; there is no copy it can read" } else if whole { "" } else { "; the offered copy does not hold all current values" }
+    Judged { warning: "this code cannot read the current data: ${std.text.join(why, "; ")}$about", offered: copy }
+}
+
+/// Puts every committed change in the main file, so that the file alone is the data, and copies it.
+priv fn take_copy(data: str, app: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+    let path: str = data_file(data, app)
+    provide { sql.sqlite.Open(path, sql.sqlite.OpenOptions { trusted: true }) } {
+        if sql.sqlite.Sqlite.wal_checkpoint_mode(sql.sqlite.CheckpointMode.Truncate)?.busy != 0 { fail sql.Error.Busy }
+    }
+    std.sys.Fs.make_dir_all("${app_dir(data, app)}/copies")?
+    let file: str = "${std.sys.Clock.wall().ns}.sqlite"
+    copy_file(path, "${app_dir(data, app)}/copies/$file")?
+    copy_name(app, file)
+}
+
+/// Brings the app's file up to `want`, copying it first if anything will change. The statements
+/// commit together or not at all. The caller holds the app's gate closed.
+pub fn migrate(data: str, app: str, want: Schema) -> Changed needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error } {
+    let path: str = data_file(data, app)
+    let existed: bool = std.sys.Fs.exists(path)?
+    let differs: Vec<str> = []
+    let steps: Vec<str> = []
+    provide { sql.sqlite.Open(path, sql.sqlite.OpenOptions { trusted: true }) } {
+        steps = plan(want, mut differs)?
+    }
+    if steps.is_empty() { return Changed { changes: steps, differs, copy: "" } }
+    let copy: str = if existed { take_copy(data, app)? } else { "" }
+    provide { sql.sqlite.Open(path, sql.sqlite.OpenOptions { trusted: true }) } {
+        let _ = sql.tx_write(|mut tx: sql.Tx| -> u64 {
+            for s in steps { let _ = tx.exec(sql.frag(s))? }
+            steps.len()
+        })?
+    }
+    let done: Vec<Rename> = applied(data, app)?
+    let before: u64 = done.len()
+    for r in want.renames ?? [] { if steps.contains(rename_sql(r)) { done.push(r.clone()) } }
+    if done.len() > before {
+        std.sys.write_text("${app_dir(data, app)}/renames.json", std.json.encode(Applied { renames: done }))?
+    }
+    Changed { changes: steps, differs, copy }
+}
+
+/// The guest's way to its app's database. There is no way to name another app's file.
+pub service AppDb {
+    /// The answer as JSON: `{"error", "changes", "rows"}`, every cell a string.
+    fn run(query: bool, text: str, args: Vec<str>) -> str
+}
+
+@derive(std.Json)
+struct DbAnswer { error: str, changes: i64, rows: Vec<Vec<str>> }
+
+priv fn failed(why: str) -> str { std.json.encode(DbAnswer { error: why.clone(), changes: 0, rows: [] }) }
+
+/// `migrate`, with a database that will not take the change as an answer in words.
+pub fn try_migrate(data: str, app: str, want: Schema) -> Result<Changed, str> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    try {
+        .Ok(migrate(data, app, want)?)
+    } catch {
+        sql.Error.Connection => .Err("Connection"),
+        sql.Error.Busy => .Err("Busy"),
+        sql.Error.Timeout => .Err("Timeout"),
+        sql.Error.UniqueViolation => .Err("UniqueViolation"),
+        sql.Error.ForeignKeyViolation => .Err("ForeignKeyViolation"),
+        sql.Error.Constraint => .Err("Constraint"),
+        sql.Error.Syntax { at } => .Err("Syntax at $at"),
+        sql.Error.NotFound => .Err("NotFound"),
+        sql.Error.Decode => .Err("Decode"),
+        sql.Error.Transaction => .Err("Transaction"),
+        sql.Error.MigrationMismatch { .. } => .Err("MigrationMismatch"),
+        sql.Error.Usage => .Err("Usage"),
+        sql.Error.Internal => .Err("Internal"),
+        _ => ?,
+    }
+}
+
+/// For a run that has no database: the one that asks an app for its shape.
+pub layer NoAppDb: AppDb {
+    fn run(_query: bool, _text: str, _args: Vec<str>) -> str { failed("no database in this call") }
+}
+
+pub layer SqlAppDb: AppDb needs { sql.Db } {
+    fn run(query: bool, text: str, args: Vec<str>) -> str {
+        let values: Vec<sql.Val> = []
+        for a in args { values.push(sql.text(a)) }
+        try {
+            if query { return std.json.encode(DbAnswer { error: "", changes: 0, rows: rows_of(text, values)? }) }
+            std.json.encode(DbAnswer { error: "", changes: sql.exec(text, values)?, rows: [] })
+        } catch {
+            sql.Error.Connection => failed("Connection"),
+            sql.Error.Busy => failed("Busy"),
+            sql.Error.Timeout => failed("Timeout"),
+            sql.Error.UniqueViolation => failed("UniqueViolation"),
+            sql.Error.ForeignKeyViolation => failed("ForeignKeyViolation"),
+            sql.Error.Constraint => failed("Constraint"),
+            sql.Error.Syntax { at } => failed("Syntax at $at"),
+            sql.Error.NotFound => failed("NotFound"),
+            sql.Error.Decode => failed("Decode"),
+            sql.Error.Transaction => failed("Transaction"),
+            sql.Error.MigrationMismatch { .. } => failed("MigrationMismatch"),
+            sql.Error.Usage => failed("Usage"),
+            sql.Error.Internal => failed("Internal"),
+        }
+    }
+}

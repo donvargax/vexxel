@@ -1,0 +1,29 @@
+/// What the server warns about an app's data reaches whoever ran the command. A stub door gives
+/// the warning: the scenarios' fake keeps no data.
+namespace vexxel
+
+priv layer WarningDoor: Door {
+    fn deploy(_to: Target, app: str, _artifact: Vec<u8>) -> Moved fails { Refused } {
+        Moved { app: app.clone(), id: "new", previous: "old", warning: .None, offered: .None }
+    }
+    fn rollback(_to: Target, app: str) -> Moved fails { Refused } {
+        Moved { app: app.clone(), id: "old", previous: "new", warning: .Some("this code cannot read the current data"), offered: .Some("apps/web/copies/1.sqlite") }
+    }
+    fn apps(_to: Target) -> Apps fails { Refused } { Apps { apps: [] } }
+}
+
+priv layer NoBuilder: Builder {
+    fn build(folder: str) -> Built fails { Refused } { fail refused("folder.invalid", folder, "", bdd.exitcode.USAGE) }
+}
+
+@tag("smoke")
+test "a rollback prints the server's warning and the copy it offers" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, WarningDoor, NoBuilder } {
+        assert run(["rollback", "web"]) == 0
+        assert run(["rollback", "web", "--json"]) == 0
+        let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("warning: this code cannot read the current data\n")
+        assert out.contains("data folder: apps/web/copies/1.sqlite\n")
+        assert out.contains("\"warning\":\"this code cannot read the current data\",\"offered\":\"apps/web/copies/1.sqlite\"")
+    }
+}

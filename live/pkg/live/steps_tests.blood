@@ -50,20 +50,20 @@ priv fn request(post: bool, path: str, body: str) -> http.TestReq {
     if post { http.TestReq.post(path).body_bytes(std.bytes.of_str(body).view_of()) } else { http.TestReq.get(path) }
 }
 
-priv fn at_control(site: vexxeld.Site, req: http.TestReq) -> Got needs { vexxeld.Source, apps.Runner, vexxeld.Stats, vexxeld.Readings, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
+priv fn at_control(site: vexxeld.Site, req: http.TestReq) -> Got needs { vexxeld.Source, apps.Runner, apps.Gate, vexxeld.Stats, vexxeld.Readings, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, vexxeld.Control(site) } {
         answer_of(http.call_exchange(req))?
     }
 }
 
-priv fn at_public(site: vexxeld.Site, req: http.TestReq) -> Got needs { apps.Runner, apps.Meter, vexxeld.Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
+priv fn at_public(site: vexxeld.Site, req: http.TestReq) -> Got needs { apps.Runner, apps.Gate, apps.Meter, vexxeld.Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, vexxeld.Public(site) } {
         answer_of(http.call_exchange(req))?
     }
 }
 
 /// The compiler starts with the scenario and leaves with the test's process.
-pub layer InProcess(data: str, compiler: str, example_dir: str): Driver needs { Pipe, apps.Meter, vexxeld.Stats, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub layer InProcess(data: str, compiler: str, example_dir: str): Driver needs { Pipe, apps.Meter, apps.Gate, vexxeld.Stats, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
 
     fn start() fails { bdd.Failed } {
@@ -211,7 +211,7 @@ pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std
 // let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
 // let root: str = folder.path()
 // defer std.r#test.TempDir.close_quiet(move folder)
-// provide { Pipe, apps.Meters, vexxeld.Counters }
+// provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters }
 // provide { InProcess(root, compiler, example) }
 // @end
 

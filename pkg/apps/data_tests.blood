@@ -1,0 +1,173 @@
+/// Deploys, rollbacks and writes in random order, through the real `deploy` and `rollback` on a
+/// real database in memory, against a model of the rules: a deploy only adds or renames, after
+/// copying; a rollback leaves the data; the server says what the served code cannot read and
+/// offers the newest copy it can.
+namespace apps
+
+/// The three shapes, as `testdata/notes1`, `notes2` and `notes3` declare them: the module's bytes
+/// are the version's digit.
+priv fn shape_of(version: u64) -> str {
+    let id: str = "{\"name\":\"id\",\"decl\":\"INTEGER PRIMARY KEY\"}"
+    let body: str = "{\"name\":\"body\",\"decl\":\"TEXT NOT NULL DEFAULT ''\"}"
+    let text: str = "{\"name\":\"text\",\"decl\":\"TEXT NOT NULL DEFAULT ''\"}"
+    let pinned: str = "{\"name\":\"pinned\",\"decl\":\"INTEGER NOT NULL DEFAULT 0\"}"
+    if version == 1 { return "{\"tables\":[{\"name\":\"notes\",\"columns\":[$id,$body]}]}" }
+    if version == 2 { return "{\"tables\":[{\"name\":\"notes\",\"columns\":[$id,$body,$pinned]}]}" }
+    "{\"tables\":[{\"name\":\"notes\",\"columns\":[$id,$text,$pinned]}],\"renames\":[{\"table\":\"notes\",\"from\":\"body\",\"to\":\"text\"}]}"
+}
+
+priv layer Shapes: Runner {
+    fn check(_module: [u8]) -> Option<str> { .None }
+    fn stores(_module: [u8]) -> bool { true }
+    fn run(module: [u8], _path: str, _bounds: Bounds) -> Ran {
+        Ran { code: 0, body: std.bytes.of_str(shape_of((module[0] - 48).to_u64())), fault: "", fuel: 0, memory: 0 }
+    }
+}
+
+/// What a file holds: which columns it has, whether the rename ran, and each row's value in
+/// `body` or `text`, "" for none.
+struct File { body: bool, text: bool, pinned: bool, renamed: bool, bodies: Vec<str>, texts: Vec<str> }
+
+struct Model { served: Vec<u64>, live: File, copies: Vec<File> }
+
+priv fn copy_of(f: File) -> File {
+    File { body: f.body, text: f.text, pinned: f.pinned, renamed: f.renamed, bodies: f.bodies.clone(), texts: f.texts.clone() }
+}
+
+priv fn any_value(values: Vec<str>) -> bool {
+    for v in values { if !v.is_empty() { return true } }
+    false
+}
+
+/// Whether code of `version` reads all of `f`, given the renames the live file has been through.
+priv fn reads(version: u64, f: File, renamed: bool) -> bool {
+    if version == 3 { return f.text && f.pinned && !(renamed && f.body && any_value(f.bodies)) }
+    f.body && (version == 1 || f.pinned) && !(renamed && f.text && any_value(f.texts))
+}
+
+/// Whether every value of the live file is in `f`, under either name.
+priv fn holds_every(f: File, live: File) -> bool {
+    for i in 0..live.bodies.len() {
+        for v in [live.bodies[i].clone(), live.texts[i].clone()] {
+            if v.is_empty() { continue }
+            if i >= f.bodies.len() || (f.bodies[i] != v && f.texts[i] != v) { return false }
+        }
+    }
+    true
+}
+
+priv fn migrate_model(mut m: Model, version: u64) {
+    let wants_text: bool = version == 3
+    let wants_pinned: bool = version != 1
+    if m.served.is_empty() {
+        m.live.body = !wants_text
+        m.live.text = wants_text
+        m.live.pinned = wants_pinned
+        return
+    }
+    let column: bool = if wants_text { m.live.text } else { m.live.body }
+    if column && (m.live.pinned || !wants_pinned) { return }
+    m.copies.push(copy_of(m.live))
+    if wants_pinned { m.live.pinned = true }
+    if column { return }
+    if !wants_text { m.live.body = true; return }
+    // Version 3 declares the rename: `text` is missing, so `body`, if there, becomes it.
+    m.live.text = true
+    if m.live.body {
+        m.live.body = false
+        m.live.renamed = true
+        m.live.texts = m.live.bodies.clone()
+        for i in 0..m.live.bodies.len() { m.live.bodies[i] = "" }
+    }
+}
+
+/// The warning and the offer the server should give for the served version: what the warning must
+/// hold, "" for no warning; and the copy to offer, by its values.
+priv fn expected(m: Model) -> (str, Option<File>) {
+    let version: u64 = m.served[m.served.len() - 1]
+    if reads(version, m.live, m.live.renamed) { return ("", .None) }
+    let i: u64 = m.copies.len()
+    while i > 0 {
+        i -= 1
+        if reads(version, m.copies[i], m.live.renamed) {
+            let about: str = if holds_every(m.copies[i], m.live) { "cannot read the current data" } else { "does not hold all current values" }
+            return (about, .Some(copy_of(m.copies[i])))
+        }
+    }
+    ("there is no copy it can read", .None)
+}
+
+priv fn column_of(path: str, column: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let out: Vec<str> = []
+    provide { sql.sqlite.Open(path, sql.sqlite.OpenOptions { trusted: true }) } {
+        for row in rows_of("SELECT $column FROM notes ORDER BY id", [])? { out.push(row[0].clone()) }
+    }
+    out
+}
+
+priv fn same(got: Vec<str>, want: Vec<str>) -> bool { std.text.join(got, "|") == std.text.join(want, "|") }
+
+/// The file's notes are the model's, in the columns the model says it has.
+priv fn file_is(path: str, f: File) -> bool needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    if f.body && !same(column_of(path, "body")?, f.bodies) { return false }
+    if f.text && !same(column_of(path, "text")?, f.texts) { return false }
+    true
+}
+
+priv fn switched(m: Model, s: Switched) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    assert s.id == hex(std.bytes.of_str("${m.served[m.served.len() - 1]}"))
+    let (says, offer) = expected(m)
+    if says.is_empty() { assert s.warning.is_empty() } else { assert s.warning.contains(says) }
+    match offer {
+        .Some(f) => assert file_is("/data/${s.offered}", f)?,
+        .None => assert s.offered.is_empty(),
+    }
+}
+
+priv fn step(mut m: Model, choice: u64, n: u64) needs { Runner, Gate, std.sys.Fs, std.sys.Clock } fails { sql.Error, std.sys.IoError, std.json.Bad, std.Malformed } {
+    if choice < 3 {
+        let version: u64 = choice + 1
+        let before: u64 = m.copies.len()
+        migrate_model(mut m, version)
+        if m.served.is_empty() || m.served[m.served.len() - 1] != version { m.served.push(version) }
+        let .Ok(s) = deploy("/data", "app", std.bytes.of_str("$version"), limits_of(no_limits_file(), "app"))? else { assert false; return }
+        assert s.copy.is_empty() == (m.copies.len() == before)
+        if m.copies.len() > before { assert file_is("/data/${s.copy}", m.copies[before])? }
+        switched(m, s)?
+    } else if choice == 3 {
+        match rollback("/data", "app")? {
+            .Ok(s) => {
+                let _ = m.served.pop() ?? 0
+                switched(m, s)?
+            },
+            .Err(_) => assert m.served.len() < 2,
+        }
+    } else {
+        // The served code writes a note, when it has its column to write to.
+        if m.served.is_empty() { return }
+        let text: bool = m.served[m.served.len() - 1] == 3
+        if !(if text { m.live.text } else { m.live.body }) { return }
+        let note: str = "note$n"
+        m.live.bodies.push(if text { "" } else { note.clone() })
+        m.live.texts.push(if text { note.clone() } else { "" })
+        let column: str = if text { "text" } else { "body" }
+        provide { sql.sqlite.Open(data_file("/data", "app"), sql.sqlite.OpenOptions { trusted: true }) } {
+            let _ = sql.exec("INSERT INTO notes($column) VALUES(?)", [sql.text(note)])?
+        }
+    }
+    if !m.served.is_empty() { assert file_is(data_file("/data", "app"), m.live)? }
+}
+
+@tag("smoke")
+test "a deploy or a rollback keeps every value and says what the served code cannot read" (seed: u64) {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs, Gates, Shapes } {
+            let m: Model = Model { served: [], live: File { body: false, text: false, pinned: false, renamed: false, bodies: [], texts: [] }, copies: [] }
+            let roll: u64 = seed + 1
+            for n in 0..60 {
+                roll = (roll * 1103515245 + 12345) % 2147483648
+                step(mut m, (roll / 65536) % 5, n)?
+            }
+        }
+    }
+}

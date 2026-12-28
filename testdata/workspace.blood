@@ -1,0 +1,4 @@
+// The notes guests share `noteslib`, and a path dependency needs a workspace over both.
+Workspace {
+    members: ["noteslib", "notes1", "notes2", "notes3", "notesbad"]
+}

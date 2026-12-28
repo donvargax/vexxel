@@ -69,7 +69,7 @@ priv fn push(state: std.sync.Shared<std.sync.Mutex<State>>, app: str, answer: st
             s.apps[at].ids.push(id.clone())
             s.apps[at].answers.push(answer.clone())
         }
-        Moved { app: app.clone(), id, previous }
+        Moved { app: app.clone(), id, previous, warning: .None, offered: .None }
     })
 }
 
@@ -84,7 +84,7 @@ priv fn pop(state: std.sync.Shared<std.sync.Mutex<State>>, app: str) -> Result<M
         let previous: str = s.apps[i].ids[s.apps[i].ids.len() - 1].clone()
         s.apps[i].ids.truncate(s.apps[i].ids.len() - 1)
         s.apps[i].answers.truncate(s.apps[i].answers.len() - 1)
-        .Ok(Moved { app: app.clone(), id: s.apps[i].ids[s.apps[i].ids.len() - 1].clone(), previous })
+        .Ok(Moved { app: app.clone(), id: s.apps[i].ids[s.apps[i].ids.len() - 1].clone(), previous, warning: .None, offered: .None })
     })
 }
 

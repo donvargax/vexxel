@@ -1,0 +1,64 @@
+/// Keeps requests out of an app while the server copies or changes its database: a request holds
+/// the app's gate with others, a deploy or a rollback holds it alone. Waiting requests are not
+/// refused.
+namespace apps
+
+@derive(Copy)
+struct Held { running: u64, closed: bool }
+
+pub shareable service Gate {
+    fn try_enter(app: str) -> bool
+    fn leave(app: str)
+    /// Closes the app to new requests; true once none is running.
+    fn try_close(app: str) -> bool
+    fn open(app: str)
+}
+
+priv fn held(m: Map<str, Held>, app: str) -> Held { m.lookup(app) ?? Held { running: 0, closed: false } }
+
+pub layer Gates: Gate {
+    let all: std.sync.Shared<std.sync.Mutex<Map<str, Held>>> = std.sync.Shared.new_mutex<Map<str, Held>>(Map.new<str, Held>())
+
+    fn try_enter(app: str) -> bool {
+        std.sync.Shared.with_mutex<Map<str, Held>, bool>(all, |mut m: Map<str, Held>| -> bool {
+            let h: Held = held(m, app)
+            if h.closed { return false }
+            h.running += 1
+            m.insert(app.clone(), h)
+            true
+        })
+    }
+
+    fn leave(app: str) {
+        std.sync.Shared.with_mutex<Map<str, Held>, ()>(all, |mut m: Map<str, Held>| -> () {
+            let h: Held = held(m, app)
+            h.running -= 1
+            m.insert(app.clone(), h)
+        })
+    }
+
+    fn try_close(app: str) -> bool {
+        std.sync.Shared.with_mutex<Map<str, Held>, bool>(all, |mut m: Map<str, Held>| -> bool {
+            let h: Held = held(m, app)
+            h.closed = true
+            m.insert(app.clone(), h)
+            h.running == 0
+        })
+    }
+
+    fn open(app: str) {
+        std.sync.Shared.with_mutex<Map<str, Held>, ()>(all, |mut m: Map<str, Held>| -> () {
+            let h: Held = held(m, app)
+            h.closed = false
+            m.insert(app.clone(), h)
+        })
+    }
+}
+
+pub fn enter_app(app: str) needs { Gate, std.sys.Clock } {
+    while !Gate.try_enter(app) { std.sys.Clock.sleep(std.time.millis(1)) }
+}
+
+pub fn close_app(app: str) needs { Gate, std.sys.Clock } {
+    while !Gate.try_close(app) { std.sys.Clock.sleep(std.time.millis(1)) }
+}

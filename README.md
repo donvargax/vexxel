@@ -4,8 +4,8 @@ A self-hosted platform for apps written in [Blood](https://github.com/anomalyco/
 
 **Pre-alpha, for trying out and internal testing.** It hosts small apps, deploys them by hash, rolls
 them back, sends their logs, traces and counters to a collector and shows them on a dashboard page.
-Deploys and the dashboard are behind one shared key over HTTPS ([Sign in](#sign-in)). There is no
-database yet. Do not run it where it matters: see [Limits](#limits).
+Deploys and the dashboard are behind one shared key over HTTPS ([Sign in](#sign-in)). Each app can
+keep [its own data](#an-apps-data) in SQLite. Do not run it where it matters: see [Limits](#limits).
 
 ## Quick start
 
@@ -263,15 +263,52 @@ afresh, and it can call only these, imported from `env` with `extern service`
 | `log_line`, `log_at` | Writes a log line, at info or at a level from 0 (debug) to 3 (error): the first 20 of a request, 256 bytes each. |
 | `span_start`, `span_end` | Opens a span inside the request's, and closes the innermost one. |
 | `kv_get`, `kv_put` | A small store of the app's own: keys up to 256 bytes. |
+| `db_query`, `db_exec` | One statement on the app's own [SQLite database](#an-apps-data). |
 
 It also gets WASI's `proc_exit` and `fd_write` (what it prints becomes log lines), and nothing
 else: a deploy that imports anything more is refused.
 
 **Blood's ordinary packages and services are not available to an app.** No `http`, no network,
-no files, no environment, no clock, no randomness, no tasks or threads, no database, no `log`
+no files, no environment, no clock, no randomness, no tasks or threads, no `sql` package, no `log`
 package. It cannot read a request's method, headers, query or body, set a status or a header, or
 call another app. Build it with `BLOOD_CPU=-mno-simd128`: the interpreter has no SIMD, and no
 floating-point arithmetic.
+
+### An app's data
+
+An app that imports `db_query` or `db_exec` gets one SQLite file of its own, `DATA/apps/APP/data.sqlite`.
+It survives restarts, deploys and rollbacks, and no call names another app's.
+
+**Calls.** Both take `{"sql": "...", "args": ["..."]}` and write
+`{"error": "", "changes": 0, "rows": [["..."]]}` into the guest's buffer. `db_query` fills `rows`,
+`db_exec` fills `changes`. Arguments and cells are strings (`NULL` is `""`, a blob is `<bytes>`).
+The call returns the answer's length: when that is more than the buffer holds, the answer was cut.
+
+**Shape.** The app's code declares its tables and answers the declaration, as JSON, on the path
+`__schema` (the server asks at deploy; so can anyone, at `/APP/__schema`):
+
+```json
+{"tables": [{"name": "notes", "columns": [
+    {"name": "id", "decl": "INTEGER PRIMARY KEY"},
+    {"name": "text", "decl": "TEXT NOT NULL DEFAULT ''"}]}],
+ "renames": [{"table": "notes", "from": "body", "to": "text"}]}
+```
+
+[testdata/noteslib](testdata/noteslib/lib.blood) and [testdata/notes3](testdata/notes3/main.blood)
+are a whole example. `renames` is optional.
+
+**A deploy** creates the tables and columns that are missing, and applies a declared rename. It
+changes nothing else: it never drops anything or changes a type. Before any change to an existing
+file it copies the file to `DATA/apps/APP/copies/`. A change SQLite cannot make (a required column
+with no default, say) is refused with `schema.failed`, and nothing is deployed.
+
+**A rollback** moves the code and leaves the data as it is. When the code now served cannot read
+all of it (a column it declares is gone, or a rename hides values from it), the rollback still
+happens. The reply and the audit log say why in `warning`, and `offered` names the newest copy that
+code can read, saying so when the copy does not hold all current values. A deploy of older code
+tells you the same way. `vexxel` prints both. The server never restores a copy. `DATA` is `/data/vexxel` in the container. To use a copy, stop
+the server, put the copy in place of `data.sqlite` and remove `data.sqlite-wal` and `-shm`; what
+was written after the copy is then gone, so keep the file you replace.
 
 ### Limits of each app
 
@@ -290,6 +327,8 @@ floating-point arithmetic.
 | `kv_keys`, `kv_value` | 32, 4096 | Keys in the store, and bytes in a value. |
 | `max_wasm` | 262,144 | Bytes in a module. |
 | `max_deployments` | 32 | Modules kept. |
+
+Nothing limits the size of a database, and the work SQLite does is not counted in `fuel`.
 
 ### Telemetry
 
@@ -318,6 +357,19 @@ minute; fuel and request time are per second now; memory is the largest a reques
 - Counters and fuel budgets start again when the server restarts.
 - Trace ids are seeded from the clock, so they can be guessed.
 - Deployments and the key-value store are plain files, written without syncing to disk.
+- **A request to an app with a database costs about 12 ms**, against 0.5 ms without one (100
+  rows, one busy Linux machine): the file is opened and closed for each request.
+- No transactions for an app: each call is one statement and commits by itself.
+- After a rename, older code that writes again puts values in the old column, so they are split
+  between two. The server says so; merging them is up to you. It only knows the renames it applied,
+  and a value equal to its column's default is not counted.
+- Indexes, defaults and `NOT NULL` are not compared, and drops and type changes are not applied.
+  Schema statements an app runs itself are neither preceded by a copy nor recorded.
+- A statement naming a missing column answers `NotFound`, without the column's name.
+- Copies are never deleted. Neither a copy nor a write is forced to disk: a power loss can lose the
+  latest writes, and was not tested.
+- A deploy or a rollback waits for the app's running requests, and new ones wait for it, holding
+  request threads. Another process writing to the file is not held out.
 - The server has been exercised on Linux; macOS and Windows have not been tried.
 
 ## Layout
@@ -327,7 +379,7 @@ minute; fuel and request time are per second now; memory is the largest a reques
 | `pkg/` | One folder per package. `workspace.blood` takes them all. |
 | `pkg/vexxeld/` | The server: its two doors, sign-in, dashboard, telemetry, counters and scenarios. |
 | `pkg/vexxeldgen/` | Writes the scenario tests of `vexxeld`. |
-| `pkg/apps/` | Deployments, rollback, each app's limits, and the runner that executes a module. |
+| `pkg/apps/` | Deployments, rollback, each app's limits and data, and the runner that executes a module. |
 | `pkg/wasm/` | The Wasm interpreter. |
 | `examples/hello/` | The sample app. |
 | `testdata/` | Apps only the scenarios deploy. |
