@@ -1,0 +1,162 @@
+# Two tiers.
+#   Pull request (the ci job): Linux, the checks, then the fake tests tagged smoke and those that
+#     reach a changed .blood file.
+#   Push to main (the ci job): Linux, the checks and every fake test. Where a pull request's run
+#     passed on this very tree with this Blood, neither the checks nor the tests it ran are run
+#     again.
+#   Push to main (the cd job): every test against the built programs and in process, on Linux,
+#     macOS and Windows.
+# Nothing releases on its own: release.yml stays unused until a job here calls it.
+# Every job runs on two Blood versions: the one workspace.blood pins and the one named in the
+# matrices below, the release before it. A fake test is one that starts no process
+# (.github/scripts/fake-tests.sh); everything else waits for cd.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+    inputs:
+      os:
+        description: The systems cd runs on, a JSON list of linux, macos and windows.
+        type: string
+        default: '["linux","macos","windows"]'
+
+permissions:
+  contents: read
+
+# On main a running run finishes. On a pull request a newer head cancels the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BLOOD_TOOLCHAIN: local # the compiler the job installed, whatever the workspace pins
+
+jobs:
+  ci:
+    name: ci (Blood ${{ matrix.blood || 'pinned' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        blood: ["", "0.0.24"] # "" is workspace.blood's pin
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    # Blood builds with Clang, which a self-hosted runner lacks and cannot install without root.
+    container: mcr.microsoft.com/devcontainers/cpp:ubuntu-24.04@sha256:2c413470d822e147ef6f2f53f1c2001940fedbb35f39e040ec379ec9a160070f
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+      actions: read # a pull request run's receipt
+    timeout-minutes: 30
+    env:
+      GITHUB_TOKEN: ${{ github.token }} # mise's release lookups, without the anonymous limit
+      # What the audit compares with: the pull request's base, or the branch before the push.
+      BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the audit's base and what the change touches
+      # In a container the checkout belongs to another user than the job's.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/blood-tools
+        with:
+          version: ${{ matrix.blood }}
+      # A receipt is an artifact naming the fake tests a pull request's run passed, after its
+      # checks passed too. It is named for the tree that run tested and its Blood, so it matches a
+      # push only when the pushed files are exactly those. No receipt, or none that can be read:
+      # everything runs.
+      - name: Receipt
+        id: receipt
+        run: |
+          version=$(blood version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+          name="fake-receipt-$(git rev-parse 'HEAD^{tree}')-blood-$version"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" != push ]; then exit 0; fi
+          get() { curl -sSfL -H "Authorization: Bearer $GITHUB_TOKEN" "$@"; }
+          url=$(get "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=1" |
+            jq -r '[.artifacts[] | select(.expired | not)][0].archive_download_url // empty') || url=
+          if [ -n "$url" ] && get -o "$RUNNER_TEMP/receipt.zip" "$url" &&
+            unzip -oq "$RUNNER_TEMP/receipt.zip" -d "$RUNNER_TEMP/receipt" &&
+            [ -f "$RUNNER_TEMP/receipt/passed.txt" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "A pull request's run passed $(wc -l < "$RUNNER_TEMP/receipt/passed.txt") fake tests on this tree." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No receipt for this tree: every check and fake test runs." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      # package.lock holds Blood's own `verify` at the pinned version, and another compiler
+      # refuses it.
+      - name: Packages
+        env:
+          VERSION: ${{ matrix.blood }}
+        run: |
+          if [ -n "$VERSION" ]; then blood pkg update; fi
+          blood pkg fetch
+      - name: Tools
+        if: steps.receipt.outputs.found != 'true'
+        run: mise trust && mise install
+      - name: Type check, lint and scenario tests' freshness
+        if: steps.receipt.outputs.found != 'true'
+        run: mise run check && mise run lint && mise run scenarios
+      # Once a change is enough: bandage reads the source and needs no compiler.
+      - name: Audit
+        if: matrix.blood == '' && steps.receipt.outputs.found != 'true'
+        run: mise run audit
+      - name: Fake tests
+        env:
+          RECEIPT: ${{ runner.temp }}/receipt/passed.txt
+        run: PASSED="$RUNNER_TEMP/passed.txt" bash .github/scripts/fake-tests.sh
+      - name: Keep the receipt
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.receipt.outputs.name }}
+          path: ${{ runner.temp }}/passed.txt
+          overwrite: true
+
+  # Every test against the built programs, on each system.
+  cd:
+    name: cd (${{ matrix.os }}, Blood ${{ matrix.blood || 'pinned' }})
+    if: github.event_name == 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os || '["linux","macos","windows"]') }}
+        blood: ["", "0.0.24"] # as ci's
+    runs-on: ${{ matrix.os == 'linux' && (vars.CI_RUNNER || 'ubuntu-latest') || format('{0}-latest', matrix.os) }}
+    # On Linux, as ci's; macOS and Windows run on the runner itself.
+    container: ${{ matrix.os == 'linux' && 'mcr.microsoft.com/devcontainers/cpp:ubuntu-24.04@sha256:2c413470d822e147ef6f2f53f1c2001940fedbb35f39e040ec379ec9a160070f' || '' }}
+    defaults:
+      run:
+        shell: bash # Git for Windows' bash on windows
+    timeout-minutes: 30
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      # The files as they are in the repository: generated tests are compared byte for byte.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - if: matrix.os == 'linux'
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/blood-tools
+        with:
+          version: ${{ matrix.blood }}
+      - name: Packages
+        env:
+          VERSION: ${{ matrix.blood }}
+        run: |
+          if [ -n "$VERSION" ]; then blood pkg update; fi
+          blood pkg fetch
+      - name: Type check and scenario tests' freshness
+        run: |
+          blood check
+          for dir in pkg/*gen; do
+            [ -d "$dir" ] || continue
+            blood run "$(basename "$dir").main" -- --check
+          done
+      - name: Build and test
+        run: bash .github/scripts/full-tests.sh

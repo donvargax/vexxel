@@ -1,0 +1,65 @@
+name: Blood tools
+description: Installs a Blood compiler, the one workspace.blood pins unless told otherwise, and mise on Linux.
+inputs:
+  version:
+    description: A Blood release; the one workspace.blood pins when empty.
+    default: ""
+  ref:
+    description: The commit whose workspace.blood names the compiler; the checkout's own when empty.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+      if: runner.os == 'Linux'
+      with:
+        install: false
+    # What vcvars would set, and the runner's own clang and lld-link, as Blood's own Windows
+    # workflow sets them up.
+    - name: MSVC, the Windows SDK and LLVM
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ([string]::IsNullOrWhiteSpace($vsPath)) { throw "No Visual Studio with the VC tools found." }
+        Import-Module (Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+        $before = $env:PATH -split ';'
+        Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+        foreach ($p in ($env:PATH -split ';')) {
+          if ($p -and $before -notcontains $p) { $p | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
+        }
+        foreach ($v in @("INCLUDE", "LIB", "LIBPATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir")) {
+          $val = [System.Environment]::GetEnvironmentVariable($v)
+          if ($val) { "$v=$val" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append }
+        }
+        "$env:ProgramFiles\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+    - name: Install Blood
+      shell: bash
+      env:
+        REF: ${{ inputs.ref }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        version=$VERSION
+        if [ -z "$version" ]; then
+          workspace=$(if [ -n "$REF" ]; then git show "$REF:workspace.blood"; else cat workspace.blood; fi)
+          version=$(sed -n 's/^ *toolchain: *"\([^"]*\)".*/\1/p' <<<"$workspace")
+        fi
+        if [ -z "$version" ]; then echo "workspace.blood pins no toolchain" >&2; exit 1; fi
+        case "$RUNNER_OS" in
+          Linux) asset=linux-x86_64.tar.gz ;;
+          macOS) asset=macos-arm64.tar.gz ;;
+          Windows) asset=windows-x86_64.zip ;;
+        esac
+        file="$RUNNER_TEMP/blood-$version-$asset"
+        curl -sSfL -o "$file" "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$asset"
+        mkdir -p "$RUNNER_TEMP/blood"
+        bin="$RUNNER_TEMP/blood"
+        case "$asset" in
+          # Windows' own tar reads zips; its bash has no unzip, and GNU tar cannot.
+          *.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$file" -C "$bin"; bin="$bin/bin" ;;
+          *) tar -xzf "$file" -C "$bin" ;;
+        esac
+        echo "$bin" >> "$GITHUB_PATH"
+        "$bin/blood" version
