@@ -161,6 +161,250 @@ test "ID-DASH-02 Without Devour the apps are listed and their numbers are not [b
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
+fn sc_id_dash_03(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:27: a running server with a collector"
+    a_server_with_collector()?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:28: \"hello\" is deployed to \"alpha\""
+    deployed_to("hello", "alpha")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:29: \"/alpha/ana\" answers 200 with \"hi ana\""
+    answers("/alpha/ana", 200, "hi ana")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:30: the page \"/apps/alpha\" comes to say \"Versions\""
+    page_comes_to_say("/apps/alpha", "Versions")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:31: the page \"/apps/alpha\" comes to say \"Serving\""
+    page_comes_to_say("/apps/alpha", "Serving")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:32: the page \"/apps/alpha\" comes to say \"requests, up to\""
+    page_comes_to_say("/apps/alpha", "requests, up to")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:33: the page \"/apps/alpha\" comes to say 'class=\"bars\"'"
+    page_comes_to_say("/apps/alpha", "class=\"bars\"")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:34: the page \"/logs\" comes to say 'value=\"alpha\"'"
+    page_comes_to_say("/logs", "value=\"alpha\"")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:35: the page \"/logs\" comes to say \"hi ana\""
+    page_comes_to_say("/logs", "hi ana")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:36: the page \"/logs?q=hi+ana\" comes to say \"hi ana\""
+    page_comes_to_say("/logs?q=hi+ana", "hi ana")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:37: the page \"/logs?q=nothing+like+it\" comes to say \"No lines in the last 24 hours match.\""
+    page_comes_to_say("/logs?q=nothing+like+it", "No lines in the last 24 hours match.")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:38: the page \"/logs?level=error\" comes to say \"No lines in the last 24 hours match.\""
+    page_comes_to_say("/logs?level=error", "No lines in the last 24 hours match.")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:39: the page \"/traces\" comes to say \"GET /alpha/ana\""
+    page_comes_to_say("/traces", "GET /alpha/ana")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:40: the page \"/traces\" comes to say \"guest.run\""
+    page_comes_to_say("/traces", "guest.run")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:41: the page \"/\" comes to say \"alpha deployed\""
+    page_comes_to_say("/", "alpha deployed")?
+}
+
+@tag("id-dash-03", "linux", "in-process")
+test "ID-DASH-03 An app's page, the logs and the traces show what its requests did [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { apps.WasmRunner } {
+                                provide { InProcess(buf, guests) } {
+                                    let bdd_at: str = ""
+                                    try { sc_id_dash_03(mut bdd_at)? } catch {
+                                        bdd.Failed { msg } => {
+                                            bdd_failure = "$bdd_at: $msg"
+                                            let _ = dbg(bdd_failure.clone())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-dash-03", "linux", "binary")
+test "ID-DASH-03 An app's page, the logs and the traces show what its requests did [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_dash_03(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_dash_04(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:45: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:46: \"hello\" is deployed to \"alpha\""
+    deployed_to("hello", "alpha")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:47: the page \"/apps/alpha\" comes to say \"Devour is not answering\""
+    page_comes_to_say("/apps/alpha", "Devour is not answering")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:48: the page \"/logs\" comes to say \"Devour is not answering\""
+    page_comes_to_say("/logs", "Devour is not answering")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:49: the page \"/traces\" comes to say \"Devour is not answering\""
+    page_comes_to_say("/traces", "Devour is not answering")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:50: the page \"/apps/nobody\" answers 404"
+    page_answers("/apps/nobody", 404)?
+}
+
+@tag("id-dash-04", "in-process")
+test "ID-DASH-04 Without Devour every page says it has nothing to show [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { apps.WasmRunner } {
+                                provide { InProcess(buf, guests) } {
+                                    let bdd_at: str = ""
+                                    try { sc_id_dash_04(mut bdd_at)? } catch {
+                                        bdd.Failed { msg } => {
+                                            bdd_failure = "$bdd_at: $msg"
+                                            let _ = dbg(bdd_failure.clone())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-dash-04", "binary")
+test "ID-DASH-04 Without Devour every page says it has nothing to show [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_dash_04(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_dash_05(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:54: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:55: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:56: the sign-in form fits a phone"
+    sign_in_fits()?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:57: the browser signs in with the key"
+    signs_in()?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:58: every page comes in the theme the browser chose"
+    themes_served()?
+}
+
+@tag("id-dash-05", "in-process")
+test "ID-DASH-05 The sign-in form fits a phone, and each theme is served as chosen [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { apps.WasmRunner } {
+                                provide { InProcess(buf, guests) } {
+                                    let bdd_at: str = ""
+                                    try { sc_id_dash_05(mut bdd_at)? } catch {
+                                        bdd.Failed { msg } => {
+                                            bdd_failure = "$bdd_at: $msg"
+                                            let _ = dbg(bdd_failure.clone())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-dash-05", "binary")
+test "ID-DASH-05 The sign-in form fits a phone, and each theme is served as chosen [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_dash_05(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
 fn sc_id_data_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/vexxeld/features/data.feature:5: a running server"
     a_server()?

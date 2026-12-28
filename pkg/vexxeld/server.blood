@@ -165,8 +165,8 @@ priv fn control_act(site: Site, req_path: str, app: str, body: [u8]) -> http.Res
 
 priv fn storage_failed() -> http.Response { problem(503, "server.io", "the server's storage failed") }
 
-priv fn denied(path: str) -> http.Response {
-    if path == "/" { return login_page("") }
+priv fn denied(path: str, theme: str) -> http.Response {
+    if path == "/" { return login_page(theme, "") }
     problem(401, "key.refused", "the shared key is needed").with_header("www-authenticate", "Bearer")
 }
 
@@ -174,26 +174,44 @@ priv fn to_dashboard(cookie: str) -> http.Response {
     http.Response.text(303, "").with_header("location", "/").with_header("set-cookie", cookie)
 }
 
+priv fn param_of(asked: [(str, str)], name: str) -> str { http.Form.get_cloned(asked, name) ?? "" }
+
+/// A page of the dashboard, or its `/api/apps`. The routes in `Control` are the only paths.
+priv fn read_page(site: Site, path: str, theme: str, req: http.Request) -> http.Response needs { Readings, std.sys.Fs, std.sys.Clock } {
+    let asked: Vec<(str, str)> = []
+    let query: str = std.text.from_utf8_lossy(req.query())
+    let parsed: Option<Vec<(str, str)>> = try http.parse_query_pairs(query)
+    if parsed is .Some(pairs) { asked = pairs.clone() }
+    try {
+        if path == "/api/apps" { return http.Response.json(200, overview(site.data, "1m")?) }
+        if path == "/logs" { return logs_page(site, theme, param_of(asked.view_of(), "app"), param_of(asked.view_of(), "q"), param_of(asked.view_of(), "level"), param_of(asked.view_of(), "limit"))? }
+        if path == "/traces" { return traces_page(site, theme, param_of(asked.view_of(), "app"), param_of(asked.view_of(), "trace"))? }
+        if path.starts_with("/apps/") {
+            let app: str = req.param(0) ?? ""
+            let page: Option<http.Response> = app_page(site, theme, app, param_of(asked.view_of(), "range"))?
+            if page is .Some(res) { return res.clone() }
+            return problem(404, "app.unknown", "no app named $app")
+        }
+        overview_page(site, theme)?
+    } catch { std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => storage_failed() }
+}
+
 /// One control request. The sign-in form is the only thing served without the key. `/control`
 /// takes it in the header only; the reading pages also take the browser's cookie.
 priv fn operate(site: Site, mut req: http.Request) -> http.Response needs { Source, apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     let path: str = std.text.from_utf8_slice(req.path()) ?? ""
+    let theme: str = theme_of(req)
     if path == "/login" && http.unmatched_response(req) is .None {
         let form: Vec<(str, str)> = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
         let sent: str = http.Form.get_cloned(form, "key") ?? ""
-        if !key_matches(site.data, sent) { return login_page("That is not the key.") }
+        if !key_matches(site.data, sent) { return login_page(theme, "That is not the key.") }
         return to_dashboard(cookie_of(sent))
     }
     let reading: bool = !path.starts_with("/control/")
-    if !by_header(site.data, req) && !(reading && by_cookie(site.data, req)) { return denied(path) }
+    if !by_header(site.data, req) && !(reading && by_cookie(site.data, req)) { return denied(path, theme) }
     if http.unmatched_response(req) is .Some(res) { return res.clone() }
     if path == "/logout" { return to_dashboard("${cookie_of("")}; Max-Age=0") }
-    if path == "/" || path == "/api/apps" {
-        return try {
-            let seen: Overview = overview(site.data)?
-            if path == "/" { dashboard_page(seen) } else { http.Response.json(200, seen) }
-        } catch { std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => storage_failed() }
-    }
+    if reading && path != "/metrics" { return read_page(site, path, theme, req) }
     control_act(site, path, req.param(0) ?? "", req.body_bytes())
 }
 
@@ -211,6 +229,9 @@ pub layer Control(site: Site): http.Exchange needs { Source, apps.Runner, apps.G
         b.add_with_plan(.Get, "/logout", 6, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
         b.add_with_plan(.Get, "/api/apps", 7, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
         b.add_with_plan(.Post, "/control/more/{op}", 8, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
+        b.add_with_plan(.Get, "/apps/{app}", 9, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Get, "/logs", 10, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Get, "/traces", 11, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
     }
 
     /// The control door has no worker lane, so its requests run one at a time on the accept loop.
