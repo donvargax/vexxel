@@ -4,7 +4,7 @@
 namespace apps
 
 /// What one app may use.
-@derive(std.Json, Copy)
+@derive(std.Json)
 pub struct Limits {
     /// Instructions one request may run, host work included.
     pub fuel: u64,
@@ -16,8 +16,11 @@ pub struct Limits {
     pub slots: u64,
     pub kv_keys: u64,
     pub kv_value: u64,
-    /// The largest module a deploy may send, in bytes.
-    pub max_wasm: u64,
+    /// The largest Wasm module a deploy may send, in bytes; unlimited when left out.
+    pub max_wasm: Option<u64>,
+    /// The largest packed source of a native app a deploy may send, in bytes; unlimited when
+    /// left out.
+    pub max_native_source: Option<u64>,
     /// The most modules kept for the app.
     pub max_deployments: u64,
 }
@@ -29,7 +32,8 @@ pub const DEFAULTS: Limits = Limits {
     slots: 2,
     kv_keys: 32,
     kv_value: 4096,
-    max_wasm: 262144,
+    max_wasm: .None,
+    max_native_source: .None,
     max_deployments: 32,
 }
 
@@ -43,6 +47,7 @@ pub struct Change {
     pub kv_keys: Option<u64>,
     pub kv_value: Option<u64>,
     pub max_wasm: Option<u64>,
+    pub max_native_source: Option<u64>,
     pub max_deployments: Option<u64>,
 }
 
@@ -61,7 +66,8 @@ priv fn over(base: Limits, c: Change) -> Limits {
         slots: c.slots ?? base.slots,
         kv_keys: c.kv_keys ?? base.kv_keys,
         kv_value: c.kv_value ?? base.kv_value,
-        max_wasm: c.max_wasm ?? base.max_wasm,
+        max_wasm: match c.max_wasm { .Some(most) => .Some(most), .None => base.max_wasm },
+        max_native_source: match c.max_native_source { .Some(most) => .Some(most), .None => base.max_native_source },
         max_deployments: c.max_deployments ?? base.max_deployments,
     }
 }

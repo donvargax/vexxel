@@ -914,11 +914,21 @@ fn sc_id_native_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     answers("/alpha/bo", 200, "hi bo")?
     bdd_at = "pkg/vexxeld/features/native.feature:17: \"/web/ana\" answers 200 with \"two ana\""
     answers("/web/ana", 200, "two ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:18: \"web\" is rolled back"
+    bdd_at = "pkg/vexxeld/features/native.feature:18: \"web\" sends back a body of 3000000 bytes"
+    sends_back("web", 3000000)?
+    bdd_at = "pkg/vexxeld/features/native.feature:19: a native app that says \"large\" in 9000000 bytes of source is deployed to \"web\""
+    native_deployed_sized("large", 9000000, "web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:20: \"/web/ana\" answers 200 with \"large ana\""
+    answers("/web/ana", 200, "large ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:21: \"web\" is rolled back"
     rolled_back("web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:19: \"/web/ana\" answers 200 with \"one ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:22: \"/web/ana\" answers 200 with \"two ana\""
+    answers("/web/ana", 200, "two ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:23: \"web\" is rolled back"
+    rolled_back("web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:24: \"/web/ana\" answers 200 with \"one ana\""
     answers("/web/ana", 200, "one ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:20: \"/alpha/bo\" answers 200 with \"hi bo\""
+    bdd_at = "pkg/vexxeld/features/native.feature:25: \"/alpha/bo\" answers 200 with \"hi bo\""
     answers("/alpha/bo", 200, "hi bo")?
 }
 
@@ -957,33 +967,43 @@ test "ID-NATIVE-01 A native app is deployed and rolled back beside a Wasm one [i
 }
 
 fn sc_id_native_02(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/native.feature:24: a running server"
+    bdd_at = "pkg/vexxeld/features/native.feature:29: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/native.feature:25: \"hello\" is deployed to \"alpha\""
+    bdd_at = "pkg/vexxeld/features/native.feature:30: \"hello\" is deployed to \"alpha\""
     deployed_to("hello", "alpha")?
-    bdd_at = "pkg/vexxeld/features/native.feature:26: a native app that says \"one\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/native.feature:31: a native app that says \"one\" is deployed to \"web\""
     native_deployed("one", "web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:27: \"/web/ana\" answers 200 with \"one ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:32: \"/web/ana\" answers 200 with \"one ana\""
     answers("/web/ana", 200, "one ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:28: a native app that says \"two\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/native.feature:33: a native app that says \"two\" is deployed to \"web\""
     native_deployed("two", "web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:29: \"/web/ana\" answers 200 with \"two ana\""
-    answers("/web/ana", 200, "two ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:30: \"web\" lists 2 deployments"
-    lists_deployments("web", 2)?
-    bdd_at = "pkg/vexxeld/features/native.feature:31: a native app that does not build is refused for \"web\" with 400 \"module.invalid\""
-    native_refused("web", 400, "module.invalid")?
-    bdd_at = "pkg/vexxeld/features/native.feature:32: \"/web/boom\" answers 503 with \"the app's code trapped\""
-    answers("/web/boom", 503, "the app's code trapped")?
-    bdd_at = "pkg/vexxeld/features/native.feature:33: \"/alpha/bo\" answers 200 with \"hi bo\""
-    answers("/alpha/bo", 200, "hi bo")?
     bdd_at = "pkg/vexxeld/features/native.feature:34: \"/web/ana\" answers 200 with \"two ana\""
     answers("/web/ana", 200, "two ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:35: \"web\" is rolled back"
+    bdd_at = "pkg/vexxeld/features/native.feature:35: \"web\" lists 2 deployments"
+    lists_deployments("web", 2)?
+    bdd_at = "pkg/vexxeld/features/native.feature:36: a native app that does not build is refused for \"web\" with 400 \"module.invalid\""
+    native_refused("web", 400, "module.invalid")?
+    bdd_at = "pkg/vexxeld/features/native.feature:37: \"/web/boom\" answers 503 with \"the app's code trapped\""
+    answers("/web/boom", 503, "the app's code trapped")?
+    bdd_at = "pkg/vexxeld/features/native.feature:38: \"/alpha/bo\" answers 200 with \"hi bo\""
+    answers("/alpha/bo", 200, "hi bo")?
+    bdd_at = "pkg/vexxeld/features/native.feature:39: \"/web/ana\" answers 200 with \"two ana\""
+    answers("/web/ana", 200, "two ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:40: \"web\" sends back a body of 3000000 bytes"
+    sends_back("web", 3000000)?
+    bdd_at = "pkg/vexxeld/features/native.feature:41: a native app that says \"large\" in 9000000 bytes of source is deployed to \"web\""
+    native_deployed_sized("large", 9000000, "web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:42: \"/web/ana\" answers 200 with \"large ana\""
+    answers("/web/ana", 200, "large ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:43: \"web\" is rolled back"
     rolled_back("web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:36: \"/web/ana\" answers 200 with \"one ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:44: \"/web/ana\" answers 200 with \"two ana\""
+    answers("/web/ana", 200, "two ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:45: \"web\" is rolled back"
+    rolled_back("web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:46: \"/web/ana\" answers 200 with \"one ana\""
     answers("/web/ana", 200, "one ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:37: \"/alpha/bo\" answers 200 with \"hi bo\""
+    bdd_at = "pkg/vexxeld/features/native.feature:47: \"/alpha/bo\" answers 200 with \"hi bo\""
     answers("/alpha/bo", 200, "hi bo")?
 }
 

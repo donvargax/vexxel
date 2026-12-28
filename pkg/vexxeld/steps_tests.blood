@@ -49,7 +49,7 @@ priv fn new_limits() -> std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> {
 }
 
 priv fn change(fuel: u64, per_sec: u64) -> apps.Change {
-    apps.Change { fuel: .Some(fuel), fuel_per_sec: .Some(per_sec), max_pages: .None, slots: .None, kv_keys: .None, kv_value: .None, max_wasm: .None, max_deployments: .None }
+    apps.Change { fuel: .Some(fuel), fuel_per_sec: .Some(per_sec), max_pages: .None, slots: .None, kv_keys: .None, kv_value: .None, max_wasm: .None, max_native_source: .None, max_deployments: .None }
 }
 
 priv fn add_limit(all: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>, app: str, fuel: u64, per_sec: u64) {
@@ -229,15 +229,19 @@ priv fn site_of(limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>) 
     Site { data: DATA, limits: apps.parse_limits(limits_text(limits))? }
 }
 
+/// The harness reads no more than its own config says, over what a route allows; the server takes
+/// the route's word.
+priv fn test_config() -> http.Config { http.Config { max_body: std.u32.MAX.to_u64() } }
+
 priv fn at_control(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, NoSource, Control(site) } {
-        answer_of(http.call_exchange(req))
+        answer_of(http.call_exchange(req, test_config()))
     }
 }
 
 priv fn at_public(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Public(site) } {
-        answer_of(http.call_exchange(req))
+        answer_of(http.call_exchange(req, test_config()))
     }
 }
 
@@ -727,6 +731,11 @@ pub layer FakeHost: apps.NativeHost needs { std.sys.Fs } {
         let words: Vec<str> = std.text.from_utf8_lossy(request).split(" ")
         let asked: str = if words.len() > 1 { words[1].clone() } else { "" }
         if asked == "/boom" { return apps.no_reply("the app's code trapped") }
+        if asked == "/echo" {
+            let at: u64 = 0
+            while at + 4 <= request.len() && std.text.from_utf8_lossy(request[at..at + 4]) != "\r\n\r\n" { at += 1 }
+            return apps.Reply { status: 200, head: "", body: request[at + 4..request.len()].to_vec(), fault: "" }
+        }
         let name: str = if asked.starts_with("/") { asked[1..asked.len()].clone() } else { asked }
         apps.Reply { status: 200, head: "Content-Type: text/plain\r\n", body: std.bytes.of_str("$says $name"), fault: "" }
     }
@@ -749,16 +758,21 @@ priv const NATIVE_PACKAGE: str = r###"Package {
 "###
 
 /// The app of the native scenarios, after its `says` line and `page`: it answers `GET /NAME`
-/// with what it says and the name, and reads past the end of a list for `boom`.
+/// with what it says and the name, reads past the end of a list for `boom`, and sends a `POST /echo`
+/// its body back.
 priv const NATIVE_MAIN: str = r###"
 pub layer Web: http.App {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_endpoint(http.get_route("/{name}"), 0u32)?
+        b.add_endpoint(http.post_route("/echo"), 1u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) {
             return res
+        }
+        if req.head.method is http.Method.Post {
+            return http.Response.bytes(200u16, req.body_bytes().to_vec())
         }
         let name: str = req.param(0u64) ?? ""
         if name == "boom" {
@@ -783,8 +797,11 @@ pub fn main() -> u8 {
 "###
 
 /// A native app's module: its package file and one source file.
-priv fn native_source(says: str, body: str) -> Vec<u8> {
-    let main: str = "namespace demo.web\n\n// says $says\nfn page() -> str $body\n$NATIVE_MAIN"
+priv fn native_source(says: str, body: str) -> Vec<u8> { native_source_with(says, body, "") }
+
+/// As `native_source`, with `more` after the program.
+priv fn native_source_with(says: str, body: str, more: str) -> Vec<u8> {
+    let main: str = "namespace demo.web\n\n// says $says\nfn page() -> str $body\n$NATIVE_MAIN$more"
     std.bytes.of_str("//vexxel:native 1\n//vexxel:file ${NATIVE_PACKAGE.len()} package.blood\n$NATIVE_PACKAGE\n//vexxel:file ${main.len()} main.blood\n$main\n")
 }
 
@@ -793,6 +810,28 @@ pub fn native_deployed(says: str, app: str) needs { Driver } fails { bdd.Failed 
     let source: Vec<u8> = native_source(says, "{ \"$says\" }")
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
+}
+
+/// @step a native app that says {string} in {int} bytes of source is deployed to {string}
+pub fn native_deployed_sized(says: str, size: u64, app: str) needs { Driver } fails { bdd.Failed } {
+    let filler: Vec<u8> = []
+    let line: str = "// filler that makes this source larger, 0123456789 0123456789 0123456789\n"
+    while filler.len() < size {
+        for i in 0u64..line.len() { filler.push(line.byte(i)) }
+    }
+    let source: Vec<u8> = native_source_with(says, "{ \"$says\" }", std.text.from_utf8_lossy(filler.view_of()))
+    let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
+    bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
+}
+
+/// @step {string} sends back a body of {int} bytes
+pub fn sends_back(app: str, size: u64) needs { Driver } fails { bdd.Failed } {
+    let body: Vec<u8> = []
+    for i in 0u64..size { body.push(97u8 + (i % 26).to_u8()) }
+    let got: Answer = Driver.send(false, true, "/$app/echo", body)?
+    bdd.expect_eq("echo status", got.status, 200)?
+    bdd.expect_eq("echoed bytes", got.raw.len(), size)?
+    for i in 0u64..size { bdd.expect_eq("byte $i", got.raw[i], body[i])? }
 }
 
 /// @step a native app that does not build is refused for {string} with {int} {string}

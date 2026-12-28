@@ -394,10 +394,17 @@ was written after the copy is then gone, so keep the file you replace.
 | `max_pages` | 64 | Memory, in 64 KiB pages. |
 | `slots` | 2 | Requests running at once. The server runs 4 at once in all. |
 | `kv_keys`, `kv_value` | 32, 4096 | Keys in the store, and bytes in a value. |
-| `max_wasm` | 262,144 | Bytes in a module. |
+| `max_wasm`, `max_native_source` | none | Bytes in a module, and in a native app's packed source. Unlimited unless you set them. |
 | `max_deployments` | 32 | Modules kept. |
 
 Nothing limits the size of a database, and the work SQLite does is not counted in `fuel`.
+
+Uploads and request bodies have no size limit of their own: Blood's HTTP server addresses a little
+under 4 GiB. Both doors hold a whole body in memory before they look at it, the key included, so
+anyone who reaches a door can make the server take that much memory. There is no deadline either
+for a whole request to arrive or for a reply to leave, so a connection that says nothing stays
+open. A door holds at most 10,000 connections and gives a TLS handshake 10 s. A request head is
+at most 8 KiB with 32 header lines (Blood's defaults).
 
 ### Native apps
 
@@ -431,12 +438,15 @@ running version keeps answering.
 
 - **A call that traps** (an index out of bounds, say) answers 503, and the app's next request
   starts it again. The memory the failed call held is lost until the server restarts.
-- **No limit on time or memory.** `fuel`, `fuel_per_sec` and `max_pages` do not apply: an app
-  that loops holds its serving thread until the server is restarted, and four of those stop every
-  app. An app that takes all the memory takes the server with it.
+- **No limit on time or memory.** `fuel`, `fuel_per_sec` and `max_pages` do not apply. A loop
+  that never ends holds a shared serving thread, and four of those stop every app. A leak grows
+  until the server restarts, and can take the server with it. Restarting the server is the remedy;
+  it interrupts every app.
 - **A crash in native code**, such as a segfault, ends the whole server.
-- One request at a time per app. A request is at most 64 KiB, a reply just under 1 MiB, and an
-  app's packed source at most `max_wasm` bytes. `slots` and `max_deployments` apply.
+- One request at a time per app; the others wait, and `slots` sets how many may. Requests and
+  replies have no size limit of their own. `max_native_source`, `slots` and `max_deployments`
+  apply.
+- The Blood compiler refuses a source file over 16 MiB.
 - Only `http.serve`: not `serve_with`, `serve_on`, `serve_on_signals`, `listen_on` or
   `BoundServer`. **Do not deploy an app that listens itself:** the deploy succeeds, the app opens
   a real port inside the server, its first request through Vexxel takes a serving thread for
@@ -444,8 +454,11 @@ running version keeps answering.
 - An app gets no command-line arguments, and has no program file of its own to start again.
 - Relative paths are the app's folder, `DATA/apps/APP/files`, only while `main` sets up: open the
   database there. Its files are not copied before a deploy, and a rollback leaves them as they are.
-- The app's `package.blood` may be a standalone one: its `grants` apply, its `toolchain` pin is
-  ignored, and its `.Blood` packages are the ones Vexxel ships.
+- The app may be one standalone package or a local workspace with one program in it, deployed
+  unchanged: its `grants` apply, its `toolchain` pin is ignored, and its `.Blood` packages are the
+  ones Vexxel ships.
+- For outgoing requests use `http.ClientFetch`. An app that uses `http.Client.Host` does not
+  build.
 - No third-party Git dependencies, and no `ffi` in the app's `package.blood`.
 - A `main` that fails to start shows at the first request, not at deploy.
 - What the app logs goes to the server's standard error, not to Devour.

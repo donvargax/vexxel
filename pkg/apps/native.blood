@@ -129,13 +129,13 @@ pub layer PatchedCompiler(toolchain: str, data: str, env: Vec<str>): NativeCompi
             let copied: std.sys.Output = std.sys.Process.run_status(copy)?
             if copied.status != .Code(0) { return .Some("the server could not build: ${copied.stderr}") }
             std.sys.write_text("$work/package.blood", std.sys.Fs.read_text("$toolchain/repo/package.blood")?)?
-            if lay_out(work, files)? is .Some(why) { return .Some(why) }
+            let program: str = match lay_out(work, files)? { .Ok(at) => at, .Err(why) => return .Some(why) }
             let own: Vec<str> = []
             for line in env { if !line.starts_with("BLOOD_") { own.push(line.clone()) } }
             own.push("BLOOD_CACHE_DIR=$data/native/cache")
             own.push("BLOOD_TOOLCHAIN=local")
             let command: std.sys.Command = std.sys.command("$toolchain/blood")
-            for arg in ["--db", "$work/db", "build", "app", "--emit", "cdylib", "--release", "-o", "$library.new"] { command.args.push(arg.clone()) }
+            for arg in ["--db", "$work/db", "build", program, "--emit", "cdylib", "--release", "-o", "$library.new"] { command.args.push(arg.clone()) }
             command.cwd = work.clone()
             command.env = .Some(own)
             let out: std.sys.Output = std.sys.Process.run_status(command)?
@@ -154,41 +154,122 @@ priv fn clear(work: str) needs { std.sys.Fs } {
     std.sys.Fs.remove_tree(work) ?? ()
 }
 
-/// Writes the package under `work`/app with what the server adds; why not, when it cannot.
-priv fn lay_out(work: str, files: Vec<SourceFile>) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let manifest: str = ""
-    for f in files {
-        if f.path == "package.blood" { manifest = f.text.clone() }
+/// A source file's folder, "" for the root's, and its name.
+priv fn folder_of(path: str) -> str {
+    let end: u64 = 0
+    for i in 0u64..path.len() { if path.byte(i) == '/' { end = i } }
+    path[0..end].clone()
+}
+
+/// Whether a workspace's `members` pattern takes `dir`.
+priv fn takes(pattern: str, dir: str) -> bool {
+    if pattern.ends_with("/**") { return dir.starts_with(pattern[0..pattern.len() - 2]) }
+    if pattern.ends_with("/*") {
+        let under: str = pattern[0..pattern.len() - 1].clone()
+        return dir.starts_with(under) && !dir[under.len()..dir.len()].contains("/")
     }
-    let .Some(entry) = quoted_field(manifest, "entry") else { return .Some("the app's package.blood names no entry") }
-    if !entry.ends_with(".main") { return .Some("the app's entry is not a `main`") }
-    if manifest.contains("Ffi") { return .Some("the app's package declares ffi, which is not supported yet") }
-    let source_root: str = quoted_field(manifest, "src") ?? "."
-    // The app is a member of the build's workspace, so what Blood takes only from a root moves
-    // there, its grants, or goes, its compiler pin. Its Blood packages are the ones shipped here.
-    let (member, grants) = without_root_fields(manifest)
-    std.sys.write_text("$work/workspace.blood", "Workspace { members: [\"std\", \"pkg/**\", \"app\"] $grants}\n")?
-    let space: str = entry[0..entry.len() - ".main".len()].clone()
+    dir == pattern
+}
+
+/// The strings of the workspace file's `members`.
+priv fn member_patterns(workspace: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts: Vec<str> = workspace.split("members:")
+    if parts.len() < 2 { return out }
+    let listed: Vec<str> = parts[1].split("]")
+    let quoted: Vec<str> = listed[0].split("\"")
+    for i in 0u64..quoted.len() {
+        if i % 2 == 1 { out.push(quoted[i].clone()) }
+    }
+    out
+}
+
+/// Where the program is, and its entry's namespace.
+struct Program { dir: str, space: str, src: str }
+
+/// Writes the package, or the workspace, under `work`/app with what the server adds, and the
+/// build's workspace file; the program's folder under `work`, or why it cannot be built.
+priv fn lay_out(work: str, files: Vec<SourceFile>) -> Result<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let workspace: str = ""
+    for f in files {
+        if f.path == "workspace.blood" { workspace = f.text.clone() }
+    }
+    // The app's packages: the root's, and the members its workspace names.
+    let patterns: Vec<str> = member_patterns(workspace)
+    let dirs: Vec<str> = []
+    for f in files {
+        if f.path != "package.blood" && !f.path.ends_with("/package.blood") { continue }
+        let dir: str = folder_of(f.path)
+        let named: bool = dir.is_empty()
+        for p in patterns { if takes(p, dir) { named = true } }
+        if named { dirs.push(dir) }
+    }
+    // Its program: the root package when it has an entry, else the one member that has.
+    let programs: Vec<Program> = []
+    let approved: Vec<str> = []
+    let manifests: Vec<SourceFile> = []
+    for dir in dirs {
+        let path: str = if dir.is_empty() { "package.blood" } else { "$dir/package.blood" }
+        for f in files {
+            if f.path != path { continue }
+            if f.text.contains("Ffi") { return .Err("the app's package declares ffi, which is not supported yet") }
+            let (member, grants) = without_root_fields(f.text)
+            if !grants.is_empty() { approved.push(grants) }
+            manifests.push(SourceFile { path: f.path.clone(), text: member })
+            if quoted_field(f.text, "entry") is .Some(entry) {
+                if !entry.ends_with(".main") { return .Err("the app's entry is not a `main`") }
+                programs.push(Program { dir: dir.clone(), space: entry[0..entry.len() - ".main".len()].clone(), src: quoted_field(f.text, "src") ?? "." })
+            }
+        }
+    }
+    let chosen: u64 = programs.len()
+    for i in 0u64..programs.len() { if programs[i].dir.is_empty() { chosen = i } }
+    if chosen == programs.len() {
+        if programs.len() != 1 { return .Err("the app has ${programs.len()} packages with an entry, and a native app takes one") }
+        chosen = 0
+    }
+    let dir: str = programs[chosen].dir.clone()
+    let space: str = programs[chosen].space.clone()
+    let manifest_path: str = if dir.is_empty() { "package.blood" } else { "$dir/package.blood" }
+    let prefix: str = if dir.is_empty() { "" } else { "$dir/" }
     let marked: bool = false
     for f in files {
         let text: str = f.text.clone()
-        if f.path == "package.blood" { text = with_export_allowed(member) }
-        if in_namespace(text, space) && with_main_kept(text) is .Some(kept) {
+        for m in manifests {
+            if m.path == f.path { text = if f.path == manifest_path { with_export_allowed(m.text) } else { m.text.clone() } }
+        }
+        if f.path.starts_with(prefix) && in_namespace(text, space) && with_main_kept(text) is .Some(kept) {
             text = kept
             marked = true
         }
+        // The app's own workspace file is replaced by the build's.
+        if f.path == "workspace.blood" { continue }
         let full: str = "$work/app/${f.path}"
         std.sys.Fs.make_dir_all(std.path.parent(full) ?? "$work/app")?
         std.sys.write_text(full, text)?
     }
-    if !marked { return .Some("the app's `main` was not found in $space") }
+    if !marked { return .Err("the app's `main` was not found in $space") }
+    // What Blood takes only from a root moves to the build's: the grants. A compiler pin is left
+    // out, and `.Blood` packages are the ones shipped here.
+    if !workspace.is_empty() {
+        let (_, grants) = without_root_fields(workspace)
+        if !grants.is_empty() { approved.push(grants) }
+    }
+    let members: str = "\"std\", \"pkg/**\""
+    for d in dirs {
+        let under: str = if d.is_empty() { "app" } else { "app/$d" }
+        members = "$members, \"$under\""
+    }
+    let granted: str = if approved.is_empty() { "" } else { ", grants: [\n${std.text.join(approved, "\n")}\n]" }
+    std.sys.write_text("$work/workspace.blood", "Workspace { members: [$members]$granted }\n")?
+    let at: str = if dir.is_empty() { "app" } else { "app/$dir" }
     let export: str = "namespace $space\n\n@export(\"t_start\")\nfn t_start() -> u32 {\n    provide { std.sys.Host } { main().to_u32() }\n}\n"
-    std.sys.write_text("$work/app/$source_root/vexxel.blood", export)?
-    .None
+    std.sys.write_text("$work/$at/${programs[chosen].src}/vexxel.blood", export)?
+    .Ok(at)
 }
 
 /// A standalone package file as a member's: the file without its grants, its `toolchain` line and
-/// its `source: .Blood`s, and the grants as a field of the workspace file.
+/// its `source: .Blood`s, and what its `grants` list holds.
 priv fn without_root_fields(manifest: str) -> (str, str) {
     let lines: Vec<str> = []
     for line in manifest.split("\n") {
@@ -198,7 +279,9 @@ priv fn without_root_fields(manifest: str) -> (str, str) {
     let (from, to) = grants_span(kept)
     if from == to { return (kept, "") }
     let rest: str = "${kept[0..from]}${kept[to..kept.len()]}"
-    (rest, ", ${kept[from..to]}\n")
+    let field: str = kept[from..to].clone()
+    let open: u64 = std.bytes.find_byte(std.bytes.of_str(field).view_of(), 0, field.len(), '[')
+    (rest, field[open + 1..field.len() - 1].trim().clone())
 }
 
 /// Where `grants: [...]` starts and ends, comments and strings passed over; both 0 when the file

@@ -228,8 +228,8 @@ priv fn operate(site: Site, mut req: http.Request) -> http.Response needs { Sour
     control_act(site, path, req.param(0) ?? "", req.body_bytes())
 }
 
-/// The most the control door reads; each app's `max_wasm` is checked after.
-priv const BODY_MAX: u64 = 16777216
+/// The most a route that takes an upload reads: what Blood's HTTP server can address.
+priv const BODY_MAX: u64 = std.u32.MAX.to_u64()
 
 pub layer Control(site: Site): http.Exchange needs { Source, apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -302,13 +302,13 @@ pub layer Workers(site: Site): http.WorkerHandler needs { apps.Runner, apps.Gate
 
 pub layer Public(site: Site): http.Exchange needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add_with_plan(.Get, "/{app}", 0, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
-        b.add_with_plan(.Get, "/{app}/*path", 1, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
-        // Writes are for native apps.
+        b.add_with_plan(.Get, "/{app}", 0, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
+        b.add_with_plan(.Get, "/{app}/*path", 1, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
+        // Writes are for native apps. A body is as long as the door takes.
         let writes: [http.Method; 5] = [.Post, .Put, .Patch, .Delete, .Options]
         for i in 0u64..5 {
-            b.add_with_plan(writes[i], "/{app}", 2 + 2 * i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(60000) })?
-            b.add_with_plan(writes[i], "/{app}/*path", 3 + 2 * i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(60000) })?
+            b.add_with_plan(writes[i], "/{app}", 2 + 2 * i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
+            b.add_with_plan(writes[i], "/{app}/*path", 3 + 2 * i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
         }
     }
 

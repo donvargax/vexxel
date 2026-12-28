@@ -3,6 +3,16 @@
 Later improvements to native Blood apps. Nothing here is built or scheduled. What is built, and its
 limits, are in the [README](README.md#native-apps).
 
+- **Kubernetes-style limits, first.** A CPU request as a floor and a scheduling weight, no CPU
+  ceiling, and a memory request equal to its limit. How to do this inside one server is open. Known
+  so far:
+  - A watchdog raising the compiler's loop-check flag would measure elapsed time, waits included,
+    can end a call but not pause it, and misses some runtime paths and C code such as SQLite.
+  - Stopping a call can leave a lock held. In a test rig with one worker, two calls to the app and
+    four to its neighbour were still unanswered after 60 s. Not stopping it during initialization
+    does not free waiters already there.
+  - Counting memory per app means intercepting allocations for the app's lifetime, including
+    resizing, mappings and `aligned_alloc`, which the rig's hooks missed.
 - **Hardware memory domains.** Keep one app's memory out of reach of another's, using what the
   processor offers. Today a fault in native code, such
   as a segfault, ends the whole server.

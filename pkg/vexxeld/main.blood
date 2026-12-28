@@ -126,6 +126,16 @@ priv fn close_signals(move signals: std.sys.SignalWatcher) needs { std.sys.Signa
     }
 }
 
+/// What both doors accept. Blood's own defaults refuse a body over 1 MiB, one that takes over a
+/// minute to arrive and a reply that takes over half a minute to leave; ordinary uploads and
+/// downloads cross all three. `idle_ms` is the time a whole request may take to arrive, not the
+/// time between its bytes, and `write_ms` the time a reply may take to leave. Neither has a value
+/// for "none" (0 is already over), so both are the largest there is, which the deadlines saturate
+/// at. A body's length is what Blood's HTTP server can address.
+priv fn door_config() -> http.Config {
+    http.Config { max_body: std.u32.MAX.to_u64(), idle_ms: std.u64.MAX, write_ms: std.u64.MAX }
+}
+
 priv fn shut_on(stop: std.sync.WaitFlag, door: http.ServerHandle) {
     while !stop.wait_timeout(100000000) {}
     door.shutdown()
@@ -143,7 +153,10 @@ priv fn run_control(o: Options, site: Site, ready: std.sync.WaitFlag, port: std.
     try {
         let files: CertFiles = CertFiles { cert: o.tls_cert.clone(), key: o.tls_key.clone(), host: o.host.clone() }
         let secured: tls.TlsServer = control_tls(site.data, files)?
-        let (server, door) = try { http.BoundServer.bind(http.ServerConfig { addr: o.control_at.host, port: o.control_at.port })? } catch {
+        let (server, door) = try { http.BoundServer.bind(http.ServerConfig {
+            addr: o.control_at.host, port: o.control_at.port,
+            config: door_config(),
+        })? } catch {
             e => {
                 secured.close()
                 fail e
@@ -172,7 +185,7 @@ priv fn run_control(o: Options, site: Site, ready: std.sync.WaitFlag, port: std.
 
 /// Binds the public door and serves it until `stop`. Its port line is the server's one start line.
 priv fn listen(o: Options, control_port: u64, stop: std.sync.WaitFlag) needs { http.Exchange, http.WorkerLane, http.SseHub, http.Ticker, http.PipeLane, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
-    let (server, door) = http.BoundServer.bind(http.ServerConfig { addr: o.public_at.host, port: o.public_at.port })?
+    let (server, door) = http.BoundServer.bind(http.ServerConfig { addr: o.public_at.host, port: o.public_at.port, config: door_config() })?
     defer door.release()
     let watched = door.share()
     defer watched.release()
@@ -188,7 +201,7 @@ priv fn listen(o: Options, control_port: u64, stop: std.sync.WaitFlag) needs { h
 
 priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.WaitFlag) needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Public(site.clone()), Workers(site.clone()) } {
-        let pool = http.WorkerPool.new(http.WorkerConfig { workers: 4, offload: http.OffloadOptions { max_in_flight: 256 } })?
+        let pool = http.WorkerPool.new(http.WorkerConfig { workers: 4, offload: http.OffloadOptions { max_in_flight: 256 }, max_response_bytes: std.u32.MAX.to_u64() })?
         defer pool.release()
         scope {
             let workers = fork { pool.run() }

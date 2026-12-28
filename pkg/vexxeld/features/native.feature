@@ -15,6 +15,11 @@ Feature: Native apps are built from their source and served by version
     And "/web/boom" answers 503 with "the app's code trapped"
     And "/alpha/bo" answers 200 with "hi bo"
     And "/web/ana" answers 200 with "two ana"
+    And "web" sends back a body of 3000000 bytes
+    When a native app that says "large" in 9000000 bytes of source is deployed to "web"
+    Then "/web/ana" answers 200 with "large ana"
+    When "web" is rolled back
+    Then "/web/ana" answers 200 with "two ana"
     When "web" is rolled back
     Then "/web/ana" answers 200 with "one ana"
     And "/alpha/bo" answers 200 with "hi bo"
@@ -32,6 +37,11 @@ Feature: Native apps are built from their source and served by version
     And "/web/boom" answers 503 with "the app's code trapped"
     And "/alpha/bo" answers 200 with "hi bo"
     And "/web/ana" answers 200 with "two ana"
+    And "web" sends back a body of 3000000 bytes
+    When a native app that says "large" in 9000000 bytes of source is deployed to "web"
+    Then "/web/ana" answers 200 with "large ana"
+    When "web" is rolled back
+    Then "/web/ana" answers 200 with "two ana"
     When "web" is rolled back
     Then "/web/ana" answers 200 with "one ana"
     And "/alpha/bo" answers 200 with "hi bo"

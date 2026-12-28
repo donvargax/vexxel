@@ -1,55 +1,78 @@
 diff --git a/pkg/http/server/app_service.blood b/pkg/http/server/app_service.blood
-index 9cb6d68..977a1e8 100644
+index 9cb6d68..c485201 100644
 --- a/pkg/http/server/app_service.blood
 +++ b/pkg/http/server/app_service.blood
-@@ -831,10 +831,50 @@ priv fn serve_router_on(
+@@ -831,10 +831,73 @@ priv fn serve_router_on(
      }
  }
  
 -/// Listens on `127.0.0.1:port` and serves the provided [[App]] with default [[ServeOptions]].
 -/// Compiles the app's [[Router]] via [[compile_app]] before binding the socket.
 +/// Vexxel's `serve`: opens no port. The server writes each request into the mailbox and reads the
-+/// reply from it, so `main`'s own set-up stays alive as long as the app. The mailbox: fd -1, a
-+/// mark, the request's length (8 bytes at 16), the reply's (at 24), the request (at 32) and the
-+/// reply (at 65568): the status, a newline, header lines, an empty line, the body.
++/// reply from it, so `main`'s own set-up stays alive as long as the app.
++///
++/// The mailbox: fd -1, a mark, a word from the server (8 bytes at 16), one from here (at 24), the
++/// request's bytes (at 32) and the reply's (at 65568). Both go through in as many pieces as they
++/// need, so neither has a size of its own. The server's word is a piece's length, with bit 63 when
++/// more follow, or bit 62 for "send the next piece of the reply", or bit 61 for "stop". It is
++/// cleared once the word is done with, and the word from here is the reply piece's length, with bit
++/// 63 when more follow.
  pub fn serve(port: u16) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict } {
 -    serve_with(port, ServeOptions {}, |_ms: u64| -> TickAction { TickAction.Continue })?
 +    let router = compile_app()?
 +    let mail: Vec<u8> = Vec.filled(1048576, 0u8)
 +    for i in 0u64..4 { mail[i] = 255u8 }
 +    for i in 0u64..8 { mail[8 + i] = "VEXXEL01".byte(i) }
++    let more: u64 = 1u64 << 63
++    let next: u64 = 1u64 << 62
++    let stop: u64 = 1u64 << 61
++    let got = std.bytes.Bytes.new()
++    let reply = std.bytes.Bytes.new()
++    let sent: u64 = 0
 +    loop {
 +        std.os.vexxel_wait(mut mail)
-+        let n: u64 = 0
-+        for i in 0u64..8 { n = n | (mail[16 + i].to_u64() << (8 * i)) }
-+        if n == 0 { continue }
++        let word: u64 = 0
++        for i in 0u64..8 { word = word | (mail[16 + i].to_u64() << (8 * i)) }
++        if word == 0 { continue }
 +        // The server says stop: `serve` returns, and `main` cleans up and ends.
-+        if n > 65536 { break }
-+        let rx = std.bytes.Bytes.new()
-+        for i in 0u64..n { rx.push_byte(mail[32 + i]) }
-+        let scan: u64 = 0
-+        let out = std.bytes.Bytes.new()
-+        match http.next_request(rx.view_of(), mut scan, 65536) {
-+            http.Parsed.Whole { req } => {
-+                let request: Request = Request.from_wire(req, move rx)
-+                let res: Response = dispatch(router, mut request)
-+                out.push_bytes(std.bytes.of_str("${res.status}\n").view_of())
-+                if !res.content_type.is_empty() {
-+                    out.push_bytes(std.bytes.of_str("Content-Type: ${res.content_type}\r\n").view_of())
-+                }
-+                out.push_bytes(std.bytes.of_str(res.headers).view_of())
-+                out.push_bytes(std.bytes.of_str("\r\n").view_of())
-+                out.push_bytes(res.body.as_bytes())
-+            },
-+            _ => out.push_bytes(std.bytes.of_str("400\n\r\n").view_of()),
++        if word == stop { break }
++        if word != next {
++            let n: u64 = word & (more - 1)
++            got.push_bytes(mail[32..32 + n])
++            if (word & more) != 0 {
++                for i in 0u64..8 { mail[16 + i] = 0u8 }
++                continue
++            }
++            let rx = std.mem.replace(mut got, std.bytes.Bytes.new())
++            let scan: u64 = 0
++            let out = std.bytes.Bytes.new()
++            match http.next_request(rx.view_of(), mut scan, std.u64.MAX) {
++                http.Parsed.Whole { req } => {
++                    let request: Request = Request.from_wire(req, move rx)
++                    let res: Response = dispatch(router, mut request)
++                    out.push_bytes(std.bytes.of_str("${res.status}\n").view_of())
++                    if !res.content_type.is_empty() {
++                        out.push_bytes(std.bytes.of_str("Content-Type: ${res.content_type}\r\n").view_of())
++                    }
++                    out.push_bytes(std.bytes.of_str(res.headers).view_of())
++                    out.push_bytes(std.bytes.of_str("\r\n").view_of())
++                    out.push_bytes(res.body.as_bytes())
++                },
++                _ => out.push_bytes(std.bytes.of_str("400\n\r\n").view_of()),
++            }
++            reply = out
++            sent = 0
 +        }
-+        let said: [u8] = out.view_of()
-+        if said.len() > 983040 {
-+            said = std.bytes.of_str("500\n\r\nthe reply is over the server's limit\n").view_of()
++        let n: u64 = std.num.min<u64>(reply.len() - sent, 983008)
++        for i in 0u64..n { mail[65568 + i] = reply.view_of()[sent + i] }
++        sent += n
++        let said: u64 = if sent < reply.len() { n | more } else { n }
++        if sent == reply.len() {
++            reply = std.bytes.Bytes.new()
++            sent = 0
 +        }
-+        for i in 0u64..said.len() { mail[65568 + i] = said[i] }
 +        for i in 0u64..8 {
-+            mail[24 + i] = ((said.len() >> (8 * i)) & 255).to_u8()
++            mail[24 + i] = ((said >> (8 * i)) & 255).to_u8()
 +            mail[16 + i] = 0u8
 +        }
 +    }

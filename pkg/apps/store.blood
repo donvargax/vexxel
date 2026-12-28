@@ -80,7 +80,7 @@ pub fn module_of(data: str, app: str, id: str) -> Vec<u8> needs { std.sys.Fs } f
 
 /// The shape the module declares: one run with the path `__schema` and no database.
 priv fn declared(data: str, app: str, module: [u8], id: str, limits: Limits) -> Result<Schema, Refusal> needs { Runner } {
-    let ran: Ran = Runner.run(module, "__schema", Bounds { app: app.clone(), deployment: id[0..12].clone(), limits, kv_dir: kv_dir(data, app), data_file: "" })
+    let ran: Ran = Runner.run(module, "__schema", Bounds { app: app.clone(), deployment: id[0..12].clone(), limits: limits.clone(), kv_dir: kv_dir(data, app), data_file: "" })
     let why: str = "the app asks for a database but does not declare its shape on the path __schema"
     if !ran.fault.is_empty() || ran.code != 0 { return .Err(refusal("schema.invalid", 400, why)) }
     try {
@@ -149,7 +149,10 @@ priv fn point(data: str, app: str, id: str, want: Option<Schema>) -> Result<Swit
 /// Keeps `module`, brings the app's database to the shape it declares and points the name at it.
 pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switched, Refusal> needs { Runner, Gate, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     if !valid_name(app) { return .Err(refusal("app.name-invalid", 400, "a name is 1 to 64 of a-z, 0-9 and -, not starting with -")) }
-    if module.len() > limits.max_wasm { return .Err(refusal("module.too-large", 413, "the module is over ${limits.max_wasm} bytes")) }
+    let (most, what) = if is_native(module) { (limits.max_native_source, "max_native_source") } else { (limits.max_wasm, "max_wasm") }
+    if most is .Some(most) {
+        if module.len() > most { return .Err(refusal("module.too-large", 413, "the module is over ${most} bytes ($what)")) }
+    }
     if Runner.check(app, module) is .Some(why) { return .Err(refusal("module.invalid", 400, why)) }
     let id: str = hex(module)
     let all: str = "${app_dir(data, app)}/deployments"

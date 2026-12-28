@@ -56,8 +56,6 @@ pub layer BloodBuilder: Builder needs { std.sys.Env, std.sys.Fs, std.sys.Process
     /// their paths: the same source is the same version.
     fn pack(folder: str) -> Built fails { Refused } {
         try {
-            let manifest: str = std.sys.Fs.read_text(std.path.join(folder, "package.blood"))?
-            let .Some(name) = quoted(manifest, "name") else { fail incomplete(folder, "name") }
             let paths: Vec<str> = []
             let folders: Vec<str> = [""]
             while !folders.is_empty() {
@@ -74,13 +72,36 @@ pub layer BloodBuilder: Builder needs { std.sys.Env, std.sys.Fs, std.sys.Process
             }
             paths.sort()
             let out: str = "//vexxel:native 1\n"
+            // The root package's name, whether it is a program, and the members that are.
+            let root: str = ""
+            let runs: bool = false
+            let programs: Vec<str> = []
             for path in paths {
                 let text: str = std.sys.Fs.read_text(std.path.join(folder, path))?
                 out.push("//vexxel:file ${text.len()} $path\n")
                 out.push(text)
                 out.push("\n")
+                if path == "package.blood" || path.ends_with("/package.blood") {
+                    let .Some(name) = quoted(text, "name") else { continue }
+                    let entry: bool = quoted(text, "entry") is .Some(_)
+                    if path == "package.blood" {
+                        root = name
+                        runs = entry
+                    } else if entry {
+                        programs.push(name)
+                    }
+                }
             }
-            Built { app: name, artifact: std.bytes.of_str(out) }
+            // The root's program, else the one member's. A lone package with no entry is sent for
+            // the server's build to refuse.
+            if !runs && !(programs.is_empty() && !root.is_empty()) {
+                if programs.len() != 1 {
+                    fail refused("folder.invalid", "$folder holds ${programs.len()} programs, not one",
+                        "A native app is a package, or a workspace with one member that has an entry.", bdd.exitcode.USAGE)
+                }
+                root = programs[0].clone()
+            }
+            Built { app: root, artifact: std.bytes.of_str(out) }
         } catch {
             std.sys.IoError { .. } | std.Malformed { .. } => {
                 fail refused("folder.invalid", "cannot read the Blood package in $folder",

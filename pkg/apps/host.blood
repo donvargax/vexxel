@@ -33,9 +33,13 @@ priv const KEY_AT: u64 = 0x500000000000u64
 priv const BLOCK_BYTES: u64 = 65536
 priv const REQUEST_AT: u64 = 32
 priv const REPLY_AT: u64 = 65568
-priv const MOST_REQUEST: u64 = 65536
-/// Entries a call may take to reach its answer; each is one wait.
-priv const MOST_ENTRIES: u64 = 100000
+/// The most of a request, and of a reply, that the mailbox holds at once; longer ones go in
+/// pieces.
+priv const PIECE: u64 = 65536
+/// The server's word in the mailbox: more pieces follow, send the reply's next one, stop.
+priv const MORE: u64 = 1u64 << 63
+priv const NEXT: u64 = 1u64 << 62
+priv const STOP: u64 = 1u64 << 61
 
 /// One app: the version it runs, and its waiting call.
 struct Hosted {
@@ -87,10 +91,10 @@ priv fn put_at(at: u64, value: u64) needs { Native } {
     put_bytes(at, bytes.view_of())
 }
 
-/// Takes the app for this thread, waiting while another request has it.
-priv fn take(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, folder: str) -> Option<Hosted> needs { std.sys.Clock } {
-    let waited: u64 = 0
-    while waited < 5000 {
+/// Takes the app for this thread, waiting while another request has it. An app's `slots` bound
+/// how many serving threads can wait here.
+priv fn take(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, folder: str) -> Hosted needs { std.sys.Clock } {
+    loop {
         let got: Option<Hosted> = std.sync.Shared.with_mutex<Vec<Hosted>, Option<Hosted>>(all, |mut apps: Vec<Hosted>| -> Option<Hosted> {
             for i in 0u64..apps.len() {
                 if apps[i].folder == folder {
@@ -102,11 +106,9 @@ priv fn take(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, folder: str) -> 
             apps.push(Hosted { folder: folder.clone(), library: "", block: 0, start: 0, trap: 0, running: false, busy: true })
             .Some(hosted_copy(apps[apps.len() - 1]))
         })
-        if got is .Some(_) { return got }
+        if got is .Some(app) { return app }
         std.sys.Clock.sleep(std.time.millis(1))
-        waited += 1
     }
-    .None
 }
 
 priv fn hosted_copy(a: Hosted) -> Hosted {
@@ -129,24 +131,23 @@ priv fn mailbox(app: Hosted) -> u64 needs { Native } {
     if word_at(app.block) == 0 { 0 } else { word_at(app.block + 32) }
 }
 
-/// Enters the app until `serve` has answered what is in its mailbox; why it could not.
+/// Enters the app until `serve` is done with the word in its mailbox; why it could not.
 priv fn enter(app: Hosted) -> Option<str> needs { Native } {
-    for _ in 0u64..MOST_ENTRIES {
+    loop {
         let _ = Native.start(app.start)
         if Native.code(app.trap) != 0 { return .Some("the app's code trapped") }
         if word_at(app.block) == 0 { return .Some("the app's main ended") }
         let mail: u64 = word_at(app.block + 32)
         if mail != 0 && word_at(mail + 16) == 0 { return .None }
     }
-    .Some("the app did not answer")
 }
 
 /// Tells a running version to end: its `serve` returns and its `main` cleans up.
 priv fn stop(mut app: Hosted) needs { Native } {
     let mail: u64 = mailbox(app)
     if mail != 0 {
-        put_at(mail + 16, MOST_REQUEST + 1)
-        for _ in 0u64..MOST_ENTRIES {
+        put_at(mail + 16, STOP)
+        loop {
             let _ = Native.start(app.start)
             if Native.code(app.trap) != 0 || word_at(app.block) == 0 { break }
         }
@@ -178,7 +179,7 @@ priv fn ready(mut app: Hosted, library: str) -> Option<str> needs { Native } {
 /// Enters the app's `main` until it waits in `serve`.
 priv fn begin(mut app: Hosted) -> Option<str> needs { Native } {
     put_bytes(app.block, Vec.filled(BLOCK_BYTES, 0u8).view_of())
-    for _ in 0u64..MOST_ENTRIES {
+    loop {
         let _ = Native.start(app.start)
         if Native.code(app.trap) != 0 { return .Some("the app's code trapped while it started") }
         if word_at(app.block) == 0 { return .Some("the app's main ended without serving") }
@@ -187,20 +188,16 @@ priv fn begin(mut app: Hosted) -> Option<str> needs { Native } {
             return .None
         }
     }
-    .Some("the app did not start serving")
 }
 
 /// Starts the app in its folder, one app at a time.
 priv fn started(starting: std.sync.Shared<std.sync.Mutex<bool>>, mut app: Hosted) -> Option<str> needs { Native, std.sys.Clock } {
-    let waited: u64 = 0
     while !std.sync.Shared.with_mutex<bool, bool>(starting, |mut held: bool| -> bool {
         if held { return false }
         held = true
         true
     }) {
-        if waited == 30000 { return .Some("the server is busy starting apps") }
         std.sys.Clock.sleep(std.time.millis(1))
-        waited += 1
     }
     let why: Option<str> = if Native.chdir(c_text(app.folder).view_of()) != 0 {
         .Some("the app's storage failed")
@@ -212,10 +209,32 @@ priv fn started(starting: std.sync.Shared<std.sync.Mutex<bool>>, mut app: Hosted
     why
 }
 
+/// Hands `serve` the request, piece by piece, and takes back its reply the same way; why it could
+/// not.
+priv fn exchange(app: Hosted, request: [u8]) -> Result<Vec<u8>, str> needs { Native } {
+    let mail: u64 = mailbox(app)
+    let at: u64 = 0
+    loop {
+        let n: u64 = std.num.min<u64>(request.len() - at, PIECE)
+        put_bytes(mail + REQUEST_AT, request[at..at + n])
+        at += n
+        put_at(mail + 16, if at < request.len() { n | MORE } else { n })
+        if enter(app) is .Some(why) { return .Err(why) }
+        if at == request.len() { break }
+    }
+    let out: Vec<u8> = []
+    loop {
+        let word: u64 = word_at(mail + 24)
+        let piece: Vec<u8> = bytes_at(mail + REPLY_AT, word & (MORE - 1))
+        for i in 0u64..piece.len() { out.push(piece[i]) }
+        if (word & MORE) == 0 { return .Ok(out) }
+        put_at(mail + 16, NEXT)
+        if enter(app) is .Some(why) { return .Err(why) }
+    }
+}
+
 /// The status line, the header lines and the body `serve` wrote.
-priv fn reply_of(mail: u64) -> Reply needs { Native } {
-    let size: u64 = word_at(mail + 24)
-    let bytes: Vec<u8> = bytes_at(mail + REPLY_AT, size)
+priv fn reply_of(bytes: Vec<u8>) -> Reply {
     let line: u64 = std.bytes.find_byte(bytes.view_of(), 0, bytes.len(), 10u8)
     if line >= bytes.len() { return no_reply("the app gave no reply") }
     let status: u16 = try { std.num.parse_u64(std.text.from_utf8_lossy(bytes[0..line]))?.to_u16() } catch {
@@ -246,8 +265,7 @@ pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock } {
     fn open(shim: str) -> Option<str> { load_shim(shim) }
 
     fn call(library: str, folder: str, request: [u8]) -> Reply {
-        if request.len() > MOST_REQUEST { return no_reply("the request is over the size a native app takes") }
-        let .Some(app) = take(all, folder) else { return no_reply("the app is busy") }
+        let app: Hosted = take(all, folder)
         let why: Option<str> = match ready(mut app, library) {
             .Some(why) => .Some(why),
             .None => if app.running { .None } else { started(starting, mut app) },
@@ -257,15 +275,13 @@ pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock } {
             give_back(all, app)
             return no_reply(said)
         }
-        let mail: u64 = mailbox(app)
-        put_bytes(mail + REQUEST_AT, request)
-        put_at(mail + 16, request.len())
-        let answer: Reply = if enter(app) is .Some(why) {
-            // The next request starts the app again.
-            app.running = false
-            no_reply(why)
-        } else {
-            reply_of(mail)
+        let answer: Reply = match exchange(app, request) {
+            .Ok(bytes) => reply_of(bytes),
+            .Err(why) => {
+                // The next request starts the app again.
+                app.running = false
+                no_reply(why)
+            },
         }
         give_back(all, app)
         answer

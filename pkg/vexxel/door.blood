@@ -48,8 +48,9 @@ priv layer FileRoots(pem: Vec<u8>): std.sys.TlsRoots {
 pub layer HttpDoor: Door needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Fs } {
     fn deploy(to: Target, app: str, artifact: Vec<u8>) -> Moved fails { Refused } {
         let request: http.ClientRequest = http.ClientRequest.post("${to.server}/control/apps/$app/deploy")
-        // The server builds a native app before it answers, which can take minutes the first time.
-        let wait: http.ClientTimeout = http.ClientTimeout { headers_ms: 600000, total_ms: 600000 }
+        // The server builds a native app before it answers, which can take minutes the first time,
+        // and an upload is as long as its link makes it: no deadline.
+        let wait: http.ClientTimeout = http.ClientTimeout { headers_ms: 0, total_ms: 0 }
         moved(to.server, send(to, request.with_bytes_body(artifact.clone()).with_timeout(wait))?)?
     }
     fn rollback(to: Target, app: str) -> Moved fails { Refused } {
