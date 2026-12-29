@@ -43,6 +43,16 @@ is built, and its limits, are in the [README](README.md#what-works-today).
 
 ## The server
 
+- **A native server on macOS and Windows.** The server does not link on either: `pkg/apps` calls C
+  functions they do not have. Nobody is porting it. With Blood 0.0.25 the linker reported these
+  missing:
+  - macOS arm64: `__errno_location`, `ppoll`, `pthread_getattr_np`.
+  - Windows x86-64: `__errno_location`, `clock_gettime`, `dlopen`, `dlsym`, `fdatasync`, `fsync`,
+    `getcontext`, `makecontext`, `mmap`, `mprotect`, `munmap`, `ppoll`, `pthread_attr_destroy`,
+    `pthread_attr_getstacksize`, `pthread_getattr_np`, `pthread_key_create`, `pthread_self`,
+    `pthread_setspecific`, `sigaction`, `swapcontext`.
+
+  A linker lists what it could not find, so a port may meet more after these.
 - **Multi-tenancy**, with a micro VM.
 - **Is one server the right design?** Measure the same apps as plain Blood processes and as pods,
   and publish the numbers.
