@@ -11,7 +11,8 @@
 #     need no server.
 #   Both (the image job): the container image builds, running the live way's scenarios, and serves
 #     the README's quick start.
-# Nothing releases on its own: release.yml stays unused until a job here calls it.
+#   Push to main (the release job): after every job above has passed, release.yml publishes the
+#     image that the image job tested.
 # The ci and cd jobs run on the Blood version workspace.blood pins. A fake test is one that starts no
 # process (.github/scripts/fake-tests.sh); everything else waits for cd.
 name: CI
@@ -84,6 +85,9 @@ jobs:
           else
             echo "No receipt for this tree: every check and fake test runs." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+      # The release script against fake docker and gh: nothing leaves the job.
+      - name: Release script
+        run: bash .github/scripts/release-test.sh
       - name: Packages
         run: blood pkg fetch
       - name: Tools
@@ -174,7 +178,7 @@ jobs:
         run: bash .github/scripts/full-tests.sh
 
   # The container image builds, and the README's quick start serves the sample app. Nothing is
-  # published.
+  # published here: on a push to main the tested image is kept for the release job.
   image:
     name: image
     runs-on: ubuntu-latest
@@ -182,3 +186,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash .github/scripts/image-test.sh
+      - name: Keep the tested image for the release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash # with pipefail
+        run: docker save vexxel:local | zstd -T0 > "$RUNNER_TEMP/image.tar.zst"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: tested-image
+          path: ${{ runner.temp }}/image.tar.zst
+          compression-level: 0 # compressed already
+          if-no-files-found: error
+          overwrite: true
+
+  # Every other job is named here, so a failed check publishes nothing (release-test.sh holds this
+  # to the list of jobs).
+  release:
+    name: release
+    needs: [ci, scope, cd, image]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/release.yml
