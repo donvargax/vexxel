@@ -27,8 +27,19 @@ image=${VEXXEL_IMAGE:-ghcr.io/donvargax/vexxel:latest}
 docker run -d --name vexxel -p 127.0.0.1:$port:8080 -p 127.0.0.1:$control:8081 -v vexxel-data:/data $image
 # The sample app, built into the image from examples/hello.
 docker cp vexxel:/usr/share/vexxel/hello.wasm .
-# The server made its shared key and its certificate at first start. The key stays in files.
-sleep 3
+# At first start the server makes its shared key and its certificate. Wait until both files are
+# whole, or fail if the container stops. The key stays in files.
+wait_for_vexxel() {
+    until docker exec vexxel sh -c 'test -s /data/vexxel/key &&
+        grep -q "END CERTIFICATE" /data/vexxel/tls/ca.pem' 2>/dev/null; do
+        if [ "$(docker inspect -f '{{.State.Running}}' vexxel)" != true ]; then
+            echo 'vexxel stopped before it was ready: see "docker logs vexxel"' >&2
+            return 1
+        fi
+        sleep 1
+    done
+}
+wait_for_vexxel
 docker cp vexxel:/data/vexxel/key "$keep/key"
 docker cp vexxel:/data/vexxel/tls/ca.pem "$keep/ca.pem"
 { printf 'Authorization: Bearer '; cat "$keep/key"; } > "$keep/header"
