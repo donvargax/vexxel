@@ -57,8 +57,9 @@ is built, and its limits, are in the [README](README.md#what-works-today).
 - **Is one server the right design?** Measure the same apps as plain Blood processes and as pods,
   and publish the numbers.
 - **Sign-in beyond one shared key.**
-- **Performance in CI.** CI will measure performance and resource use on every change and show
-  regressions before merge.
+- **More from performance in CI.** CI [reports](README.md#speed-and-memory) speed and memory on
+  every change and fails nothing. Still open: whether any figure
+  should be judged. A few repeated samples do not establish a general noise floor to judge it by.
 - **A default for `--max-tries`.** Waiting `try` requests have no limit unless the operator gives
   one. A default may return after measuring what a waiting try costs and how many wait in practice.
 - **A hostname for each app.** Serve an app at the root of `NAME.<domain>`, alongside `/APP/`, so
