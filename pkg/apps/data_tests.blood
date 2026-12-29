@@ -295,3 +295,51 @@ test "a startup keeps every sound version and names the apps it could not keep" 
         }
     }
 }
+
+// Each new module is different, so the rollback stack grows on every accepted deploy.
+test "a valid name gets one audit line per act even if its module is too large" (seed: u64) {
+    provide { std.sys.Host } {
+        let checks: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+        defer std.sync.Shared.release_mutex(move checks)
+        provide { std.sys.MemFs, Gates, Checked(checks) } {
+            let roll: u64 = seed + 1
+            let depth: u64 = 0
+            for n in 0..60 {
+                roll = (roll * 1103515245 + 12345) % 2147483648
+                let action: u64 = (roll / 65536) % 3
+                let expected: str = ""
+                if action == 0 {
+                    let result = rollback("/data", "app")?
+                    if depth < 2 {
+                        let rule: str = if depth == 0 { "app.unknown" } else { "rollback.nothing" }
+                        let .Err(r) = result else { assert false; return }
+                        assert r.rule == rule
+                        expected = "rollback refused=$rule"
+                    } else {
+                        assert result is .Ok(_)
+                        depth -= 1
+                        expected = "rollback id="
+                    }
+                } else {
+                    let module: Vec<u8> = native_version(n)
+                    let limits: Limits = DEFAULTS
+                    if action == 1 { limits.max_native_source = .Some(module.len() - 1) }
+                    let result = deploy("/data", "app", module.view_of(), limits)?
+                    if action == 1 {
+                        let .Err(r) = result else { assert false; return }
+                        assert r.rule == "module.too-large"
+                        expected = "deploy refused=module.too-large"
+                    } else {
+                        assert result is .Ok(_)
+                        depth += 1
+                        expected = "deploy id="
+                    }
+                }
+                assert history_of("/data", "app")?.ids.len() == depth
+                let lines: Vec<str> = std.sys.Fs.read_text("/data/apps/app/audit.log")?.trim().split("\n")
+                assert lines.len() == n + 1
+                assert lines[n].contains(expected)
+            }
+        }
+    }
+}

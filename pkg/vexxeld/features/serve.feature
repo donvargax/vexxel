@@ -60,3 +60,18 @@ Feature: Apps served side by side, deployed and rolled back
       | rollback            | missing | 404    | app.unknown      |
       | deploy of no module | web     | 400    | module.invalid   |
       | deploy              | Not_OK  | 400    | app.name-invalid |
+
+  @ID-DEPLOY-03
+  Scenario Outline: The audit log records a refusal even before the first deployment
+    Given a running server
+    When "hello" is deployed to "web"
+    Then a <act> of "<app>" is refused with <status> "<rule>"
+    And the audit log of "<app>" says "<verb> refused=<rule>"
+    And "/web" answers 200 with "hi"
+    And "/missing" answers 404 with "app.unknown"
+
+    Examples:
+      | act                 | app     | verb     | status | rule           |
+      | deploy of no module | web     | deploy   | 400    | module.invalid |
+      | deploy of no module | missing | deploy   | 400    | module.invalid |
+      | rollback            | missing | rollback | 404    | app.unknown    |

@@ -68,6 +68,16 @@ priv fn audit(data: str, app: str, line: str) needs { std.sys.Fs, std.sys.Clock 
     std.sys.Fs.write_all(fd, std.bytes.of_str("${std.sys.Clock.wall().ns / 1000000} $line\n"))?
 }
 
+/// A refusal can precede the app's first deployment. Only a valid app name has a folder.
+/// Keep the rule alone, as for a refused schema, without the compiler's message or the module.
+priv fn refused_early(data: str, app: str, act: str, move r: Refusal) -> Result<Switched, Refusal> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if valid_name(app) {
+        std.sys.Fs.make_dir_all(app_dir(data, app))?
+        audit(data, app, "$act refused=${r.rule}")?
+    }
+    .Err(move r)
+}
+
 /// `ID.wasm`, or `ID.blood` for a native app's source.
 priv fn module_path(data: str, app: str, id: str, native: bool) -> str {
     let kind: str = if native { "blood" } else { "wasm" }
@@ -246,7 +256,9 @@ pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switc
     if !valid_name(app) { return .Err(refusal("app.name-invalid", 400, "a name is 1 to 64 of a-z, 0-9 and -, not starting with -")) }
     let (most, what) = if is_native(module) { (limits.max_native_source, "max_native_source") } else { (limits.max_wasm, "max_wasm") }
     if most is .Some(most) {
-        if module.len() > most { return .Err(refusal("module.too-large", 413, "the module is over ${most} bytes ($what)")) }
+        if module.len() > most {
+            return refused_early(data, app, "deploy", refusal("module.too-large", 413, "the module is over ${most} bytes ($what)"))?
+        }
     }
     let id: str = hex(module)
     let all: str = "${app_dir(data, app)}/deployments"
@@ -262,7 +274,9 @@ pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switc
             return .Err(refusal("deploy.limit", 409, "the app already keeps $most deployments"))
         }
     }
-    if Runner.check(app, module) is .Some(why) { return .Err(refusal("module.invalid", 400, why)) }
+    if Runner.check(app, module) is .Some(why) {
+        return refused_early(data, app, "deploy", refusal("module.invalid", 400, why))?
+    }
     std.sys.Fs.make_dir_all(all)?
     std.sys.Fs.make_dir_all(kv_dir(data, app))?
     let want: Option<Schema> = .None
@@ -291,7 +305,9 @@ pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switc
 /// Moves the app's name back and leaves its database as it is. Code that cannot read all of it is
 /// told, recorded and offered a copy; the rollback happens all the same.
 pub fn rollback(data: str, app: str) -> Result<Switched, Refusal> needs { Gate, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
-    if history_of(data, app)?.ids.is_empty() { return .Err(refusal("app.unknown", 404, "no app named $app")) }
+    if history_of(data, app)?.ids.is_empty() {
+        return refused_early(data, app, "rollback", refusal("app.unknown", 404, "no app named $app"))?
+    }
     close_app(app)
     defer Gate.open(app)
     defer refresh(data, app)

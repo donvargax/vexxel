@@ -315,8 +315,9 @@ version to go back to. [The command's example](#try-it) deploys two versions and
 
 A deploy names the module by the SHA-256 of its bytes and points the app at it; a rollback
 points it back at what it served before. An app's name is 1 to 64 of `a-z`, `0-9` and `-`, not
-starting with `-`. A refused act answers `{"error": RULE, "message": ...}`. Each act is written
-to `DATA/apps/APP/audit.log`.
+starting with `-`. A refused act answers `{"error": RULE, "message": ...}`. The server records each
+deploy and rollback for a valid name in `DATA/apps/APP/audit.log`. A refusal can leave an
+audit log even when the app has never been deployed. Invalid names have no app folder.
 
 **Which apps work under `/APP/`.** Use `/APP/` for APIs, relative links and apps configured for that
 prefix. Keep the trailing slash: `/APP` reaches the app too, with no redirect, and a browser then

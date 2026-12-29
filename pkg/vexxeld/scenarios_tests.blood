@@ -2815,6 +2815,240 @@ test "ID-DEPLOY-02-r4 An act the server will not do says why [binary]" {
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
+fn sc_id_deploy_03_r1(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/serve.feature:66: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/serve.feature:67: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:68: a deploy of no module of \"web\" is refused with 400 \"module.invalid\""
+    junk_refused("web", 400, "module.invalid")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:69: the audit log of \"web\" says \"deploy refused=module.invalid\""
+    audit_says("web", "deploy refused=module.invalid")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:70: \"/web\" answers 200 with \"hi\""
+    answers("/web", 200, "hi")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:71: \"/missing\" answers 404 with \"app.unknown\""
+    answers("/missing", 404, "app.unknown")?
+}
+
+@tag("id-deploy-03", "id-deploy-03-r1", "in-process")
+test "ID-DEPLOY-03-r1 The audit log records a refusal even before the first deployment [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_deploy_03_r1(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-deploy-03", "id-deploy-03-r1", "binary")
+test "ID-DEPLOY-03-r1 The audit log records a refusal even before the first deployment [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_deploy_03_r1(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_deploy_03_r2(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/serve.feature:66: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/serve.feature:67: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:68: a deploy of no module of \"missing\" is refused with 400 \"module.invalid\""
+    junk_refused("missing", 400, "module.invalid")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:69: the audit log of \"missing\" says \"deploy refused=module.invalid\""
+    audit_says("missing", "deploy refused=module.invalid")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:70: \"/web\" answers 200 with \"hi\""
+    answers("/web", 200, "hi")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:71: \"/missing\" answers 404 with \"app.unknown\""
+    answers("/missing", 404, "app.unknown")?
+}
+
+@tag("id-deploy-03", "id-deploy-03-r2", "in-process")
+test "ID-DEPLOY-03-r2 The audit log records a refusal even before the first deployment [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_deploy_03_r2(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-deploy-03", "id-deploy-03-r2", "binary")
+test "ID-DEPLOY-03-r2 The audit log records a refusal even before the first deployment [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_deploy_03_r2(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_deploy_03_r3(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/serve.feature:66: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/serve.feature:67: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:68: a rollback of \"missing\" is refused with 404 \"app.unknown\""
+    rollback_refused("missing", 404, "app.unknown")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:69: the audit log of \"missing\" says \"rollback refused=app.unknown\""
+    audit_says("missing", "rollback refused=app.unknown")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:70: \"/web\" answers 200 with \"hi\""
+    answers("/web", 200, "hi")?
+    bdd_at = "pkg/vexxeld/features/serve.feature:71: \"/missing\" answers 404 with \"app.unknown\""
+    answers("/missing", 404, "app.unknown")?
+}
+
+@tag("id-deploy-03", "id-deploy-03-r3", "in-process")
+test "ID-DEPLOY-03-r3 The audit log records a refusal even before the first deployment [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_deploy_03_r3(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-deploy-03", "id-deploy-03-r3", "binary")
+test "ID-DEPLOY-03-r3 The audit log records a refusal even before the first deployment [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_deploy_03_r3(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
 fn sc_id_signin_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/vexxeld/features/signin.feature:5: a running server"
     a_server()?
