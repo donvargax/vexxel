@@ -4,8 +4,10 @@
 #   Push to main (the ci job): Linux, the checks and every fake test. Where a pull request's run
 #     passed on this very tree with this Blood, neither the checks nor the tests it ran are run
 #     again.
-#   Push to main (the cd job): every test against the built programs and in process, on Linux,
-#     macOS and Windows.
+#   Push to main (the cd job), and a pull request that changes this file, .github/scripts or
+#     .github/actions: on Linux, every test against the built programs and in process. On macOS and
+#     Windows, where the server does not build, the vexxel command and its tests that need no
+#     server.
 #   Both (the image job): the container image builds, running the live way's scenarios, and serves
 #     the README's quick start.
 # Nothing releases on its own: release.yml stays unused until a job here calls it.
@@ -105,10 +107,31 @@ jobs:
           path: ${{ runner.temp }}/passed.txt
           overwrite: true
 
-  # Every test against the built programs, on each system.
+  # Whether cd runs: on a push, and on a pull request that changes what cd itself runs.
+  scope:
+    name: scope
+    runs-on: ubuntu-latest
+    outputs:
+      cd: ${{ steps.cd.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # GitHub's merge commit and the base, its first parent
+      - id: cd
+        run: |
+          run=false
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            run=true
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --quiet HEAD^1 HEAD -- .github/workflows/ci.yml .github/scripts .github/actions || run=true
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  # What each system builds and tests (.github/scripts/full-tests.sh).
   cd:
     name: cd (${{ matrix.os }}, Blood pinned)
-    if: github.event_name == 'push'
+    needs: scope
+    if: needs.scope.outputs.cd == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -140,18 +163,10 @@ jobs:
             [ -d "$dir" ] || continue
             blood run "$(basename "$dir").main" -- --check
           done
-      # The server scenarios' apps are Wasm guests, which need LLVM's wasm-ld. Windows' LLVM
-      # has it.
+      # The server scenarios' apps are Wasm guests, which need LLVM's wasm-ld.
       - name: wasm-ld
-        if: matrix.os != 'windows'
-        run: |
-          if command -v wasm-ld; then exit 0; fi
-          if [ "$RUNNER_OS" = Linux ]; then
-            apt-get update && apt-get install -y --no-install-recommends lld
-          else
-            brew install lld
-            echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
-          fi
+        if: matrix.os == 'linux'
+        run: command -v wasm-ld || { apt-get update && apt-get install -y --no-install-recommends lld; }
       - name: Build and test
         run: bash .github/scripts/full-tests.sh
 

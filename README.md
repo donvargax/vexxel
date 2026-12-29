@@ -66,7 +66,7 @@ The same technique, for plain Blood programs, is published as an experiment at [
   ordinary route showed this; the current code has not been measured.
 - Only requests on worker routes overlap. While a waiting request holds a mutex or a semaphore
   permit, as a connection from Blood's Postgres pool does, its app takes no other.
-- The server has only been tried on Linux, and the image is for x86-64.
+- The server runs on Linux only, and the image is for x86-64 Linux ([quick start](#quick-start)).
 
 ## Where it's heading
 
@@ -89,7 +89,11 @@ to be swept first after release.
 
 ## Quick start
 
-You need Docker on x86-64 Linux, `curl` and a POSIX shell. The quick start runs a ready-built
+The server runs on Linux only, and the image is x86-64 Linux. On Windows and macOS, use Docker with
+Linux containers. We have not tried Docker on either system. The `vexxel` command is a separate
+program that CI builds natively on Linux, macOS and Windows.
+
+You need Docker, `curl` and a POSIX shell. The quick start runs a ready-built
 image, named on its `image=` line, with everything in it: Blood, our patched compiler and LLVM
 do not need to be installed, and nothing is compiled on your machine. If Docker answers `denied`
 or `not found`, you cannot read a published image there: build it yourself instead,
@@ -275,7 +279,7 @@ This is an internal build, and much of what the platform is meant to be is not t
 - One machine and one server process: no replication, failover or backup.
 - The dashboard only reads: deploys and rollbacks are made with the `vexxel` command
   ([what it shows](#the-dashboard)). Devour keeps everything it stores until you remove it.
-- The image is built for x86-64 Linux only.
+- The server runs on Linux only, and the image is x86-64 Linux ([quick start](#quick-start)).
 - **The image's server always runs the live way**, so there the shared key can run native code in the
   container, not only in the sandbox ([who can do what](live/README.md#who-can-do-what)). The
   compiler stays in memory beside the server.
@@ -296,7 +300,7 @@ trusting `--ca` or `VEXXEL_CA` (else the system's roots).
 
 ### Try it
 
-From the root of this repository, build both programs:
+On Linux, from the root of this repository, build both programs:
 
 ```sh
 blood pkg fetch
@@ -376,6 +380,8 @@ a subset of the fake tests. Neither local task runs the separate `image` job des
 [CI](#ci).
 
 ## The server
+
+The commands below are for Linux; see the [quick start](#quick-start) for other systems.
 
 ```sh
 blood build vexxeld.main -o vexxeld
@@ -758,7 +764,8 @@ browser's session can only read.
 - A deploy or a rollback waits for the app's running requests. New requests to that app queue
   until the switch finishes. A serving thread can handle another app while they wait. Another
   process can still write to the file.
-- The server has been exercised on Linux; macOS and Windows have not been tried.
+- The server does not link natively on macOS or Windows
+  ([the missing symbols](ROADMAP.md#the-server)).
 
 ## Apps tested on Vexxel
 
@@ -857,7 +864,8 @@ started by hand. The first push makes the package private; who can see it is set
 | Pull request and push to `main`, `image` | Linux: the container image builds [from source](#from-source), the patched compiler and the live way's scenarios included, and runs the [quick start](#quick-start) on it. |
 | Pull request | Linux: type check, lint, audit, scenario tests' freshness, and the fake tests tagged `smoke` or reaching a changed `.blood` file. |
 | Push to `main`, `ci` | Linux: the same checks and every fake test, less what a pull request's run already passed on the same tree. |
-| Push to `main`, `cd` | Linux, macOS and Windows run in-process and built-program tests for that platform. Tests tagged `linux` run only on Linux. Windows also skips `posix`. The script skips `native-compiler` unless `NATIVE_DIR` points to the patched compiler directory. The job does not set it. |
+| Push to `main`, and a pull request changing `ci.yml`, `.github/scripts` or `.github/actions`, `cd` on Linux | Type check and scenario tests' freshness, then every program built and every test, in process and against the programs. The script skips `native-compiler` unless `NATIVE_DIR` points to the patched compiler directory. The job does not set it. |
+| The same, `cd` on macOS and Windows | Type check (of the server's packages too) and scenario tests' freshness. Then the `vexxel` command is built and [run on what needs no server](.github/scripts/cli-test.sh), and its package's tests run except those tagged `binary`: the in-process deploy scenarios, the fake control door, the warnings and the builder. Tests tagged `linux` are skipped, and on Windows `posix` too. The server is not built. No test of `pkg/apps` or `pkg/vexxeld`, the Linux server's packages, runs, in-process ones included; `pkg/wasm` and `pkg/packed` have no test files. |
 
 A fake test starts no process. The pull request's `ci` job selects only fake tests. Its separate
 `image` job builds and runs programs. Tag a fake test `@tag("smoke")`

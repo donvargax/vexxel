@@ -46,6 +46,7 @@ test "the fake control door keeps the contract" {
     }
 }
 
+@tag("binary")
 test "the server's control door keeps the contract" {
     provide { std.sys.Host, http.DnsLookup } {
         let dir: std.test.TempDir = temp_dir()?
