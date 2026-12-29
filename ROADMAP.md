@@ -19,6 +19,10 @@ limits, are in the [README](README.md#native-apps).
 - **After release: take the worker handler where the pool runs.** A helper that provides only
   `http.WorkerLane.FromPool` has to hold `http.WorkerHandler`, which Blood does not ask of it.
   `WorkerPool.run` already does. Whether the server can take the handler there is not proven.
+- **Several serving loops.** Let apps that start several serving loops deploy unchanged. Three
+  document viewers are the only reported examples so far. In the first version, Blood rejects a
+  serving call inside a `fork` with `worker_violation`, and Vexxel explains the error at deploy
+  time.
 - **More programs as they are.** Today a function that can wait used as a value holds a serving
   thread while it waits (seen in real apps that bind their own server), and a deploy refuses `ffi`
   and more than one program. Apps that listen themselves in other ways than the README lists, read
