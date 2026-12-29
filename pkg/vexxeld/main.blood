@@ -279,6 +279,9 @@ priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.Wai
 priv fn serve(o: Options, site: Site) needs { apps.NativeHost, Source, apps.Runner, apps.Gate, apps.Meter, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     std.sys.Fs.make_dir_all("${site.data}/apps")?
     first_key(site.data)?
+    // Before either door is open: no request is the first to read an app. One that cannot be read
+    // does not stop the others.
+    for (app, why) in apps.keep_served(site.data)? { std.Log.log(.Error, app, why, []) }
     let stop = std.sync.WaitFlag.new()
     let ready = std.sync.WaitFlag.new()
     let port = std.sync.Shared.new_mutex<u64>(0)

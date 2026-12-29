@@ -1,7 +1,19 @@
 /// Keeps requests out of an app while the server copies or changes its database: a request holds
 /// the app's gate with others, a deploy or a rollback holds it alone. Waiting requests are not
 /// refused.
+///
+/// It also keeps the version each app serves, so that a request reads no deployment file
+/// (`store.blood` fills it: `keep_served` at startup, then each deploy and rollback). It is kept here because what an app serves
+/// changes only while its gate is closed.
 namespace apps
+
+/// The version an app serves, as it was read from disk and found to match its name. `module` is
+/// empty for a native app, whose library is found by `id`.
+pub struct Version {
+    pub id: str,
+    pub native: bool,
+    pub module: Vec<u8>,
+}
 
 @derive(Copy)
 struct Held { running: u64, closed: bool }
@@ -12,12 +24,19 @@ pub shareable service Gate {
     /// Closes the app to new requests; true once none is running.
     fn try_close(app: str) -> bool
     fn open(app: str)
+    /// The version kept for the app; `.None` when none is.
+    fn kept(app: str) -> Option<Version>
+    /// Whether the kept version is a native app's, without copying it; `.None` when none is kept.
+    fn kept_native(app: str) -> Option<bool>
+    /// Keeps `version` for the app, or with `.None` forgets the one kept.
+    fn keep(app: str, move version: Option<Version>)
 }
 
 priv fn held(m: Map<str, Held>, app: str) -> Held { m.lookup(app) ?? Held { running: 0, closed: false } }
 
 pub layer Gates: Gate {
     let all: std.sync.Shared<std.sync.Mutex<Map<str, Held>>> = std.sync.Shared.new_mutex<Map<str, Held>>(Map.new<str, Held>())
+    let versions: std.sync.Shared<std.sync.Mutex<Map<str, Version>>> = std.sync.Shared.new_mutex<Map<str, Version>>(Map.new<str, Version>())
 
     fn try_enter(app: str) -> bool {
         std.sync.Shared.with_mutex<Map<str, Held>, bool>(all, |mut m: Map<str, Held>| -> bool {
@@ -51,6 +70,26 @@ pub layer Gates: Gate {
             let h: Held = held(m, app)
             h.closed = false
             m.insert(app.clone(), h)
+        })
+    }
+
+    fn kept(app: str) -> Option<Version> {
+        std.sync.Shared.with_mutex<Map<str, Version>, Option<Version>>(versions, |mut m: Map<str, Version>| -> Option<Version> { m.lookup(app) })
+    }
+
+    fn kept_native(app: str) -> Option<bool> {
+        std.sync.Shared.with_mutex<Map<str, Version>, Option<bool>>(versions, |mut m: Map<str, Version>| -> Option<bool> {
+            let .Some(v) = m.get_view(app) else { return .None }
+            .Some(v.native)
+        })
+    }
+
+    fn keep(app: str, move version: Option<Version>) {
+        std.sync.Shared.with_mutex<Map<str, Version>, ()>(versions, |mut m: Map<str, Version>| -> () {
+            match move version {
+                .Some(v) => { m.insert(app.clone(), move v) },
+                .None => { let _ = m.remove(app) },
+            }
         })
     }
 }

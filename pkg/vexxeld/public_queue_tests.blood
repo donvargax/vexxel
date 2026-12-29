@@ -25,6 +25,10 @@ priv layer Held: apps.Gate needs { std.sys.Fs, std.sys.Clock } {
     fn leave(_app: str) {}
     fn try_close(_app: str) -> bool { true }
     fn open(_app: str) {}
+    // Nothing is kept: every request reads the app.
+    fn kept(_app: str) -> Option<apps.Version> { .None }
+    fn kept_native(_app: str) -> Option<bool> { .None }
+    fn keep(_app: str, move _version: Option<apps.Version>) {}
 }
 
 priv fn may_go() -> bool needs { std.sys.Fs } {

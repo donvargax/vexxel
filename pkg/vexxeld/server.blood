@@ -112,7 +112,7 @@ priv enum Got { Response(http.Response), Suspended(str, u64) }
 
 /// What the server answers when a request cannot reach the guest, and what the guest said when it
 /// does. Counts the request for the app. The app's gate is the caller's.
-priv fn run_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>, on: Option<On>, mut run: Option<Open>) -> Got needs { apps.Runner, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+priv fn run_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>, on: Option<On>, mut run: Option<Open>) -> Got needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let limits: apps.Limits = apps.limits_of(site.limits, app)
     let verdict: apps.Verdict = apps.Meter.enter(app, limits, std.sys.Clock.now())
     if verdict != .In {
@@ -125,18 +125,20 @@ priv fn run_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>, on
     let held: bool = false
     defer { if !held { apps.Meter.leave(app, used) } }
     let started: u64 = std.sys.Clock.now()
-    let id: str = apps.history_of(site.data, app)?.current()
-    let module: Vec<u8> = apps.module_of(site.data, app, id)?
-    if apps.hex(module) != id {
-        std.Log.log(.Error, app, "the deployment does not match its name", [std.log.Field.Str("deployment", id[0..12].clone())])
-        return Got.Response(http.Response.text(503, "the deployment does not match its name\n"))
+    let version: apps.Version = match apps.served_version(site.data, app)? {
+        .Ok(v) => v.clone(),
+        .Err(named) => {
+            std.Log.log(.Error, app, "the deployment does not match its name", [std.log.Field.Str("deployment", named[0..12].clone())])
+            return Got.Response(http.Response.text(503, "the deployment does not match its name\n"))
+        },
     }
+    let id: str = version.id.clone()
     let bounds: apps.Bounds = apps.Bounds { app: app.clone(), deployment: id[0..12].clone(), limits, kv_dir: apps.kv_dir(site.data, app), data_file: apps.data_file(site.data, app) }
-    if apps.is_native(module) {
+    if version.native {
         run = open_span(app, "app.run")
         let turn: apps.Turn = match on {
-            .Some(at) => apps.Runner.begin(at.lane, at.ticket, module, request.view_of(), bounds),
-            .None => apps.Turn.Done(apps.Runner.answer(module, request.view_of(), bounds)),
+            .Some(at) => apps.Runner.begin(at.lane, at.ticket, id, request.view_of(), bounds),
+            .None => apps.Turn.Done(apps.Runner.answer(id, request.view_of(), bounds)),
         }
         return match turn {
             .Done(got) => Got.Response(native_answer(app, id, path, got, run, started)),
@@ -149,7 +151,7 @@ priv fn run_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>, on
     // A Wasm guest is given a path only, so it is only read from.
     if !get { return Got.Response(problem(405, "method.not-allowed", "this app is only read with GET")) }
     let span = std.Log.span_at(.Info, app, .None, "guest.run")
-    let ran: apps.Ran = apps.Runner.run(module, path, bounds)
+    let ran: apps.Ran = apps.Runner.run(version.module.view_of(), path, bounds)
     used = ran.fuel
     let failed: bool = !ran.fault.is_empty() || ran.code != 0
     span.end_with(if failed { .Error } else { .Unset }, [std.log.Field.Str("deployment", id[0..12].clone()), std.log.Field.Uint("fuel", ran.fuel), std.log.Field.Uint("exit_code", ran.code.to_u64())])
@@ -198,7 +200,9 @@ priv fn closed_root(path: str, root: Option<Open>, move res: http.Response) -> h
 priv fn unreadable() -> http.Response { problem(503, "server.io", "the server could not read the app") }
 
 /// Whether `app` serves nothing, which leaves no trace; the answer then.
-pub fn no_app(site: Site, app: str) -> Option<http.Response> needs { std.sys.Fs } {
+pub fn no_app(site: Site, app: str) -> Option<http.Response> needs { apps.Gate, std.sys.Fs } {
+    // An app with a kept version serves something. Only an unknown name reads the disk.
+    if apps.Gate.kept_native(app) is .Some(_) { return .None }
     try {
         if apps.history_of(site.data, app)?.ids.is_empty() { return .Some(problem(404, "app.unknown", "no app named $app")) }
         .None
@@ -212,10 +216,16 @@ pub fn held_off(app: str, lane: u64) -> bool needs { apps.Runner } { apps.Runner
 
 /// The lane that is to run the app's request: `lane`, unless a native app's copy is another's.
 /// Asked inside the app's gate, so that what is deployed stays the same.
-pub fn lane_of(site: Site, app: str, lane: u64) -> u64 needs { apps.Runner, std.sys.Fs } {
+pub fn lane_of(site: Site, app: str, lane: u64) -> u64 needs { apps.Runner, apps.Gate, std.sys.Fs } {
     try {
-        let id: str = apps.history_of(site.data, app)?.current()
-        if apps.deployed_native(site.data, app, id)? { apps.Runner.claim(app, lane) } else { lane }
+        let native: bool = match apps.Gate.kept_native(app) {
+            .Some(kept) => kept,
+            .None => match apps.served_version(site.data, app)? {
+                .Ok(v) => v.native,
+                .Err(_) => false,
+            },
+        }
+        if native { apps.Runner.claim(app, lane) } else { lane }
     } catch {
         std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => lane,
     }
