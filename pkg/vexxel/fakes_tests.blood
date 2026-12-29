@@ -12,14 +12,18 @@ pub service World {
     fn put_folder(name: str, answer: str)
     /// What the app answers now; `""` when it is not deployed.
     fn served(app: str) -> str
+    /// How many authorities the person's store trusts.
+    fn trusted() -> u64
+    /// Makes the server one that serves no hostnames.
+    fn drop_authority()
 }
 
 priv struct Deployed { app: str, ids: Vec<str>, answers: Vec<str> }
 
-priv struct State { apps: Vec<Deployed>, names: Vec<str>, answers: Vec<str> }
+priv struct State { apps: Vec<Deployed>, names: Vec<str>, answers: Vec<str>, trusted: Vec<str>, no_authority: bool }
 
 priv fn new_state() -> std.sync.Shared<std.sync.Mutex<State>> {
-    std.sync.Shared.new_mutex<State>(State { apps: Vec.new<Deployed>(), names: Vec.new<str>(), answers: Vec.new<str>() })
+    std.sync.Shared.new_mutex<State>(State { apps: Vec.new<Deployed>(), names: Vec.new<str>(), answers: Vec.new<str>(), trusted: Vec.new<str>(), no_authority: false })
 }
 
 priv fn find(apps: [Deployed], app: str) -> Option<u64> {
@@ -143,4 +147,6 @@ pub layer FakeWorld: Door, Builder, World {
 
     fn put_folder(name: str, answer: str) { put(state, name, answer) }
     fn served(app: str) -> str { serving(state, app) }
+    fn trusted() -> u64 { std.sync.Shared.with_mutex<State, u64>(state, |mut s: State| -> u64 { s.trusted.len() }) }
+    fn drop_authority() { std.sync.Shared.with_mutex<State, ()>(state, |mut s: State| { s.no_authority = true }) }
 }

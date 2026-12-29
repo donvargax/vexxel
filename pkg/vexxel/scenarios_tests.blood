@@ -1132,3 +1132,509 @@ test "ID-CLI-DEPLOY-07-r12 A command that cannot be done says why [binary]" {
     }
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
+
+fn sc_id_cli_trust_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxel/features/trust.feature:5: vexxel is run with \"trust\""
+    run_with("trust")?
+    bdd_at = "pkg/vexxel/features/trust.feature:6: it exits 0"
+    exits(0)?
+    bdd_at = "pkg/vexxel/features/trust.feature:7: it says \"added \""
+    says("added ")?
+    bdd_at = "pkg/vexxel/features/trust.feature:8: it says \"to undo: \""
+    says("to undo: ")?
+    bdd_at = "pkg/vexxel/features/trust.feature:9: it says \".localhost\""
+    says(".localhost")?
+    bdd_at = "pkg/vexxel/features/trust.feature:10: the browser store trusts 1 authority"
+    store_trusts_one(1)?
+}
+
+@tag("id-cli-trust-01", "smoke", "linux", "certutil", "in-process")
+test "ID-CLI-TRUST-01 One command trusts the server and says how to undo it [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
+            provide { InProcess } {
+                let bdd_at: str = ""
+                try { sc_id_cli_trust_01(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-cli-trust-01", "smoke", "linux", "certutil", "binary")
+test "ID-CLI-TRUST-01 One command trusts the server and says how to undo it [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                let bin: str = built("VEXXEL_BIN")?
+                let server_bin: str = built("VEXXELD_BIN")?
+                let dir: std.test.TempDir = temp_dir()?
+                defer std.r#test.TempDir.close_quiet(move dir)
+                let server: Server = start_server(server_bin, std.path.join(dir.path(), "data"))?
+                defer stop_server(move server)
+                provide { Binary(move bin, dir.path().clone(), server.public.clone(), server.control.clone()) } {
+                    if false { let _ = main() }
+                    let bdd_at: str = ""
+                    try { sc_id_cli_trust_01(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_cli_trust_02(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxel/features/trust.feature:14: vexxel is run with \"trust\""
+    run_with("trust")?
+    bdd_at = "pkg/vexxel/features/trust.feature:15: vexxel is run with \"trust\""
+    run_with("trust")?
+    bdd_at = "pkg/vexxel/features/trust.feature:16: it exits 0"
+    exits(0)?
+    bdd_at = "pkg/vexxel/features/trust.feature:17: it says \"already there: \""
+    says("already there: ")?
+    bdd_at = "pkg/vexxel/features/trust.feature:18: it says \"to undo: \""
+    says("to undo: ")?
+    bdd_at = "pkg/vexxel/features/trust.feature:19: the browser store trusts 1 authority"
+    store_trusts_one(1)?
+}
+
+@tag("id-cli-trust-02", "smoke", "linux", "certutil", "in-process")
+test "ID-CLI-TRUST-02 Trusting again changes nothing [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
+            provide { InProcess } {
+                let bdd_at: str = ""
+                try { sc_id_cli_trust_02(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-cli-trust-02", "smoke", "linux", "certutil", "binary")
+test "ID-CLI-TRUST-02 Trusting again changes nothing [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                let bin: str = built("VEXXEL_BIN")?
+                let server_bin: str = built("VEXXELD_BIN")?
+                let dir: std.test.TempDir = temp_dir()?
+                defer std.r#test.TempDir.close_quiet(move dir)
+                let server: Server = start_server(server_bin, std.path.join(dir.path(), "data"))?
+                defer stop_server(move server)
+                provide { Binary(move bin, dir.path().clone(), server.public.clone(), server.control.clone()) } {
+                    if false { let _ = main() }
+                    let bdd_at: str = ""
+                    try { sc_id_cli_trust_02(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_cli_trust_03(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxel/features/trust.feature:23: the folder of \"hello\" answers \"one\""
+    folder_answers("hello", "one")?
+    bdd_at = "pkg/vexxel/features/trust.feature:24: vexxel is run with \"deploy @hello\""
+    run_with("deploy @hello")?
+    bdd_at = "pkg/vexxel/features/trust.feature:25: it exits 0"
+    exits(0)?
+    bdd_at = "pkg/vexxel/features/trust.feature:26: it says \"https://hello.localhost\""
+    says("https://hello.localhost")?
+    bdd_at = "pkg/vexxel/features/trust.feature:27: the browser store trusts 0 authorities"
+    store_trusts(0)?
+}
+
+@tag("id-cli-trust-03", "smoke", "in-process")
+test "ID-CLI-TRUST-03 Deploying trusts nothing [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
+            provide { InProcess } {
+                let bdd_at: str = ""
+                try { sc_id_cli_trust_03(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-cli-trust-03", "smoke", "binary")
+test "ID-CLI-TRUST-03 Deploying trusts nothing [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                let bin: str = built("VEXXEL_BIN")?
+                let server_bin: str = built("VEXXELD_BIN")?
+                let dir: std.test.TempDir = temp_dir()?
+                defer std.r#test.TempDir.close_quiet(move dir)
+                let server: Server = start_server(server_bin, std.path.join(dir.path(), "data"))?
+                defer stop_server(move server)
+                provide { Binary(move bin, dir.path().clone(), server.public.clone(), server.control.clone()) } {
+                    if false { let _ = main() }
+                    let bdd_at: str = ""
+                    try { sc_id_cli_trust_03(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_cli_trust_04(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxel/features/trust.feature:31: vexxel is run with \"trust --json\""
+    run_with("trust --json")?
+    bdd_at = "pkg/vexxel/features/trust.feature:32: it exits 0"
+    exits(0)?
+    bdd_at = "pkg/vexxel/features/trust.feature:33: it says '\"schema\":1,\"ok\":true,\"sha256\":\"'"
+    says("\"schema\":1,\"ok\":true,\"sha256\":\"")?
+    bdd_at = "pkg/vexxel/features/trust.feature:34: it says '\"undo\":'"
+    says("\"undo\":")?
+}
+
+@tag("id-cli-trust-04", "linux", "certutil", "in-process")
+test "ID-CLI-TRUST-04 A script reads what was trusted as JSON [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
+            provide { InProcess } {
+                let bdd_at: str = ""
+                try { sc_id_cli_trust_04(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-cli-trust-04", "linux", "certutil", "binary")
+test "ID-CLI-TRUST-04 A script reads what was trusted as JSON [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                let bin: str = built("VEXXEL_BIN")?
+                let server_bin: str = built("VEXXELD_BIN")?
+                let dir: std.test.TempDir = temp_dir()?
+                defer std.r#test.TempDir.close_quiet(move dir)
+                let server: Server = start_server(server_bin, std.path.join(dir.path(), "data"))?
+                defer stop_server(move server)
+                provide { Binary(move bin, dir.path().clone(), server.public.clone(), server.control.clone()) } {
+                    if false { let _ = main() }
+                    let bdd_at: str = ""
+                    try { sc_id_cli_trust_04(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_cli_trust_05(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxel/features/trust.feature:38: the server has no authority for hostnames"
+    no_authority()?
+    bdd_at = "pkg/vexxel/features/trust.feature:39: vexxel is run with \"trust --json\""
+    run_with("trust --json")?
+    bdd_at = "pkg/vexxel/features/trust.feature:40: it exits 1"
+    exits(1)?
+    bdd_at = "pkg/vexxel/features/trust.feature:41: it says '\"rule\":\"trust.nothing\"'"
+    says("\"rule\":\"trust.nothing\"")?
+    bdd_at = "pkg/vexxel/features/trust.feature:42: the browser store trusts 0 authorities"
+    store_trusts(0)?
+}
+
+@tag("id-cli-trust-05", "smoke", "only-in-process", "in-process")
+test "ID-CLI-TRUST-05 A server without an authority for hostnames leaves the store alone [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
+            provide { InProcess } {
+                let bdd_at: str = ""
+                try { sc_id_cli_trust_05(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_cli_trust_06_r1(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxel/features/trust.feature:46: vexxel is run with \"trust me\""
+    run_with("trust me")?
+    bdd_at = "pkg/vexxel/features/trust.feature:47: it exits 80"
+    exits(80)?
+    bdd_at = "pkg/vexxel/features/trust.feature:48: it says \"unexpected argument: me\""
+    says("unexpected argument: me")?
+    bdd_at = "pkg/vexxel/features/trust.feature:49: the browser store trusts 0 authorities"
+    store_trusts(0)?
+}
+
+@tag("id-cli-trust-06", "id-cli-trust-06-r1", "in-process")
+test "ID-CLI-TRUST-06-r1 A trust command that cannot be done says why [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
+            provide { InProcess } {
+                let bdd_at: str = ""
+                try { sc_id_cli_trust_06_r1(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-cli-trust-06", "id-cli-trust-06-r1", "binary")
+test "ID-CLI-TRUST-06-r1 A trust command that cannot be done says why [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                let bin: str = built("VEXXEL_BIN")?
+                let server_bin: str = built("VEXXELD_BIN")?
+                let dir: std.test.TempDir = temp_dir()?
+                defer std.r#test.TempDir.close_quiet(move dir)
+                let server: Server = start_server(server_bin, std.path.join(dir.path(), "data"))?
+                defer stop_server(move server)
+                provide { Binary(move bin, dir.path().clone(), server.public.clone(), server.control.clone()) } {
+                    if false { let _ = main() }
+                    let bdd_at: str = ""
+                    try { sc_id_cli_trust_06_r1(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_cli_trust_06_r2(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxel/features/trust.feature:46: vexxel is run with \"trust --app web\""
+    run_with("trust --app web")?
+    bdd_at = "pkg/vexxel/features/trust.feature:47: it exits 80"
+    exits(80)?
+    bdd_at = "pkg/vexxel/features/trust.feature:48: it says \"trust takes no --app\""
+    says("trust takes no --app")?
+    bdd_at = "pkg/vexxel/features/trust.feature:49: the browser store trusts 0 authorities"
+    store_trusts(0)?
+}
+
+@tag("id-cli-trust-06", "id-cli-trust-06-r2", "in-process")
+test "ID-CLI-TRUST-06-r2 A trust command that cannot be done says why [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
+            provide { InProcess } {
+                let bdd_at: str = ""
+                try { sc_id_cli_trust_06_r2(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-cli-trust-06", "id-cli-trust-06-r2", "binary")
+test "ID-CLI-TRUST-06-r2 A trust command that cannot be done says why [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                let bin: str = built("VEXXEL_BIN")?
+                let server_bin: str = built("VEXXELD_BIN")?
+                let dir: std.test.TempDir = temp_dir()?
+                defer std.r#test.TempDir.close_quiet(move dir)
+                let server: Server = start_server(server_bin, std.path.join(dir.path(), "data"))?
+                defer stop_server(move server)
+                provide { Binary(move bin, dir.path().clone(), server.public.clone(), server.control.clone()) } {
+                    if false { let _ = main() }
+                    let bdd_at: str = ""
+                    try { sc_id_cli_trust_06_r2(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_cli_trust_06_r3(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxel/features/trust.feature:46: vexxel is run with \"trust --server https://127.0.0.1:1\""
+    run_with("trust --server https://127.0.0.1:1")?
+    bdd_at = "pkg/vexxel/features/trust.feature:47: it exits 75"
+    exits(75)?
+    bdd_at = "pkg/vexxel/features/trust.feature:48: it says \"cannot reach\""
+    says("cannot reach")?
+    bdd_at = "pkg/vexxel/features/trust.feature:49: the browser store trusts 0 authorities"
+    store_trusts(0)?
+}
+
+@tag("id-cli-trust-06", "id-cli-trust-06-r3", "in-process")
+test "ID-CLI-TRUST-06-r3 A trust command that cannot be done says why [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
+            provide { InProcess } {
+                let bdd_at: str = ""
+                try { sc_id_cli_trust_06_r3(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-cli-trust-06", "id-cli-trust-06-r3", "binary")
+test "ID-CLI-TRUST-06-r3 A trust command that cannot be done says why [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                let bin: str = built("VEXXEL_BIN")?
+                let server_bin: str = built("VEXXELD_BIN")?
+                let dir: std.test.TempDir = temp_dir()?
+                defer std.r#test.TempDir.close_quiet(move dir)
+                let server: Server = start_server(server_bin, std.path.join(dir.path(), "data"))?
+                defer stop_server(move server)
+                provide { Binary(move bin, dir.path().clone(), server.public.clone(), server.control.clone()) } {
+                    if false { let _ = main() }
+                    let bdd_at: str = ""
+                    try { sc_id_cli_trust_06_r3(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_cli_trust_06_r4(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxel/features/trust.feature:46: vexxel is run with \"trust --server http://127.0.0.1:1\""
+    run_with("trust --server http://127.0.0.1:1")?
+    bdd_at = "pkg/vexxel/features/trust.feature:47: it exits 80"
+    exits(80)?
+    bdd_at = "pkg/vexxel/features/trust.feature:48: it says \"is not HTTPS\""
+    says("is not HTTPS")?
+    bdd_at = "pkg/vexxel/features/trust.feature:49: the browser store trusts 0 authorities"
+    store_trusts(0)?
+}
+
+@tag("id-cli-trust-06", "id-cli-trust-06-r4", "in-process")
+test "ID-CLI-TRUST-06-r4 A trust command that cannot be done says why [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, FakeWorld } {
+            provide { InProcess } {
+                let bdd_at: str = ""
+                try { sc_id_cli_trust_06_r4(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-cli-trust-06", "id-cli-trust-06-r4", "binary")
+test "ID-CLI-TRUST-06-r4 A trust command that cannot be done says why [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                let bin: str = built("VEXXEL_BIN")?
+                let server_bin: str = built("VEXXELD_BIN")?
+                let dir: std.test.TempDir = temp_dir()?
+                defer std.r#test.TempDir.close_quiet(move dir)
+                let server: Server = start_server(server_bin, std.path.join(dir.path(), "data"))?
+                defer stop_server(move server)
+                provide { Binary(move bin, dir.path().clone(), server.public.clone(), server.control.clone()) } {
+                    if false { let _ = main() }
+                    let bdd_at: str = ""
+                    try { sc_id_cli_trust_06_r4(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
