@@ -1078,6 +1078,221 @@ pub fn native_refused(app: str, status: u64, rule: str) needs { Driver } fails {
     refused_with(Driver.send(true, true, "/control/apps/$app/deploy", native_source("never", "{ 1 }"))?, status, rule)?
 }
 
+/// An app that listens on a port of its own and serves it with one loop.
+priv const NATIVE_LISTENING: str = r###"namespace demo.web
+
+pub layer Pages: http.App needs { std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_endpoint(http.get_route("/{name}"), 0u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {
+            return res
+        }
+        let name: str = req.param(0u64) ?? ""
+        http.Response.text(200u16, move "listened $name")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { std.tasks.PoolTasks } {
+            provide { Pages } {
+                try {
+                    let listener: std.os.Fd = http.listen_on(http.LOOPBACK, 18093)?
+                    defer { std.sys.Net.close(move listener) ?? () }
+                    http.serve_on(listener, http.ServeOptions { max_conns: 1u64 }, |_ms: u64| -> http.TickAction { http.TickAction.Continue })?
+                    0u8
+                } catch { _ => 1u8 }
+            }
+        }
+    }
+}
+"###
+
+/// An app that starts four serving loops over one listener.
+priv const NATIVE_LOOPS: str = r###"namespace demo.web
+
+pub layer Pages: http.App needs { std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_endpoint(http.get_route("/{name}"), 0u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {
+            return res
+        }
+        let name: str = req.param(0u64) ?? ""
+        if name == "slow" {
+            std.sys.Clock.sleep(std.time.millis(3000))
+        }
+        let argv: str = "-"
+        http.Response.text(200u16, move "$name argv=[$argv]")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { std.tasks.PoolTasks } {
+            provide { Pages } {
+                try {
+                    let listener: std.os.Fd = http.listen_on(http.LOOPBACK, 18093)?
+                    defer { std.sys.Net.close(move listener) ?? () }
+                    std.sys.Stdio.eprintln("listening, argv=[${std.text.join(std.os.args(), " ")}]")
+                    scope {
+                        let t0 = fork {
+                            try {
+                                http.serve_on(listener, http.ServeOptions { max_conns: 1u64 }, |_ms: u64| -> http.TickAction { http.TickAction.Continue })?
+                            } catch { _ => std.sys.Stdio.eprintln("a serve loop failed") }
+                        }
+                        let t1 = fork {
+                            try {
+                                http.serve_on(listener, http.ServeOptions { max_conns: 1u64 }, |_ms: u64| -> http.TickAction { http.TickAction.Continue })?
+                            } catch { _ => std.sys.Stdio.eprintln("a serve loop failed") }
+                        }
+                        let t2 = fork {
+                            try {
+                                http.serve_on(listener, http.ServeOptions { max_conns: 1u64 }, |_ms: u64| -> http.TickAction { http.TickAction.Continue })?
+                            } catch { _ => std.sys.Stdio.eprintln("a serve loop failed") }
+                        }
+                        let t3 = fork {
+                            try {
+                                http.serve_on(listener, http.ServeOptions { max_conns: 1u64 }, |_ms: u64| -> http.TickAction { http.TickAction.Continue })?
+                            } catch { _ => std.sys.Stdio.eprintln("a serve loop failed") }
+                        }
+                        std.tasks.Task.join_ok(move t0)
+                        std.tasks.Task.join_ok(move t1)
+                        std.tasks.Task.join_ok(move t2)
+                        std.tasks.Task.join_ok(move t3)
+                    }
+                    0u8
+                } catch { _ => 1u8 }
+            }
+        }
+    }
+}
+"###
+
+/// An app that binds its server, answers one route on the loop and one on a worker.
+priv const NATIVE_POOLED: str = r###"namespace demo.web
+
+pub layer Api: http.Exchange needs { std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/health", 0)?
+        b.add_with_plan(.Get, "/work", 1, .Worker { max_bytes: .None })?
+        b.add(.Get, "/events", 2)?
+        b.add(.Post, "/size", 3)?
+    }
+
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if req.header("x-refuse") is .Some(_) {
+            return http.ExchangeHeadVerdict.Reply(http.Response.text(403u16, "refused at the head"))
+        }
+        http.ExchangeHeadVerdict.Proceed
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == 3u32 {
+            return http.Outcome.Reply(http.Response.text(200u16, "${req.body_bytes().len()}"))
+        }
+        if meta.route_id == 2u32 {
+            return http.Outcome.Sse { head: http.ResponseHead.new(200u16), config: http.SseConfig {}, flight: http.FlightId.new() }
+        }
+        http.Outcome.Reply(http.Response.text(200u16, "up"))
+    }
+}
+
+pub layer Worker(word: str): http.WorkerHandler {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let who: str = req.header("x-who") ?? "nobody"
+        http.Outcome.Reply(http.Response.text(201u16, "$word $who"))
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { std.tasks.PoolTasks, Worker("worked") } {
+            try {
+                let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term])?
+                defer { std.sys.Signals.close(move signals) ?? () }
+                let pool: http.WorkerPool = http.WorkerPool.new(http.WorkerConfig { workers: 2 })?
+                defer pool.release()
+                let (server, door) = http.BoundServer.bind(http.ServerConfig { port: 18191, config: http.Config { max_body: 4194304u64 } })?
+                defer door.release()
+                provide { http.SseHub.None } {
+                    scope {
+                        let workers = fork { pool.run() }
+                        defer pool.close()
+                        provide { http.WorkerLane.FromPool(pool), Api, http.Ticker.None, http.PipeLane.None } {
+                            try { server.run_on_signals(signals)? } catch { _ => std.sys.Stdio.eprintln("serving failed") }
+                        }
+                        pool.close()
+                        std.tasks.Task.join_ok<()>(move workers)
+                    }
+                }
+                0u8
+            } catch { _ => 1u8 }
+        }
+    }
+}
+"###
+
+/// A module of `NATIVE_PACKAGE` with `source` as its program, and `package` for its package file.
+priv fn native_module(package: str, source: str) -> Vec<u8> {
+    std.bytes.of_str("//vexxel:native 1\n//vexxel:file ${package.len()} package.blood\n$package\n//vexxel:file ${source.len()} main.blood\n$source\n")
+}
+
+priv fn deploys(app: str, module: Vec<u8>) needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", module)?
+    bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
+}
+
+/// @step a native app that listens with listen_on and serve_on is deployed to {string}
+pub fn native_listening(app: str) needs { Driver } fails { bdd.Failed } {
+    deploys(app, native_module(NATIVE_PACKAGE, NATIVE_LISTENING))?
+}
+
+/// @step a native app that binds its server and has a worker pool is deployed to {string}
+pub fn native_pooled(app: str) needs { Driver } fails { bdd.Failed } {
+    deploys(app, native_module(NATIVE_PACKAGE, NATIVE_POOLED))?
+}
+
+/// @step a native app with several serving loops is refused for {string} with the advice to use one
+pub fn native_loops_refused(app: str) needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", native_module(NATIVE_PACKAGE, NATIVE_LOOPS))?
+    refused_with(got, 400, "module.invalid")?
+    bdd.expect_contains("answer", got.body, "starts a serving loop in a forked task")?
+}
+
+/// @step a native app whose package leaves a folder unloaded is deployed to {string}
+pub fn native_unloaded(app: str) needs { Driver } fails { bdd.Failed } {
+    let package: str = NATIVE_PACKAGE.replace("    deps: [", "    unloaded: [\"scripts\"]\n    deps: [")
+    let source: str = "namespace demo.web\n\nfn page() -> str { \"one\" }\n$NATIVE_MAIN$NATIVE_PLAIN_MAIN"
+    let script: str = "namespace demo.tool\n\nfn main() -> u8 { this does not parse\n"
+    let module: str = "${std.text.from_utf8_lossy(native_module(package, source).view_of())}//vexxel:file ${script.len()} scripts/tool.blood\n$script\n"
+    deploys(app, std.bytes.of_str(module))?
+}
+
+/// @step {string} crashes {string}, which is then held for {int} seconds
+pub fn crashes_and_is_held(path: str, app: str, seconds: u64) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    let before: u64 = std.sys.Clock.now()
+    answers(path, 503, "the app crashed")?
+    let got: Answer = Driver.send(false, false, "/$app/count", Vec.new<u8>())?
+    // What is left of the wait is rounded up, and is short by no more than the time since before
+    // the crash. A wait of half as long would not pass unless these two requests took as long.
+    let passed: u64 = (std.sys.Clock.now() - before + 999999999) / 1000000000
+    bdd.expect_eq("status while held (${got.body})", got.status, 503)?
+    let parts: Vec<str> = got.body.split("restarts in ")
+    bdd.expect_eq("the wait is told (${got.body})", parts.len(), 2)?
+    let told: Vec<str> = parts[1].split(" s")
+    let left: u64 = try { std.num.parse_u64(told[0])? } catch {
+        std.Malformed { .. } => { fail bdd.Failed { msg: "not a wait: ${got.body}" } },
+        std.Overflow => { fail bdd.Failed { msg: "not a wait: ${got.body}" } },
+    }
+    bdd.expect_eq("$left s left of $seconds s, $passed s on", left <= seconds && left + passed >= seconds, true)?
+}
+
 /// @step {int} seconds pass
 pub fn seconds_pass(seconds: u64) needs { std.sys.Clock } {
     std.sys.Clock.sleep(std.time.millis(seconds.to_i64() * 1000))

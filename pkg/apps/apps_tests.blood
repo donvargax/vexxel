@@ -175,3 +175,12 @@ test "a crashed native app waits 10, 20, 40, 80, 160 and then 300 seconds, afres
     assert standing(3, 599999999999) == 3
     assert standing(3, 600000000000) == 0
 }
+
+// An example test because the compiler's text is what is read: ID-NATIVE-04 sees a refused app.
+test "only a forked serving loop's refusal is explained" {
+    let text: str = "fn main() {\n    scope {\n        let t = fork {\n            http.serve_on(l, o, f)\n        }\n        let w = fork {\n            count()\n        }\n    }\n}\n"
+    let said: str = "[access] rejected worker_violation: the worker reaches\n  --> app/main.blood:"
+    assert forked_loop("${said}3:9\n", [SourceFile { path: "main.blood", text: text.clone() }]) is .Some(_)
+    assert forked_loop("${said}6:9\n", [SourceFile { path: "main.blood", text: text.clone() }]) is .None
+    assert forked_loop("${said.replace("worker_violation", "linear_not_consumed")}3:9\n", [SourceFile { path: "main.blood", text: text.clone() }]) is .None
+}

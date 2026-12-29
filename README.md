@@ -392,7 +392,7 @@ was written after the copy is then gone, so keep the file you replace.
 | `fuel` | 20,000,000 | Instructions one request may run, host calls included. |
 | `fuel_per_sec` | 100,000,000 | Instructions a second. A request let in may run its whole `fuel`; what it overspends is owed, and the app is refused until that is paid. |
 | `max_pages` | 64 | Memory, in 64 KiB pages. |
-| `slots` | 2 | Requests running at once. The server runs 4 at once in all. |
+| `slots` | 2 | Requests admitted at once, those still waiting their turn included. A native app handles them one at a time. The server runs 4 requests at once in all. |
 | `kv_keys`, `kv_value` | 32, 4096 | Keys in the store, and bytes in a value. |
 | `max_wasm`, `max_native_source` | none | Bytes in a module, and in a native app's packed source. Unlimited unless you set them. |
 | `max_deployments` | 32 | Modules kept. |
@@ -415,8 +415,9 @@ app only `GET` requests; a native app takes every method.
 `--native DIR` also takes ordinary Blood programs: it builds them from source and runs them as
 native code inside its own process.
 
-**The compiler's checks are the only wall between a native app and the server, and nobody has
-attacked it.** An app's declared effects record what it says it needs; they do not confine it.
+**The compiler's checks are the only separation between native apps, and between an app and the
+server, and nobody has tested those checks against attacks.** An app's declared effects record what
+it says it needs; they do not confine it.
 Native code can reach everything the server can: its files, the shared key, its environment, every
 app's data and the network. Deploy only code you would run as the server's user.
 
@@ -455,14 +456,33 @@ running version keeps answering.
   that never ends holds a shared serving thread, and four of those stop every app. A leak grows
   until the server restarts, and can take the server with it. Restarting the server is the remedy;
   it interrupts every app.
-- One request at a time per app; the others wait, and `slots` sets how many may. Requests and
+- A native app handles one request at a time: a second request waits until the first is answered,
+  also while the first only waits on a database or an outgoing call. `slots` sets how many are
+  admitted, the waiting ones included. Requests and
   replies have no size limit of their own. `max_native_source`, `slots` and `max_deployments`
   apply.
 - The Blood compiler refuses a source file over 16 MiB.
-- Only `http.serve`: not `serve_with`, `serve_on`, `serve_on_signals`, `listen_on` or
-  `BoundServer`. **Do not deploy an app that listens itself:** the deploy succeeds, the app opens
-  a real port inside the server, its first request through Vexxel takes a serving thread for
-  good, and the server no longer stops on `SIGTERM`.
+- **Three ways of serving.** `http.serve`; `http.listen_on` with one direct `http.serve_on`; and
+  `http.BoundServer.bind` with `run` or `run_on_signals`. None of them opens the port the app
+  names. `listen_on` gives any listener the app opens, for HTTP or not, a loopback port of the
+  system's choosing, so nothing reaches one of another protocol.
+  - Requests to an app run one after another, whatever its `max_conns` or worker count says. A
+    route planned for a worker goes to the app's `WorkerHandler` there and then; its worker
+    threads stay idle. A handler that calls its own app waits for itself.
+  - With `serve_on` and `BoundServer`, `on_tick` and the `Ticker` never run, the app's own signal
+    watcher and `ServerHandle.reload` are not looked at, and `serve_on`'s options do nothing.
+  - With `BoundServer`, event streams and upgrades answer 501. A pulled body is collected whole,
+    so one that never ends never answers. The app's own `ServerConfig` limits still apply.
+- **Cleanup after a task scope may not run.** When a version that serves inside a `scope`, as one
+  with a worker pool does, is replaced, what follows the scope, `defer`s included, is often
+  skipped, and the server's log says `blood blame: caller std.tasks.pool_scope_exit`. The new
+  version and the other apps carry on. What must be kept has to be written as requests are served.
+- **One serving loop.** A deploy refuses a serving call inside a `fork`, and says so. Apps with
+  several serving loops are not supported.
+- **Do not deploy an app that listens any other way:** `serve_with`, `serve_on_signals`,
+  `run_tls`, `run_unix`, their `_on_signals` forms, `serve_exchange` or `std.sys.Net` itself. The
+  deploy succeeds, the app opens a real port inside the server, its first request through Vexxel
+  takes a serving thread for good, and the server no longer stops on `SIGTERM`.
 - An app gets no command-line arguments, and has no program file of its own to start again.
 - Relative paths are the app's folder, `DATA/apps/APP/files`, only while `main` sets up: open the
   database there. Its files are not copied before a deploy, and a rollback leaves them as they are.
@@ -473,8 +493,6 @@ running version keeps answering.
   function that can wait other than by calling it, such as a function passed as a value or
   `http.Client.Host`, saying it "is used other than by a direct call". For outgoing requests use
   `http.ClientFetch`.
-- A package's `unloaded` paths are read from the server's build folder, not from your workspace's,
-  so a package that names one is refused.
 - A `main` that fails ends the app's instance; what it failed with is not printed.
 - No third-party Git dependencies, and no `ffi` in the app's `package.blood`.
 - A `main` that fails to start shows at the first request, not at deploy.

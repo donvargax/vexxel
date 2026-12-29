@@ -228,6 +228,10 @@ priv fn stop(mut app: Hosted) needs { Native, std.sys.Clock } {
         loop {
             if !run(mut app) || Native.code(app.trap) != 0 || word_at(app.block) == 0 { break }
         }
+        // A `main` that trapped while it ended, as one serving inside a task scope does when this
+        // thread is not the one that entered the scope, leaves that thread pointing into its
+        // stack. The stack stays as it is for good, and the next instance gets another.
+        if Native.code(app.trap) != 0 { app.stack = 0 }
     }
     app.running = false
 }
@@ -320,6 +324,7 @@ priv fn ready(mut app: Hosted, library: str) -> Option<str> needs { Native, std.
         if now < app.wake_ns { return .Some("the app crashed; it restarts in ${(app.wake_ns - now + 999999999) / 1000000000} s") }
     } else {
         if app.running { stop(mut app) }
+        if !equip(mut app) { return .Some("the server has no memory for the app") }
         // Another version: it has crashed no times.
         app.crashes = 0
     }

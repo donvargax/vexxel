@@ -16,9 +16,11 @@ limits, are in the [README](README.md#native-apps).
 
   Once we can measure CPU and memory use per app, chart both over time on each app’s dashboard.
 - **More programs as they are.** Today a deploy refuses a function that can wait used as a value
-  (seen in real apps that bind their own server), a package with `unloaded` paths, `ffi`, and more
-  than one program. Apps that listen themselves with `listen_on` or `serve_on`, read arguments or
-  start their own program file are not served.
+  (seen in real apps that bind their own server), `ffi`, and more than one
+  program. Apps that listen themselves in other ways than the README lists, read arguments or start
+  their own program file are not served.
+- **Async.** Let a call that waits give up its thread wherever it is made from.
+- **Several serving loops.** An app has one; one that forks several is refused at deploy.
 - **Liveness and readiness checks.** The server learns that an app is broken only when a
   request crashes it.
 - **Hardware memory domains.** Keep one app's memory out of reach of another's, using what the

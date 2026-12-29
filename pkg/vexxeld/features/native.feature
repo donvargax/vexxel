@@ -57,14 +57,12 @@ Feature: Native apps are built from their source and served by version
     And a native app that says "one" is deployed to "web"
     Then "/web/count" answers 200 with "1"
     And "/web/count" answers 200 with "2"
-    And "/web/crash" answers 503 with "the app crashed"
+    And "/web/crash" crashes "web", which is then held for 10 seconds
     And the server has not been started again
     And "/alpha/bo" answers 200 with "hi bo"
-    And "/web/count" answers 503 with "restarts in 10 s"
     When 11 seconds pass
     Then "/web/count" answers 200 with "1"
-    And "/web/crash" answers 503 with "the app crashed"
-    And "/web/count" answers 503 with "restarts in 20 s"
+    And "/web/crash" crashes "web", which is then held for 20 seconds
     When a native app that says "two" is deployed to "web"
     Then "/web/ana" answers 200 with "two ana"
     When "web" is rolled back
@@ -73,3 +71,17 @@ Feature: Native apps are built from their source and served by version
     And "/alpha/bo" answers 200 with "hi bo"
     And the server has not been started again
 
+
+  @ID-NATIVE-04 @only-binary @linux @native-compiler
+  Scenario: A native app that listens itself in a supported way is served, and several loops are not
+    Given a running server
+    When a native app that listens with listen_on and serve_on is deployed to "pair"
+    Then "/pair/ana" answers 200 with "listened ana"
+    When a native app that binds its server and has a worker pool is deployed to "pool"
+    Then "/pool/health" answers 200 with "up"
+    And "/pool/work" answers 201 with "worked"
+    And "/pool/events" answers 501 with "no streams"
+    And a native app with several serving loops is refused for "loops" with the advice to use one
+    When a native app whose package leaves a folder unloaded is deployed to "tools"
+    Then "/tools/ana" answers 200 with "one ana"
+    And "/pair/ana" answers 200 with "listened ana"
