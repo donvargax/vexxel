@@ -472,7 +472,7 @@ index f498407..13baac0 100644
              sem_wake(s);
              std.rt.mutex_unwind_leave(tok);
 diff --git a/std/tasks.blood b/std/tasks.blood
-index 9244b0c..4683d1e 100644
+index 9244b0c..ffac7de 100644
 --- a/std/tasks.blood
 +++ b/std/tasks.blood
 @@ -1516,7 +1516,19 @@ pub fn sleep(d: std.time.Duration) needs { Tasks } fails { Cancelled } {
@@ -496,15 +496,37 @@ index 9244b0c..4683d1e 100644
  }
  
  /// Byte offset of `CancelSource`'s inline cancel cell (`0` until cancelled, then `SCOPE_CANCELLED`).
-@@ -1651,6 +1663,7 @@ priv fn det_scope_exit(frame: ScopeFrame) {
+@@ -1641,6 +1653,13 @@ pub fn CancelSource.close(move s: CancelSource) {
+         std.rt.cell_free_aligned(ptr, align)
+     }
+ }
++/// [[std.os.vexxel_cancelled]] for `Tasks.Deterministic`, which may hold no extern call: a server
++/// that pauses requests has its compiler plugin replace this body, matching the name.
++@inline(never)
++priv fn vexxel_det_cancelled(cell: u64) {
++    cancel_source_check(cell != 0u64)
++}
++
+ /// Cancels the scope, wakes registered waiters, then parks until every child and its reaper has run
+ /// to the end: a child still running reads the frame's inline `cancel_cell` and its reaper writes
+ /// `live`, so the frame is popped only once `live` is 0. Only the owner exits, and the owner is the
+@@ -1651,6 +1670,7 @@ priv fn det_scope_exit(frame: ScopeFrame) {
      if frame.outer_mask != 0u64 { std.rt.interrupt_shield_leave(frame.outer_mask) }
      if frame.on_exit is .Cancel {
          cell_store(frame.cancel_cell, SCOPE_CANCELLED, std.sync.Ordering.SeqCst)
-+        std.os.vexxel_cancelled()
++        vexxel_det_cancelled(cell_addr(frame.cancel_cell))
          det_cancel_hub_fire_at(cancel_hub_slot_addr(frame.hub))
      }
      loop {
-@@ -1785,6 +1798,7 @@ priv fn det_cancel(tok: CancelToken) {
+@@ -1785,6 +1805,7 @@ priv fn det_cancel(tok: CancelToken) {
+     let ca = cancel_token_cell(tok)
+     if ca != 0u64 {
+         std.rt.atomic_store_at<u64>(ca, SCOPE_CANCELLED, std.sync.Ordering.SeqCst)
++        vexxel_det_cancelled(ca)
+     }
+     let hub_a = cancel_token_hub(tok)
+     if hub_a != 0u64 {
+@@ -1796,6 +1817,7 @@ priv fn native_cancel(tok: CancelToken) {
      let ca = cancel_token_cell(tok)
      if ca != 0u64 {
          std.rt.atomic_store_at<u64>(ca, SCOPE_CANCELLED, std.sync.Ordering.SeqCst)
@@ -512,15 +534,7 @@ index 9244b0c..4683d1e 100644
      }
      let hub_a = cancel_token_hub(tok)
      if hub_a != 0u64 {
-@@ -1796,6 +1810,7 @@ priv fn native_cancel(tok: CancelToken) {
-     let ca = cancel_token_cell(tok)
-     if ca != 0u64 {
-         std.rt.atomic_store_at<u64>(ca, SCOPE_CANCELLED, std.sync.Ordering.SeqCst)
-+        std.os.vexxel_cancelled()
-     }
-     let hub_a = cancel_token_hub(tok)
-     if hub_a != 0u64 {
-@@ -2185,12 +2200,14 @@ priv fn pool_scope_exit(frame: ScopeFrame) {
+@@ -2185,12 +2207,14 @@ priv fn pool_scope_exit(frame: ScopeFrame) {
              // sees `SCOPE_CANCELLED` under `ha.lock` via the release-acquire chain on `linked`;
              // if a waiter won `3 -> 1`, fall back to firing under `ha.lock`.
              cell_store(frame.cancel_cell, SCOPE_CANCELLED, std.sync.Ordering.Release)
@@ -535,7 +549,7 @@ index 9244b0c..4683d1e 100644
              if st != HUB_UNINIT {
                  native_cancel_hub_fire_at(cancel_hub_slot_addr(frame.hub))
              }
-@@ -2346,6 +2363,7 @@ priv fn blocking_scope_exit(frame: ScopeFrame) {
+@@ -2346,6 +2370,7 @@ priv fn blocking_scope_exit(frame: ScopeFrame) {
      if frame.outer_mask != 0u64 { std.rt.interrupt_shield_leave(frame.outer_mask) }
      if frame.on_exit is .Cancel {
          cell_store(frame.cancel_cell, SCOPE_CANCELLED, std.sync.Ordering.SeqCst)
