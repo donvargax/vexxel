@@ -402,7 +402,7 @@ was written after the copy is then gone, so keep the file you replace.
 | `fuel` | 20,000,000 | Instructions one request may run, host calls included. |
 | `fuel_per_sec` | 100,000,000 | Instructions a second. A request let in may run its whole `fuel`; what it overspends is owed, and the app is refused until that is paid. |
 | `max_pages` | 64 | Memory, in 64 KiB pages. |
-| `slots` | none | Requests admitted at once, those still waiting their turn included. Unlimited for each app unless you set it; 0 refuses them all. A native app handles them one at a time, except on [worker routes](#requests-that-wait). The server runs 4 requests at once in all, and a waiting request holds one of the 4 except there, so without `slots` one app's requests can hold them all. |
+| `slots` | none | Requests admitted at once. A suspended worker request holds its slot. Requests still in the public queue have no slot yet. Unlimited for each app unless you set it. A value of 0 refuses them all. A native app handles them one at a time, except on [worker routes](#requests-that-wait). The server runs 4 requests at once in all, and a waiting request holds one of the 4 except there, so without `slots` one app's requests can hold them all. |
 | `kv_keys`, `kv_value`, `kv_key` | none | Keys in the store, bytes in a value, and bytes in a key. Unlimited unless you set them; `kv_keys` 0 takes no new key. |
 | `log_lines`, `log_bytes` | none | A Wasm request's log lines that are logged, and bytes of each; what is over is left out. Unlimited unless you set them; `log_lines` 0 logs none. |
 | `max_wasm`, `max_native_source` | none | Bytes in a module, and in a native app's packed source. Unlimited unless you set them. |
@@ -481,8 +481,9 @@ running version keeps answering.
   stop every app. A leak grows until the server restarts and can take the server with it.
   Restarting the server interrupts every app.
 - **One request at a time, except on worker routes.** See
-  [requests that wait](#requests-that-wait). `slots` sets how many requests are admitted, the
-  waiting ones included. Requests and replies have no size limit of their own.
+  [requests that wait](#requests-that-wait). `slots` counts admitted requests, including
+  suspended workers. An ordinary request can wait in the queue before the server checks
+  `slots`. Requests and replies have no size limit of their own.
   `max_native_source`, `slots` and `max_deployments` apply.
 - The Blood compiler refuses a source file over 16 MiB.
 - **Three ways of serving.** `http.serve`; `http.listen_on` with one direct `http.serve_on`; and
