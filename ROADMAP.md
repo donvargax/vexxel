@@ -53,3 +53,5 @@ limits, are in the [README](README.md#native-apps).
 
 - **A default for `--max-tries`.** Waiting `try` requests have no limit unless the operator gives
   one. A default may return after measuring what a waiting try costs and how many wait in practice.
+- **A hostname for each app.** Serve an app at the root of `NAME.<domain>`, alongside `/APP/`, so
+  root-relative links and browser calls work unchanged.
