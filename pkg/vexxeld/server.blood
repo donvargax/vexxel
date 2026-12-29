@@ -186,7 +186,7 @@ priv fn control_act(site: Site, req_path: str, app: str, body: [u8]) -> http.Res
     try {
         if req_path == "/metrics" { return http.Response.text(200, Stats.render()) }
         if req_path == "/control/apps" { return list(site)? }
-        if req_path.starts_with("/control/more/") { return more(site, app, body)? }
+        if req_path.starts_with("/control/more/") { return more(site, req_path[14u64..req_path.len()], body)? }
         if req_path.ends_with("/deploy") { return deploy(site, app, body)? }
         rollback(site, app)?
     } catch {
@@ -251,21 +251,30 @@ priv const BODY_MAX: u64 = std.u32.MAX.to_u64()
 
 pub layer Control(site: Site): http.Exchange needs { Source, apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add_with_plan(.Get, "/metrics", 0, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
-        b.add_with_plan(.Get, "/control/apps", 1, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
-        b.add_with_plan(.Post, "/control/apps/{app}/deploy", 2, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
-        b.add_with_plan(.Post, "/control/apps/{app}/rollback", 3, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
-        b.add_with_plan(.Get, "/", 4, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
-        b.add_with_plan(.Post, "/login", 5, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
-        b.add_with_plan(.Get, "/logout", 6, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
-        b.add_with_plan(.Get, "/api/apps", 7, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
-        b.add_with_plan(.Post, "/control/more/{op}", 8, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
-        b.add_with_plan(.Get, "/apps/{app}", 9, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
-        b.add_with_plan(.Get, "/logs", 10, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
-        b.add_with_plan(.Get, "/traces", 11, http.BodyPlan.Worker { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Get, "/metrics", 0, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Get, "/control/apps", 1, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Post, "/control/apps/{app}/deploy", 2, http.BodyPlan.Buffer { max_bytes: .Some(BODY_MAX) })?
+        b.add_with_plan(.Post, "/control/apps/{app}/rollback", 3, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Get, "/", 4, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Post, "/login", 5, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Get, "/logout", 6, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Get, "/api/apps", 7, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Post, "/control/more/{op}", 8, http.BodyPlan.Buffer { max_bytes: .Some(BODY_MAX) })?
+        b.add_with_plan(.Get, "/apps/{app}", 9, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Get, "/logs", 10, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Get, "/traces", 11, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
+        // The one route that leaves the accept loop when there is a worker lane (`TryLane`).
+        b.add_with_plan(.Post, "/control/more/try", 12, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
     }
 
-    /// The control door has no worker lane, so its requests run one at a time on the accept loop.
+    /// Requests run one at a time on the accept loop; with a worker lane, `try` runs beside them.
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        http.Outcome.Reply(operate(site, mut req))
+    }
+}
+
+/// `POST /control/more/try` on a worker task, signed in as every other control request.
+pub layer TryLane(site: Site): http.WorkerHandler needs { Source, apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         http.Outcome.Reply(operate(site, mut req))
     }

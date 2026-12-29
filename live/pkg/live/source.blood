@@ -86,26 +86,38 @@ priv fn current_of(fd: u64, c: Change) -> Vec<Op> needs { Pipe } fails { Gone } 
 
 /// A private try: the compiler applies the change in memory, checks the whole program, runs the
 /// tests of `targets` and puts the program back. Nothing enters the store, nothing is deployed.
-priv fn attempt(fd: u64, run: str, c: Change) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, std.sys.IoError } {
+/// `revision` is the code the change is applied to, which the answer names: a try with an older
+/// `base` is applied over it, or refused. `home` holds this compiler's `db`.
+priv fn attempt(fd: u64, run: str, home: str, revision: str, c: Change) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, std.sys.IoError } {
     let outside: str = unchecked(fd, c)?
     if !outside.is_empty() { return done(409, "unchecked_path: $outside") }
-    let tried: Answer = ask(fd, framed("try", base_of(fd, c)?, c))?
+    let tried: Answer = ask(fd, framed("try", if c.base.is_empty() { revision.clone() } else { c.base.clone() }, c))?
     // The test programs it built are not kept.
     for name in ["k2-objects", "k2-tests"] {
-        if std.sys.Fs.exists("$run/db/$name")? { std.sys.Fs.remove_tree("$run/db/$name")? }
+        if std.sys.Fs.exists("$home/db/$name")? { std.sys.Fs.remove_tree("$home/db/$name")? }
     }
-    record(run, "act=try ok=${tried.ok} ops=${c.ops.len()}")?
-    done(if tried.ok { 200u16 } else { 409u16 }, "published=false\n${tried.body}")
+    record(run, "act=try revision=$revision ok=${tried.ok} ops=${c.ops.len()}")?
+    done(if tried.ok { 200u16 } else { 409u16 }, "published=false\nrevision=$revision\n${tried.body}")
+}
+
+/// A try on a runner, once it has every write answered before the try came.
+priv fn attempt_on_runner(book: std.sync.Shared<std.sync.Mutex<Book>>, compiler: str, run: str, c: Change) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, std.sys.IoError } {
+    let (slot, seed) = try { take_slot(book)? } catch { std.NotFound { .. } => { fail Gone {} } }
+    defer give_back(book, move slot)
+    let revision: str = catch_up(mut slot, seed, compiler, run)?
+    attempt(slot.handle, run, "$run/runners/${slot.n}", revision, c)?
 }
 
 /// Publishes the change: all of it or none, checked against the whole program, recorded, and each
 /// app it touches built.
-priv fn publish(fd: u64, run: str, c: Change) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, Unbuilt, std.sys.IoError } {
+priv fn publish(fd: u64, run: str, book: std.sync.Shared<std.sync.Mutex<Book>>, c: Change) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, Unbuilt, std.sys.IoError } {
     let outside: str = unchecked(fd, c)?
     if !outside.is_empty() { return done(409, "unchecked_path: $outside") }
     let start: u64 = std.sys.Clock.now()
     let base: str = base_of(fd, c)?
-    let answer: Answer = ask(fd, framed("edit", base, c))?
+    let request: str = framed("edit", base, c)
+    let answer: Answer = ask(fd, request)?
+    if answer.ok { tell_runners(book, request, revision_of(answer.body)) }
     let edit_ms: u64 = (std.sys.Clock.now() - start) / 1000000u64
     record(run, "act=publish base=$base ok=${answer.ok} ops=${c.ops.len()}")?
     let current: Vec<Op> = if answer.body.starts_with("conflict: ") { current_of(fd, c)? } else { [] }
@@ -120,15 +132,21 @@ priv fn publish(fd: u64, run: str, c: Change) -> vexxeld.Done needs { Pipe, std.
     move out
 }
 
-priv fn act_on(fd: u64, run: str, op: str, body: str) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, Unbuilt, std.sys.IoError, std.json.Bad, std.Malformed } {
-    if op == "publish" { return publish(fd, run, std.json.decode<Change>(body)?)? }
-    if op == "try" { return attempt(fd, run, std.json.decode<Change>(body)?)? }
+priv fn act_on(fd: u64, run: str, compiler: str, book: std.sync.Shared<std.sync.Mutex<Book>>, op: str, body: str) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, Unbuilt, std.sys.IoError, std.json.Bad, std.Malformed } {
+    if op == "publish" { return publish(fd, run, book, std.json.decode<Change>(body)?)? }
+    if op == "try" {
+        let c: Change = std.json.decode<Change>(body)?
+        if runners_of(book) != 0 { return attempt_on_runner(book, compiler, run, c)? }
+        return attempt(fd, run, run, ask(fd, "head\n")?.body, c)?
+    }
     if op == "head" || op == "check" { return said(ask(fd, "$op\n")?) }
     let n: Named = std.json.decode<Named>(body)?
     if op == "import" {
         // The compiler reads its words apart at tabs and lines.
         if n.dir.contains("\t") || n.dir.contains("\n") { return done(400, "no such folder") }
         let got: Answer = ask(fd, "import\t${n.dir}\n")?
+        // A refused import may still have stored some of the folder.
+        take_seed(book, run)?
         record(run, "act=import ok=${got.ok} dir=${n.dir}")?
         return said(got)
     }
@@ -143,10 +161,13 @@ priv fn act_on(fd: u64, run: str, op: str, body: str) -> vexxeld.Done needs { Pi
     done(404, "no such op")
 }
 
-/// The server's source of apps when the live way is built in. `run` is DATA/live.
-pub layer LiveSource(fd: u64, run: str): vexxeld.Source needs { Pipe, std.sys.Fs, std.sys.Clock } {
+/// The server's source of apps when the live way is built in. `fd` is the writing compiler, `run`
+/// is DATA/live, and `book` holds the runners, which are started from `compiler`.
+pub layer LiveSource(fd: u64, run: str, compiler: str, book: std.sync.Shared<std.sync.Mutex<Book>>): vexxeld.Source needs { Pipe, std.sys.Fs, std.sys.Clock } {
+    fn tries_at_once() -> u64 { runners_of(book) }
+
     fn act(op: str, body: str) -> vexxeld.Done {
-        try { act_on(fd, run, op, body)? } catch {
+        try { act_on(fd, run, compiler, book, op, body)? } catch {
             Gone {} => done(503, "the compiler is gone"),
             Unbuilt { why } => done(500, "the store has the change, but nothing was deployed: $why"),
             std.sys.IoError { path, .. } => done(503, "cannot use $path"),

@@ -9,10 +9,15 @@ pub struct Module { pub app: str, pub bytes: Vec<u8> }
 /// The answer of an act, and the modules to deploy after it.
 pub struct Done { pub status: u16, pub body: str, pub ship: Vec<Module> }
 
-pub service Source {
+/// `shareable`: tries are answered on worker tasks (`tries_at_once`).
+pub shareable service Source {
     fn act(op: str, body: str) -> Done
+    /// How many `try` acts may run at once, off the task that answers the control door's other
+    /// requests; 0 keeps every act on that task.
+    fn tries_at_once() -> u64
 }
 
 pub layer NoSource: Source {
     fn act(_op: str, _body: str) -> Done { Done { status: 404, body: "no such op\n", ship: [] } }
+    fn tries_at_once() -> u64 { 0 }
 }
