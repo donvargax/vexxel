@@ -1554,17 +1554,19 @@ fn sc_id_native_09(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock }
     cancels_in_scope("waits")?
     bdd_at = "pkg/vexxeld/features/native.feature:129: \"waits\" ends a sleep with Cancelled, once, when a parent scope is cancelled"
     cancels_in_parent("waits")?
-    bdd_at = "pkg/vexxeld/features/native.feature:130: \"waits\" flushes a file both ways and is told when a flush fails"
+    bdd_at = "pkg/vexxeld/features/native.feature:130: \"waits\" ends a sleep with Cancelled, once, when it is cancelled under Tasks.Deterministic"
+    cancels_deterministically("waits")?
+    bdd_at = "pkg/vexxeld/features/native.feature:131: \"waits\" flushes a file both ways and is told when a flush fails"
     flushes("waits")?
-    bdd_at = "pkg/vexxeld/features/native.feature:131: \"waits\" takes no request of its own while one waits holding a mutex, and \"alpha\" still answers"
+    bdd_at = "pkg/vexxeld/features/native.feature:132: \"waits\" takes no request of its own while one waits holding a mutex, and \"alpha\" still answers"
     mutex_holds_app("waits", "alpha")?
-    bdd_at = "pkg/vexxeld/features/native.feature:132: \"waits\" keeps an ordinary route's requests one at a time"
+    bdd_at = "pkg/vexxeld/features/native.feature:133: \"waits\" keeps an ordinary route's requests one at a time"
     ordinary_is_serial("waits")?
-    bdd_at = "pkg/vexxeld/features/native.feature:133: \"waits\" answers a request wanting a held permit after its holder, and \"alpha\" still answers"
+    bdd_at = "pkg/vexxeld/features/native.feature:134: \"waits\" answers a request wanting a held permit after its holder, and \"alpha\" still answers"
     permit_holds_app("waits", "alpha")?
-    bdd_at = "pkg/vexxeld/features/native.feature:134: \"waits\" was started once for all of these"
+    bdd_at = "pkg/vexxeld/features/native.feature:135: \"waits\" was started once for all of these"
     started_once("waits")?
-    bdd_at = "pkg/vexxeld/features/native.feature:135: the server stops when asked, while a request of \"waits\" holds a permit"
+    bdd_at = "pkg/vexxeld/features/native.feature:136: the server stops when asked, while a request of \"waits\" holds a permit"
     stops_while_held("waits")?
 }
 
@@ -1598,15 +1600,15 @@ test "ID-NATIVE-09 A worker route answers another request while one waits [binar
 }
 
 fn sc_id_native_10(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/native.feature:139: a running server"
+    bdd_at = "pkg/vexxeld/features/native.feature:140: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/native.feature:140: \"hello\" is deployed to \"alpha\""
+    bdd_at = "pkg/vexxeld/features/native.feature:141: \"hello\" is deployed to \"alpha\""
     deployed_to("hello", "alpha")?
-    bdd_at = "pkg/vexxeld/features/native.feature:141: a native app whose worker routes wait is deployed to \"waits\""
+    bdd_at = "pkg/vexxeld/features/native.feature:142: a native app whose worker routes wait is deployed to \"waits\""
     native_waiting("waits")?
-    bdd_at = "pkg/vexxeld/features/native.feature:142: \"waits\" answers two requests for one key in turn, and \"alpha\" still answers"
+    bdd_at = "pkg/vexxeld/features/native.feature:143: \"waits\" answers two requests for one key in turn, and \"alpha\" still answers"
     flight_holds_app("waits", "alpha")?
-    bdd_at = "pkg/vexxeld/features/native.feature:143: the server stops when asked, while a request of \"waits\" leads a flight"
+    bdd_at = "pkg/vexxeld/features/native.feature:144: the server stops when asked, while a request of \"waits\" leads a flight"
     stops_while_leading("waits")?
 }
 
