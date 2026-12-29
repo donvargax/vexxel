@@ -16,9 +16,14 @@
 // while the server resumes it later through the same export. Each request has its own values of the
 // runtime's per-thread cells (the region arena, the task scope), swapped in while it runs.
 //
-// A function that can wait and is used as a value is called through a pointer, which the pass does
-// not rewrite: that call runs the original body and keeps the worker thread for the wait. The link says so, one
-// `blood-suspend: warning: ` line a function, which the server passes on to whoever deploys.
+// A function that can wait and is used as a value (a closure handed to a function, say) keeps its
+// original, blocking body at that address and gets a `.sm` body too. In a resumable body a call
+// through a pointer of its type asks `blood_sm_pick.N` whether the target has one: with one it is
+// driven and can pause, without one it is called as before. Where a value might be called any other
+// way (see coveredUses) the original body keeps the worker thread for the wait, and the link says
+// so, one `blood-suspend: warning: ` line a function, which the server passes on to whoever deploys.
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -61,6 +66,24 @@ bool isRuntime(const Function &F) {
   StringRef N = F.getName();
   return N.contains("$std.rt.") || N.contains("$std.sync.") || N.starts_with("__blood_") ||
          N.starts_with("blood_rt_") || N.contains("http.vexxel_serial_");
+}
+
+// Code whose calls through pointers are left alone. It is the runtime's, but for std.sync's wrappers
+// (`with_mutex` and friends), which call the app's closures and so may join; their own waits keep the
+// thread all the same.
+bool isOpaque(const Function &F) { return isRuntime(F) && !F.getName().contains("$std.sync."); }
+
+using Shape = std::pair<FunctionType *, unsigned>; // type and calling convention
+
+Shape shapeOf(const CallBase &C) { return {C.getFunctionType(), C.getCallingConv()}; }
+
+Shape shapeOf(const Function &F) { return {F.getFunctionType(), F.getCallingConv()}; }
+
+bool usedAsValue(const Function &F) {
+  return any_of(F.uses(), [](const Use &U) {
+    auto *C = dyn_cast<CallBase>(U.getUser());
+    return !C || !C->isCallee(&U);
+  });
 }
 
 bool isExport(const Function &F) {
@@ -106,6 +129,8 @@ struct Builder {
   // Where each resumable body's own code begins. A block has no name to be found by in a real
   // link, which discards them.
   DenseMap<Function *, BasicBlock *> Begins;
+  // For each shape some resumable body may call through a pointer: what gives the `.sm` body.
+  DenseMap<Shape, Function *> Picker;
 
   Builder(Module &M)
       : M(M), Cx(M.getContext()), Ptr(PointerType::get(Cx, 0)), I1(Type::getInt1Ty(Cx)),
@@ -147,6 +172,23 @@ struct Builder {
     Head->getTerminator()->eraseFromParent();
     B.SetInsertPoint(Head);
     return Tail;
+  }
+
+  // blood_sm_pick(p): the `.sm` body of the function at p, or null.
+  void picker(Shape S, ArrayRef<Function *> Candidates) {
+    Function *P = Function::Create(FunctionType::get(Ptr, {Ptr}, false), GlobalValue::InternalLinkage,
+                                   "blood_sm_pick." + Twine(Picker.size()), &M);
+    Picker[S] = P;
+    IRBuilder<> B(BasicBlock::Create(Cx, "entry", P));
+    for (Function *F : Candidates) {
+      BasicBlock *Hit = BasicBlock::Create(Cx, "hit", P);
+      BasicBlock *Next = BasicBlock::Create(Cx, "next", P);
+      B.CreateCondBr(B.CreateICmpEQ(P->getArg(0), F), Hit, Next);
+      B.SetInsertPoint(Hit);
+      B.CreateRet(Clone[F]);
+      B.SetInsertPoint(Next);
+    }
+    B.CreateRet(ConstantPointerNull::get(cast<PointerType>(Ptr)));
   }
 
   // call @wait(...)  ->  ask blood_sm_wait_*(...); 0: make the non-blocking form of the call;
@@ -446,20 +488,23 @@ struct Builder {
     }
   }
 
-  // r = call @g(...)  ->  h = g.sm(..., &r); while (!done(h)) { suspend; resume(h); } destroy(h)
-  void rewriteCall(Frame &Fr, CallInst *C, Function *Callee) {
-    Function *Child = Clone.lookup(Callee);
+  // h = child(..., &r); while (!done(h)) { suspend; resume(h); } destroy(h). Leaves the builder after
+  // it and returns r, or null for a call that returns nothing.
+  Value *drive(IRBuilder<> &B, Frame &Fr, FunctionCallee Child, CallInst *C) {
     Type *RetTy = C->getType();
     IRBuilder<> Entry(&Fr.F->getEntryBlock(), Fr.F->getEntryBlock().getFirstInsertionPt());
     AllocaInst *Slot = RetTy->isVoidTy() ? nullptr : Entry.CreateAlloca(RetTy, nullptr, "sm.ret");
 
-    IRBuilder<> B(Cx);
-    BasicBlock *Tail = splitOpen(B, C);
     SmallVector<Value *, 8> Args(C->args());
     if (Slot)
       Args.push_back(Slot);
     CallInst *H = B.CreateCall(Child, Args);
-    H->setCallingConv(Child->getCallingConv());
+    H->setCallingConv(C->getCallingConv());
+    // What the call says about how an argument is passed holds for the resumable body too.
+    for (unsigned I = 0; I < C->arg_size(); I++)
+      for (Attribute::AttrKind K : {Attribute::ByVal, Attribute::ZExt, Attribute::SExt, Attribute::InReg})
+        if (Attribute A = C->getAttributes().getParamAttr(I, K); A.isValid())
+          H->addParamAttr(I, A);
 
     BasicBlock *Check = BasicBlock::Create(Cx, "sm.check", Fr.F);
     BasicBlock *Pending = BasicBlock::Create(Cx, "sm.pending", Fr.F);
@@ -485,10 +530,50 @@ struct Builder {
 
     B.SetInsertPoint(Done);
     intrinsic(B, Intrinsic::coro_destroy, {H});
-    Value *R = Slot ? B.CreateLoad(RetTy, Slot) : nullptr;
+    return Slot ? B.CreateLoad(RetTy, Slot) : nullptr;
+  }
+
+  // r = call @g(...)  ->  r = drive(g.sm, ...)
+  void rewriteCall(Frame &Fr, CallInst *C, Function *Callee) {
+    IRBuilder<> B(Cx);
+    BasicBlock *Tail = splitOpen(B, C);
+    Value *R = drive(B, Fr, Clone.lookup(Callee), C);
     B.CreateBr(Tail);
     if (R)
       C->replaceAllUsesWith(R);
+    C->eraseFromParent();
+  }
+
+  // r = call %p(...)  ->  s = pick(p); r = s ? drive(s, ...) : p(...)
+  void rewriteIndirect(Frame &Fr, CallInst *C) {
+    Shape S = shapeOf(*C);
+    IRBuilder<> B(Cx);
+    BasicBlock *Tail = splitOpen(B, C);
+    Value *Target = B.CreateCall(Picker.lookup(S), {C->getCalledOperand()});
+    BasicBlock *Plain = BasicBlock::Create(Cx, "sm.plain", Fr.F);
+    BasicBlock *Driven = BasicBlock::Create(Cx, "sm.indirect", Fr.F);
+    B.CreateCondBr(B.CreateIsNull(Target), Plain, Driven);
+
+    B.SetInsertPoint(Plain);
+    auto *Same = cast<CallInst>(C->clone());
+    B.Insert(Same);
+    B.CreateBr(Tail);
+
+    B.SetInsertPoint(Driven);
+    SmallVector<Type *, 8> Params(S.first->params());
+    if (!C->getType()->isVoidTy())
+      Params.push_back(Ptr);
+    Value *R = drive(B, Fr, FunctionCallee(FunctionType::get(Ptr, Params, false), Target), C);
+    BasicBlock *From = B.GetInsertBlock();
+    B.CreateBr(Tail);
+
+    if (R) {
+      B.SetInsertPoint(Tail, Tail->begin());
+      PHINode *Both = B.CreatePHI(C->getType(), 2);
+      C->replaceAllUsesWith(Both);
+      Both->addIncoming(Same, Plain);
+      Both->addIncoming(R, From);
+    }
     C->eraseFromParent();
   }
 
@@ -595,18 +680,24 @@ struct Builder {
 
     SmallVector<std::pair<CallInst *, Function *>, 16> Calls, Requests;
     SmallVector<std::pair<CallInst *, Wait>, 4> Waits;
+    SmallVector<CallInst *, 8> Through;
     for (Instruction &I : instructions(*N))
       if (auto *C = dyn_cast<CallInst>(&I)) {
         C->setTailCallKind(CallInst::TCK_None);
-        if (Wait W = waitOf(*C); W != Wait::None)
+        // The runtime's own waits keep the thread, also in a wrapper that joined the set.
+        if (Wait W = waitOf(*C); W != Wait::None && !isRuntime(*F))
           Waits.push_back({C, W});
         else if (Function *G = C->getCalledFunction(); G && Set.contains(G))
           (isRequest(*G) ? Requests : Calls).push_back({C, G});
+        else if (C->isIndirectCall() && Picker.count(shapeOf(*C)))
+          Through.push_back(C);
       }
     for (auto &[C, W] : Waits)
       rewriteWait(Fr, C, W);
     for (auto &[C, G] : Calls)
       rewriteCall(Fr, C, G);
+    for (CallInst *C : Through)
+      rewriteIndirect(Fr, C);
     for (auto &[C, G] : Requests)
       rewriteRequest(C, G);
   }
@@ -737,15 +828,89 @@ void reached(const Function &F, const SetVector<Function *> &Set, SmallSetVector
     }
 }
 
-// Says which waiting functions are used other than by calling them, and where each is first.
-void warnIndirect(const SetVector<Function *> &Set) {
+// Whether the address of `F` at `U` only ever goes through resumable functions' parameters to calls
+// that are rewritten. A store, a return, a type that does not match or anything else unknown is no.
+bool onlyPausable(const Use &U, const Function &F, const SetVector<Function *> &Set,
+                  SmallPtrSetImpl<const Value *> &Seen) {
+  auto resumable = [&](Function *G) { return Set.contains(G) && !isOpaque(*G); };
+  auto all = [&](const Value &V) {
+    return !Seen.insert(&V).second ||
+           all_of(V.uses(), [&](const Use &Next) { return onlyPausable(Next, F, Set, Seen); });
+  };
+  if (isa<PHINode>(U.getUser()) || isa<SelectInst>(U.getUser()))
+    return all(*U.getUser());
+  auto *C = dyn_cast<CallInst>(U.getUser());
+  if (!C)
+    return false;
+  if (C->isCallee(&U))
+    return resumable(C->getFunction()) && shapeOf(*C) == shapeOf(F);
+  Function *G = C->getCalledFunction();
+  return G && resumable(G) && C->isArgOperand(&U) && C->getArgOperandNo(&U) < G->arg_size() &&
+         all(*G->getArg(C->getArgOperandNo(&U)));
+}
+
+// `From` and what it calls by name, as far as `Takes` lets it.
+void reachable(SetVector<Function *> &From, function_ref<bool(const Function &, Function &)> Takes) {
+  for (unsigned I = 0; I < From.size(); I++)
+    for (Instruction &In : instructions(*From[I]))
+      if (auto *C = dyn_cast<CallBase>(&In))
+        if (Function *G = C->getCalledFunction(); G && !G->isDeclaration() && Takes(*From[I], *G))
+          From.insert(G);
+}
+
+// The places a waiting function's address is taken where every wait through it can pause. A value
+// keeps the mode of the code that takes its address, so that code must run only resumably: reached
+// from `main` or through such a value, and never as an original body, which the runtime, an ordinary
+// handler, another thread and every value not covered here run.
+SmallPtrSet<const Use *, 16> coveredUses(Module &M, const SetVector<Function *> &Set, Function *Main,
+                                         const Function *Export) {
+  SmallVector<std::pair<const Use *, Function *>, 16> Taken; // the use, and the function taken
+  SmallPtrSet<const Use *, 16> Covered;
+  for (Function *F : Set)
+    for (const Use &U : F->uses()) {
+      if (auto *C = dyn_cast<CallBase>(U.getUser()); C && C->isCallee(&U))
+        continue;
+      Taken.push_back({&U, F});
+      SmallPtrSet<const Value *, 8> Seen;
+      if (isa<Instruction>(U.getUser()) && onlyPausable(U, *F, Set, Seen))
+        Covered.insert(&U);
+    }
+  // A use that turns out to run blocking makes what it takes blocking too, until nothing changes.
+  for (bool Changed = true; Changed;) {
+    SetVector<Function *> Resumed, Blocking;
+    Resumed.insert(Main);
+    for (Function &F : M)
+      if (!F.isDeclaration() && (isOpaque(F) || isExport(F)))
+        Blocking.insert(&F);
+    for (auto &[U, F] : Taken)
+      (Covered.contains(U) ? Resumed : Blocking).insert(F);
+    reachable(Resumed, [&](const Function &, Function &G) { return Set.contains(&G) && !isOpaque(G); });
+    // Not past the pool's loop: the patched library gives the app's pool threads no jobs, so what it
+    // calls of the app's handler never runs there.
+    reachable(Blocking, [&](const Function &From, Function &G) {
+      return !From.getName().contains("$http_http.WorkerPool.run_") && (&From != Export || &G != Main);
+    });
+    Changed = false;
+    for (auto &[U, F] : Taken)
+      if (Covered.contains(U)) {
+        Function *At = const_cast<Function *>(cast<Instruction>(U->getUser())->getFunction());
+        if (!Resumed.contains(At) || Blocking.contains(At))
+          Changed |= Covered.erase(U);
+      }
+  }
+  return Covered;
+}
+
+// Says which waiting functions are used as values that may wait without pausing, and where each is
+// first.
+void warnIndirect(const SetVector<Function *> &Set, const SmallPtrSetImpl<const Use *> &Covered) {
   StringSet<> Said;
   for (Function *F : Set) {
     const DILocation *Where = nullptr;
     bool Indirect = false;
     for (const Use &U : F->uses()) {
       auto *C = dyn_cast<CallBase>(U.getUser());
-      if (C && C->isCallee(&U))
+      if ((C && C->isCallee(&U)) || Covered.contains(&U))
         continue;
       Indirect = true;
       if (auto *I = dyn_cast<Instruction>(U.getUser()); I && !Where && I->getDebugLoc())
@@ -803,16 +968,40 @@ struct BloodSuspend : PassInfoMixin<BloodSuspend> {
             Set.insert(&F);
             break;
           }
-    for (unsigned I = 0; I < Set.size(); I++)
-      for (User *U : Set[I]->users())
-        if (auto *C = dyn_cast<CallBase>(U); C && C->getCalledOperand() == Set[I]) {
+    // What waits by the calls it makes by name: the functions a warning speaks of. The set itself
+    // grows past these, to whatever might call one through a pointer.
+    SetVector<Function *> Waiting(Set.begin(), Set.end());
+    for (unsigned I = 0; I < Waiting.size(); I++)
+      for (User *U : Waiting[I]->users())
+        if (auto *C = dyn_cast<CallBase>(U); C && C->getCalledOperand() == Waiting[I]) {
           Function *Caller = C->getFunction();
           if (!isRuntime(*Caller) && !isExport(*Caller))
-            Set.insert(Caller);
+            Waiting.insert(Caller);
         }
 
-    // Before the bodies are copied: the copies would be found as places too.
-    warnIndirect(Set);
+    // Callers of the set join it, and so does code that calls through a pointer of the shape of a
+    // member used as a value, until nothing changes.
+    for (bool Changed = true; Changed;) {
+      Changed = false;
+      for (unsigned I = 0; I < Set.size(); I++)
+        for (User *U : Set[I]->users())
+          if (auto *C = dyn_cast<CallBase>(U); C && C->getCalledOperand() == Set[I]) {
+            Function *Caller = C->getFunction();
+            if (!isOpaque(*Caller) && !isExport(*Caller))
+              Changed |= Set.insert(Caller);
+          }
+      DenseSet<Shape> Shapes;
+      for (Function *F : Set)
+        if (usedAsValue(*F))
+          Shapes.insert(shapeOf(*F));
+      for (Function &F : M)
+        if (!F.isDeclaration() && !isOpaque(F) && !isExport(F) && !Set.contains(&F) &&
+            any_of(instructions(F), [&](const Instruction &I) {
+              auto *C = dyn_cast<CallInst>(&I);
+              return C && C->isIndirectCall() && Shapes.contains(shapeOf(*C));
+            }))
+          Changed |= Set.insert(&F);
+    }
 
     SmallVector<std::pair<CallInst *, Function *>, 4> Roots;
     for (Function &F : M)
@@ -826,6 +1015,7 @@ struct BloodSuspend : PassInfoMixin<BloodSuspend> {
               Roots.push_back({cast<CallInst>(C), G});
           }
     if (Roots.empty()) {
+      warnIndirect(Waiting, SmallPtrSet<const Use *, 1>());
       errs() << "blood-suspend: no export reaches a wait: plain call\n";
       return Renamed || Counts ? PreservedAnalyses::none() : PreservedAnalyses::all();
     }
@@ -837,8 +1027,23 @@ struct BloodSuspend : PassInfoMixin<BloodSuspend> {
         report_fatal_error(Twine("blood-suspend: variadic ") + F->getName());
     }
 
+    // Before the bodies are copied: the copies would be found as places too.
+    warnIndirect(Waiting, coveredUses(M, Set, Roots[0].second, Roots[0].first->getFunction()));
     for (Function *F : Set)
       B.declare(F);
+    // Before any body is rewritten: the functions used as values, by the shape they are called in.
+    MapVector<Shape, SmallVector<Function *, 8>> Values;
+    for (Function *F : Set)
+      if (usedAsValue(*F))
+        Values[shapeOf(*F)].push_back(F);
+    DenseSet<Shape> Called;
+    for (Function *F : Set)
+      for (Instruction &I : instructions(*F))
+        if (auto *C = dyn_cast<CallInst>(&I); C && C->isIndirectCall())
+          Called.insert(shapeOf(*C));
+    for (auto &[S, Fs] : Values)
+      if (Called.contains(S))
+        B.picker(S, Fs);
     for (Function *F : Set)
       B.define(F, Set);
     for (Function *F : Set)
