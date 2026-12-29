@@ -1,11 +1,14 @@
 /// The scenarios' app with something to check. `ready` counts how often it is asked and answers
-/// with an error the first two times; `alive` always does. Anything else answers "warm, N early",
-/// where N is how many such requests came before `ready` was first content.
+/// with an error the first two times; `alive` always does. `state` answers 503 when it is asked with
+/// the query `down`. Anything else answers "warm, N early", where N is how many such requests came
+/// before `ready` was first content.
 namespace warming
 
 pub extern service Http {
     fn read(mut data: [u8]) -> u32 = "request_read"
     fn respond(data: [u8]) -> u32 = "respond"
+    fn query(mut into: [u8]) -> u32 = "request_query"
+    fn status(code: u32) -> u32 = "response_status"
 }
 
 pub extern service Kv {
@@ -35,6 +38,11 @@ priv fn handle() -> u8 needs { Http, Kv } {
     let n: u64 = Http.read(mut path).to_u64()
     if n == 5 && path[0] == 'a' { return 1 }
     if n == 5 && path[0] == 'r' { return if one_more(b"looks") < 3 { 1 } else { 0 } }
+    if n == 5 && path[0] == 's' {
+        let query: [u8; 4] = [0; 4]
+        if Http.query(mut query) == 4 && query[0] == 'd' { let _ = Http.status(503) }
+        return 0
+    }
     let early: u8 = if kept(b"looks") < 3 { one_more(b"early") } else { kept(b"early") }
     let out: [u8; 13] = ['w', 'a', 'r', 'm', ',', ' ', '0' + early, ' ', 'e', 'a', 'r', 'l', 'y']
     let _ = Http.respond(out[..])

@@ -17,6 +17,8 @@ pub struct AppRow {
     pub busy_ms_per_second: Option<f64>,
     pub memory_peak_kib: Option<f64>,
     pub slots: Vec<u64>,
+    /// What its checks say (`health_of`); `.None` for an app that has none.
+    pub health: Option<str>,
 }
 
 @derive(std.Json)
@@ -37,7 +39,7 @@ priv fn value_of(all: [Newest], app: str, now_ms: f64) -> Option<f64> {
 }
 
 /// Every deployed app, whether or not Devour has heard of it, over the last `since`.
-pub fn overview(data: str, since: str) -> Overview needs { Readings, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+pub fn overview(site: Site, since: str) -> Overview needs { apps.Gate, Watch, Readings, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let answered: Option<ServicePage> = Readings.services(since)
     let state: str = if answered is .None { "unreachable" } else { "ok" }
     let services: Vec<ServiceNumbers> = []
@@ -58,8 +60,8 @@ pub fn overview(data: str, since: str) -> Overview needs { Readings, std.sys.Fs,
     }
     let now_ms: f64 = (std.sys.Clock.wall().ns / 1000000).to_f64()
     let rows: Vec<AppRow> = []
-    for app in apps.deployed(data)? {
-        let row: AppRow = AppRow { app: app.clone(), requests: .None, failed: .None, per_second: .None, p50_ms: .None, p95_ms: .None, fuel_per_second: .None, busy_ms_per_second: .None, memory_peak_kib: .None, slots: Vec.new<u64>() }
+    for app in apps.deployed(site.data)? {
+        let row: AppRow = AppRow { app: app.clone(), requests: .None, failed: .None, per_second: .None, p50_ms: .None, p95_ms: .None, fuel_per_second: .None, busy_ms_per_second: .None, memory_peak_kib: .None, slots: Vec.new<u64>(), health: health_of(site, app) }
         // Its counters arrive and Devour has no request of it in the last minute: a measured zero.
         if state == "ok" && !partial && live(fuel.view_of(), app, now_ms) is .Some(_) {
             row.requests = .Some(0)

@@ -79,7 +79,7 @@ priv const ADMISSIONS_PER_TURN: u64 = 64
 
 /// Try the oldest job of each closed or locked app. If it still cannot run, leave that whole
 /// queue alone until the next turn. Only work that went ahead spends the admission budget.
-priv fn retry_shut(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64, mut shut: Map<str, std.VecDeque<Job>>, mut ticket: u64, mut waiting: Map<u64, Waited>) -> u64 needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn retry_shut(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64, mut shut: Map<str, std.VecDeque<Job>>, mut ticket: u64, mut waiting: Map<u64, Waited>) -> u64 needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Watch, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     let left: u64 = ADMISSIONS_PER_TURN
     for app in shut.keys() {
         let queue: std.VecDeque<Job> = shut.remove(app) ?? std.VecDeque.new<Job>()
@@ -97,13 +97,30 @@ priv fn retry_shut(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane
     left
 }
 
+priv fn counted_by_app(waiting: Map<u64, Waited>) -> Map<str, u64> {
+    let each: Map<str, u64> = Map.new<str, u64>()
+    for (_ticket, w) in waiting.entries() { each.insert(w.held.app.clone(), (each.lookup(w.held.app) ?? 0) + 1) }
+    each
+}
+
 /// Runs one lane until the door closes.
-priv fn lane_loop(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64) needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn lane_loop(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64) needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Watch, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     let waiting: Map<u64, Waited> = Map.new<u64, Waited>()
     // One FIFO per locked or closed app. Retry its head before letting newer arrivals through.
     let shut: Map<str, std.VecDeque<Job>> = Map.new<str, std.VecDeque<Job>>()
     let ticket: u64 = 0
+    // Without checks a turn pays for this one test of them.
+    let checking: bool = site.limits.checks is .Some(_)
+    let looks: Looks = no_looks()
+    let looked: u64 = 0
     while !std.sync.Shared.with_mutex<Board, bool>(all, |mut b: Board| -> bool { b.closed }) {
+        if checking {
+            let asked: u64 = Watch.looks()
+            if asked != looked {
+                looked = asked
+                look(site, lane, mut ticket, mut looks, counted_by_app(waiting))
+            }
+        }
         let left: u64 = retry_shut(site, all, lane, mut shut, mut ticket, mut waiting)
         // Take one at a time so other lanes can still take shared work. Only an empty take
         // registers us as idle under the board lock and makes it safe to sleep.
@@ -121,7 +138,10 @@ priv fn lane_loop(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane:
         } else { false }
         for ready in apps.NativeHost.wait(lane, block) {
             if waiting.remove(ready.ticket) is .Some(w) {
+                if checking { progressed(site, w.held.app) }
                 lane_answered(all, w.conn, finished_app(w.held, ready.reply))
+            } else if checking {
+                let _ = check_ended(site, lane, mut looks, counted_by_app(waiting), ready.ticket, ready.reply)
             }
         }
         if block {
@@ -133,10 +153,16 @@ priv fn lane_loop(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane:
 }
 
 /// Starts one request on this lane, passes it on, or returns it to retry when the app opens.
-priv fn turn_of(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64, move job: Job, mut ticket: u64, mut waiting: Map<u64, Waited>) -> Option<Job> needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn turn_of(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64, move job: Job, mut ticket: u64, mut waiting: Map<u64, Waited>) -> Option<Job> needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Watch, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     let app: str = job.req.param(0) ?? ""
     let path: str = job.req.param(1) ?? ""
     if no_app(site, app) is .Some(res) {
+        lane_answered(all, job.conn, res.clone())
+        return .None
+    }
+    if not_ready(site, app) is .Some(res) {
+        // Its lane may be taken up with starting it: any lane can say this.
+        if job.homed { std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| { let _ = b.homes.remove(app) }) }
         lane_answered(all, job.conn, res.clone())
         return .None
     }
@@ -156,6 +182,11 @@ priv fn turn_of(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u
         .None => if job.homed {
             std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| { let _ = b.homes.remove(app) })
         },
+    }
+    if not_ready_here(site, app) is .Some(res) {
+        apps.Gate.leave(app)
+        lane_answered(all, job.conn, res.clone())
+        return .None
     }
     // A suspended call holds a mutex, permit or flight. Only the holder can run.
     if held_off(app, lane) {
@@ -230,5 +261,6 @@ pub layer WokenGates: apps.Gate needs { apps.Gate, apps.NativeHost } {
     }
     fn kept(app: str) -> Option<apps.Version> { apps.Gate.kept(app) }
     fn kept_native(app: str) -> Option<bool> { apps.Gate.kept_native(app) }
+    fn kept_id(app: str) -> str { apps.Gate.kept_id(app) }
     fn keep(app: str, move version: Option<apps.Version>) { apps.Gate.keep(app, move version) }
 }

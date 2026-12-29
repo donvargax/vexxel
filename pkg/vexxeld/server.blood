@@ -108,6 +108,11 @@ pub enum Step { Answered(http.Response), Waiting(Pending) }
 @derive(Copy)
 pub struct On { pub lane: u64, pub ticket: u64 }
 
+/// What the version `id` of the app runs within.
+priv fn bounds_of(site: Site, app: str, id: str) -> apps.Bounds {
+    apps.Bounds { app: app.clone(), deployment: id[0..12].clone(), limits: apps.limits_of(site.limits, app), kv_dir: apps.kv_dir(site.data, app), data_file: apps.data_file(site.data, app) }
+}
+
 priv enum Got { Response(http.Response), Suspended(str, u64) }
 
 /// What the server answers when a request cannot reach the guest, and what the guest said when it
@@ -133,7 +138,7 @@ priv fn run_app(site: Site, app: str, path: str, request: Vec<u8>, on: Option<On
         },
     }
     let id: str = version.id.clone()
-    let bounds: apps.Bounds = apps.Bounds { app: app.clone(), deployment: id[0..12].clone(), limits, kv_dir: apps.kv_dir(site.data, app), data_file: apps.data_file(site.data, app) }
+    let bounds: apps.Bounds = bounds_of(site, app, id)
     if version.native {
         run = open_span(app, "app.run")
         let turn: apps.Turn = match on {
@@ -290,8 +295,9 @@ pub fn finished_app(held: Pending, got: apps.Reply) -> http.Response needs { app
 }
 
 /// One public request, answered before it returns. A name that serves nothing leaves no trace.
-pub fn serve_app(site: Site, app: str, path: str, request: Vec<u8>) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+pub fn serve_app(site: Site, app: str, path: str, request: Vec<u8>) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Watch, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     if no_app(site, app) is .Some(res) { return res.clone() }
+    if not_ready(site, app) is .Some(res) { return res.clone() }
     // Pending for the whole request, so that the code and the database it runs on stay the same.
     apps.enter_app(app)
     match started_app(site, app, path, request, .None) {
@@ -358,13 +364,13 @@ priv fn to_dashboard(cookie: str) -> http.Response {
 priv fn param_of(asked: [(str, str)], name: str) -> str { http.Form.get_cloned(asked, name) ?? "" }
 
 /// A page of the dashboard, or its `/api/apps`. The routes in `Control` are the only paths.
-priv fn read_page(site: Site, path: str, theme: str, req: http.Request) -> http.Response needs { Readings, std.sys.Fs, std.sys.Clock } {
+priv fn read_page(site: Site, path: str, theme: str, req: http.Request) -> http.Response needs { apps.Gate, Watch, Readings, std.sys.Fs, std.sys.Clock } {
     let asked: Vec<(str, str)> = []
     let query: str = std.text.from_utf8_lossy(req.query())
     let parsed: Option<Vec<(str, str)>> = try http.parse_query_pairs(query)
     if parsed is .Some(pairs) { asked = pairs.clone() }
     try {
-        if path == "/api/apps" { return http.Response.json(200, overview(site.data, "1m")?) }
+        if path == "/api/apps" { return http.Response.json(200, overview(site, "1m")?) }
         if path == "/logs" { return logs_page(site, theme, param_of(asked.view_of(), "app"), param_of(asked.view_of(), "q"), param_of(asked.view_of(), "level"), param_of(asked.view_of(), "limit"))? }
         if path == "/traces" { return traces_page(site, theme, param_of(asked.view_of(), "app"), param_of(asked.view_of(), "trace"))? }
         if path.starts_with("/apps/") {
@@ -379,7 +385,7 @@ priv fn read_page(site: Site, path: str, theme: str, req: http.Request) -> http.
 
 /// One control request. The sign-in form is the only thing served without the key. `/control`
 /// takes it in the header only; the reading pages also take the browser's cookie.
-priv fn operate(site: Site, mut req: http.Request) -> http.Response needs { Source, apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn operate(site: Site, mut req: http.Request) -> http.Response needs { Source, apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     let path: str = std.text.from_utf8_slice(req.path()) ?? ""
     let theme: str = theme_of(req)
     if path == "/login" && http.unmatched_response(req) is .None {
@@ -399,7 +405,7 @@ priv fn operate(site: Site, mut req: http.Request) -> http.Response needs { Sour
 /// The most a route that takes an upload reads: what Blood's HTTP server can address.
 priv const BODY_MAX: u64 = std.u32.MAX.to_u64()
 
-pub layer Control(site: Site): http.Exchange needs { Source, apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
+pub layer Control(site: Site): http.Exchange needs { Source, apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, "/metrics", 0, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
         b.add_with_plan(.Get, "/control/apps", 1, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
@@ -424,7 +430,7 @@ pub layer Control(site: Site): http.Exchange needs { Source, apps.Runner, apps.G
 }
 
 /// `POST /control/more/try` on a worker task, signed in as every other control request.
-pub layer TryLane(site: Site): http.WorkerHandler needs { Source, apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
+pub layer TryLane(site: Site): http.WorkerHandler needs { Source, apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         http.Outcome.Reply(operate(site, mut req))
     }
@@ -467,13 +473,13 @@ priv fn without_app(line: str, app: str) -> str {
     "${parts[0]} $rest ${parts[2]}"
 }
 
-priv fn app_request(site: Site, mut req: http.Request) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn app_request(site: Site, mut req: http.Request) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Watch, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     let app: str = req.param(0) ?? ""
     let path: str = req.param(1) ?? ""
     serve_app(site, app, path, forwarded(req, app))
 }
 
-pub layer Public(site: Site): http.Exchange needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+pub layer Public(site: Site): http.Exchange needs { apps.Runner, apps.Gate, apps.Meter, Watch, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, "/{app}", 0, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
         b.add_with_plan(.Get, "/{app}/*path", 1, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?

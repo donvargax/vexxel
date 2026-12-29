@@ -23,7 +23,7 @@ priv fn checks_text(all: [Given]) -> str {
 }
 
 /// An app with something to check, on a worker pool of two that takes no third request. `/alive`
-/// and `/ready` are ordinary routes, `/pulse` a worker one.
+/// and `/ready` are ordinary routes; `/pulse` is a worker one, and `/breath` one that takes a while.
 priv const NATIVE_CHECKED: str = r###"namespace demo.web
 
 // checked
@@ -39,7 +39,9 @@ pub layer Api(starts: u64, born: u64): http.Exchange needs { std.sys.Clock } {
         b.add(.Get, "/starts", 3)?
         b.add(.Get, "/early", 4)?
         b.add(.Get, "/spin", 5)?
+        b.add(.Get, "/crash", 10)?
         b.add_with_plan(.Get, "/pulse", 6, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/breath", 11, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/hang", 7, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/long", 8, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/hold", 9, .Worker { max_bytes: .None })?
@@ -61,6 +63,8 @@ pub layer Api(starts: u64, born: u64): http.Exchange needs { std.sys.Clock } {
             "started $starts times"
         } else if meta.route_id == 4u32 {
             "${early.load(.SeqCst)} early"
+        } else if meta.route_id == 10u32 {
+            "${deep(0, [7u8])}"
         } else {
             // Holds the serving thread, as a long calculation would.
             std.sys.Clock.sleep(std.time.millis(1500))
@@ -68,6 +72,14 @@ pub layer Api(starts: u64, born: u64): http.Exchange needs { std.sys.Clock } {
         }
         http.Outcome.Reply(http.Response.text(200u16, said))
     }
+}
+
+/// Runs out of stack.
+priv fn deep(n: u64, seed: [u8]) -> u64 {
+    let pad: [u8; 512] = [0u8; 512]
+    pad[n % 512] = seed[n % seed.len()]
+    let below: u64 = deep(n + 1, pad[0..512])
+    below + pad[(n + 1) % 512].to_u64()
 }
 
 pub layer Worker: http.WorkerHandler needs { std.tasks.Tasks } {
@@ -88,6 +100,8 @@ pub layer Worker: http.WorkerHandler needs { std.tasks.Tasks } {
                 n += 1u64
             }
             said = "held"
+        } else if meta.route_id == 11u32 {
+            nap(150)
         } else if hung.load(.SeqCst) == 1u64 {
             nap(3600000)
         }
@@ -180,7 +194,7 @@ pub fn all_answered(count: u64, path: str, text: str) needs { Driver, std.sys.Ne
     let port: u64 = Driver.public_port()?
     let asked: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
     for _ in 0..count {
-        try { asked.push_linear(begun_get(port, path, "")?) } catch { std.sys.IoError { .. } => {} }
+        try { asked.push_linear(begun_get(port, path, "")?) } catch { std.sys.IoError { .. } => break }
     }
     let replies: Vec<str> = []
     for fd in move asked { replies.push(replied(move fd)) }

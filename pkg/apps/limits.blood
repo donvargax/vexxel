@@ -65,11 +65,13 @@ pub struct Change {
     pub max_deployments: Option<u64>,
 }
 
-/// The `--limits` file: `default` over `DEFAULTS`, then the app's own entry over that.
+/// The `--limits` file: `default` over `DEFAULTS`, then the app's own entry over that. `checks` has
+/// an entry for each app that is to be checked; `default` gives none.
 @derive(std.Json)
 pub struct LimitsFile {
     pub default: Option<Change>,
     pub apps: Option<Map<str, Change>>,
+    pub checks: Option<Map<str, Checks>>,
 }
 
 priv fn over(base: Limits, c: Change) -> Limits {
@@ -89,9 +91,15 @@ priv fn over(base: Limits, c: Change) -> Limits {
     }
 }
 
-pub fn no_limits_file() -> LimitsFile { LimitsFile { default: .None, apps: .None } }
+pub fn no_limits_file() -> LimitsFile { LimitsFile { default: .None, apps: .None, checks: .None } }
 
 pub fn parse_limits(text: str) -> LimitsFile fails { std.json.Bad } { std.json.decode<LimitsFile>(text)? }
+
+/// The app's checks; `.None` for an app that has none.
+pub fn checks_of(file: LimitsFile, app: str) -> Option<Checks> {
+    let .Some(all) = file.checks else { return .None }
+    all.lookup(app)
+}
 
 pub fn limits_of(file: LimitsFile, app: str) -> Limits {
     let all: Limits = match file.default { .Some(c) => over(DEFAULTS, c), .None => DEFAULTS }

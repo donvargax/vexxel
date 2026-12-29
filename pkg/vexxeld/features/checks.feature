@@ -30,6 +30,17 @@ Feature: An app with checks is sent traffic when it is ready and restarted when 
     And "/web/ana" answers 200 with "warm"
     And the server counts 0 "vexxel_restarts_total" for "web"
 
+  @ID-CHECK-14 @smoke
+  Scenario: A check of a Wasm app goes by the status it answers
+    Given "web" has a "readiness" check at "/state?up" every 100 ms
+    And "beta" has a "readiness" check at "/state?down" every 100 ms
+    And a running server
+    When "warming" is deployed to "web"
+    And "warming" is deployed to "beta"
+    Then "/web/ana" comes to answer 200 with "warm"
+    And the page "/apps/beta" comes to say "failed: status 503"
+    And "/beta/ana" answers 503 with "beta is not ready: its readiness check has not passed yet"
+
   @ID-CHECK-04 @smoke @linux @native-compiler
   Scenario: A native app that fails its liveness check is started again after a wait, and its neighbour keeps answering
     Given "web" has a "liveness" check at "/alive" every 100 ms
@@ -56,10 +67,10 @@ Feature: An app with checks is sent traffic when it is ready and restarted when 
     And the page "/api/apps" comes to say '"health":"failing"'
     And the page "/apps/beta" comes to say "exit code 1"
     And the page "/" comes to say "beta liveness check failed"
-    And the page "/apps/web" comes to say "Ready"
-    And the collector has a log "readiness check failed" from "web"
-    And the collector has a log "liveness check failed" from "beta"
-    And the collector has a log "ready" from "web"
+    And the page "/apps/web" comes to say "passed: status 200"
+    And the collector has a log "readiness check failed: exit code 1" from "web"
+    And the collector has a log "liveness check failed 3 times in a row: exit code 1" from "beta"
+    And the collector has a log "ready for traffic" from "web"
 
   @ID-CHECK-06 @only-binary @linux @native-compiler
   Scenario: A native app whose liveness check stops answering is started again while its neighbour keeps answering
@@ -90,8 +101,8 @@ Feature: An app with checks is sent traffic when it is ready and restarted when 
 
   @ID-CHECK-08 @only-binary @linux @native-compiler
   Scenario: A native app that holds its thread or a lock for a long request is not restarted
-    Given "web" has a "liveness" check at "/pulse" every 100 ms
-    And the "liveness" check of "web" has "timeout_ms" 200
+    Given "web" has a "liveness" check at "/breath" every 100 ms
+    And the "liveness" check of "web" has "timeout_ms" 500
     And the "liveness" check of "web" has "failures" 1
     And a running server
     When a native app to check is deployed to "web"
@@ -131,3 +142,25 @@ Feature: An app with checks is sent traffic when it is ready and restarted when 
     And "/web/early" comes to answer 503 with "app.not-ready"
     When "warming" is deployed to "web"
     Then "/web/ana" comes to answer 503 with "its readiness check has not passed yet"
+
+  @ID-CHECK-12 @only-binary @linux @native-compiler
+  Scenario: A ready native app that crashes gets no traffic until its next copy is ready
+    Given "web" has a "readiness" check at "/ready" every 200 ms
+    And a running server
+    When a native app to check is deployed to "web"
+    Then "/web/starts" comes to answer 200 with "started 1 times"
+    And "/web/crash" answers 503 with "the app crashed"
+    And "/web/early" answers 503 with "web is restarting: the app crashed"
+    And "/web/early" comes to answer 200 with "0 early"
+    And "/web/starts" answers 200 with "started 2 times"
+
+  @ID-CHECK-13 @only-binary @linux @native-compiler
+  Scenario: An app whose worker pool stays full for longer than the operator allows is restarted
+    Given "web" has a "liveness" check at "/pulse" every 100 ms
+    And the "liveness" check of "web" has "stuck_after_ms" 500
+    And the "liveness" check of "web" has "restart_ms" 1000
+    And a running server
+    When a native app to check is deployed to "web"
+    Then "/web/starts" answers 200 with "started 1 times"
+    And 2 requests at once for "/web/long" are all answered "the app's workers stayed full while its liveness check waited"
+    And "/web/starts" comes to answer 200 with "started 2 times"

@@ -1,0 +1,154 @@
+/// What a run of check results makes of an app, against a model that reads it off the whole
+/// history; and the limits file's `checks`.
+namespace apps
+
+/// A result: which check, and whether it passed.
+@derive(Copy)
+struct OneResult { kind: Kind, passed: bool }
+
+/// The results so far, a letter each: `l`, `r` and `s` for a failed liveness, readiness and startup
+/// check, a capital for one that passed. The rest is what they mean.
+@derive(Eq, Hash)
+struct AsTold { history: str, started: bool, ready: bool, failed: bool }
+
+/// Two in a row count, both ways.
+priv const TWICE: u64 = 2
+
+priv fn letter(r: OneResult) -> str {
+    match r.kind {
+        .Liveness => if r.passed { "L" } else { "l" },
+        .Readiness => if r.passed { "R" } else { "r" },
+        .Startup => if r.passed { "S" } else { "s" },
+    }
+}
+
+/// The letters of one check, in order.
+priv fn only(history: str, failed: str, passed: str) -> str {
+    let out: str = ""
+    for i in 0..history.len() {
+        let one: str = history[i..i + 1].clone()
+        if one == failed || one == passed { out.push(one) }
+    }
+    out
+}
+
+/// Where the last `pair` ends; 0 when there is none.
+priv fn last_end(of: str, pair: str) -> u64 {
+    let end: u64 = 0
+    for i in 2..of.len() + 1 { if of[i - 2..i] == pair { end = i } }
+    end
+}
+
+priv fn read_off(history: str) -> AsTold {
+    let start: str = only(history, "s", "S")
+    let ready: str = only(history, "r", "R")
+    let started: bool = last_end(start, "SS") != 0
+    AsTold {
+        history: history.clone(),
+        started,
+        ready: last_end(ready, "RR") > last_end(ready, "rr"),
+        failed: only(history, "l", "L").ends_with("ll") || (!started && start.ends_with("ss")),
+    }
+}
+
+@derive(Copy)
+struct Results { most: u64 }
+
+impl verify.Model<AsTold, OneResult> for Results {
+    fn init(m: Self, mut out: Vec<AsTold>) { out.push(read_off("")) }
+    fn actions(m: Self, s: AsTold, mut out: Vec<OneResult>) {
+        if s.history.len() == m.most { return }
+        for passed in [true, false] {
+            if !s.started {
+                out.push(OneResult { kind: .Startup, passed })
+                continue
+            }
+            out.push(OneResult { kind: .Liveness, passed })
+            out.push(OneResult { kind: .Readiness, passed })
+        }
+    }
+    fn step(m: Self, s: AsTold, a: OneResult) -> Option<AsTold> { .Some(read_off("${s.history}${letter(a)}")) }
+}
+
+impl verify.Named<OneResult> for Results {
+    fn action_name(m: Self, a: OneResult) -> str { "${name_of(a.kind)} ${if a.passed { "passed" } else { "failed" }}" }
+}
+
+struct AsKept { checks: Checks, health: Health, history: str }
+
+impl verify.Sut<AsTold, OneResult> for AsKept {
+    fn reset(mut sut: Self) {
+        sut.health = new_health(sut.checks)
+        sut.history = ""
+    }
+    fn apply(mut sut: Self, a: OneResult) fails { verify.Refused } {
+        sut.health = after(sut.checks, sut.health, a.kind, a.passed)
+        sut.history.push(letter(a))
+    }
+    fn observe(sut: Self) -> AsTold {
+        AsTold { history: sut.history.clone(), started: sut.health.started, ready: sut.health.ready, failed: has_failed(sut.checks, sut.health) }
+    }
+}
+
+priv fn checks_in(text: str) -> Checks fails { std.json.Bad } {
+    checks_of(parse_limits("{\"checks\":{\"web\":$text}}")?, "web") ?? Checks { liveness: .None, readiness: .None, startup: .None }
+}
+
+@tag("smoke")
+test "an app is started, ready or failed as its last checks in a row say" {
+    let spec = verify.spec<Results, AsTold, OneResult>(Results { most: 7 })
+    let found = spec.try_explore(.{ name: "check results" })
+    found.verdict.assert_proved()
+    let one: str = "{\"path\":\"/x\",\"failures\":$TWICE,\"passes\":$TWICE}"
+    let checks: Checks = checks_in("{\"liveness\":{\"path\":\"/x\",\"failures\":$TWICE},\"readiness\":$one,\"startup\":$one}")?
+    let real: AsKept = AsKept { checks: checks.clone(), health: new_health(checks), history: "" }
+    spec.conform(found.space, mut real, .{ name: "check results" })
+}
+
+test "only a startup or a readiness check keeps an app closed" {
+    let one: str = "{\"path\":\"/x\"}"
+    assert takes_traffic(new_health(checks_in("{\"liveness\":$one}")?))
+    assert !takes_traffic(new_health(checks_in("{\"readiness\":$one}")?))
+    assert !takes_traffic(new_health(checks_in("{\"startup\":$one}")?))
+    assert checks_of(parse_limits("{\"default\":{\"slots\":1}}")?, "web") is .None
+}
+
+test "the default waits before a restart are those after a crash, and any others hold" {
+    let usual: Backoff = backoff_of(checks_in("{\"liveness\":{\"path\":\"/x\"}}")?.liveness ?? Check { path: "", stuck_after_ms: .None })
+    for restarts in 0u64..100 { assert backoff_ms(usual, restarts) == wait_after(restarts) * 1000 }
+    // Never past the longest, never shorter than the one before, and none stays none.
+    for first in [0u64, 1, 3, 1000, std.u64.MAX] {
+        for most in [0u64, 1, 5, 1001, std.u64.MAX] {
+            let b: Backoff = Backoff { first_ms: first, most_ms: most, steady_ms: 0 }
+            let before: u64 = 0
+            for restarts in 0u64..70 {
+                let wait: u64 = backoff_ms(b, restarts)
+                assert wait <= most && wait >= before
+                assert wait > 0 || first == 0 || most == 0
+                before = wait
+            }
+            if first > 0 { assert before == most }
+        }
+    }
+}
+
+priv fn why_not(web: str) -> str { wrong_checks("{\"checks\":{\"web\":$web}}") ?? "" }
+
+test "checks that mean nothing are refused, and say where" {
+    let first: str = "the liveness check of web"
+    assert wrong_checks("{}") is .None
+    assert wrong_checks("{\"checks\":{\"web\":{\"liveness\":{\"path\":\"/a?b=c\",\"interval_ms\":1,\"timeout_ms\":1,\"failures\":1,\"look_ms\":1,\"restart_ms\":0,\"restart_most_ms\":0,\"steady_ms\":0,\"stuck_after_ms\":1},\"startup\":{\"path\":\"/\",\"passes\":1,\"restart_ms\":0},\"readiness\":{\"path\":\"/\",\"passes\":2}}}}") is .None
+    assert wrong_checks("{\"checks\":7}") == .Some("checks needs an object of apps")
+    assert why_not("7") == "checks of web needs an object"
+    assert why_not("{\"livenes\":{\"path\":\"/\"}}") == "web has no check named livenes"
+    assert why_not("{\"liveness\":7}") == "$first needs an object"
+    assert why_not("{\"liveness\":{}}") == "$first needs a path that starts with /"
+    assert why_not("{\"liveness\":{\"path\":\"alive\"}}") == "$first needs a path that starts with /"
+    assert why_not("{\"liveness\":{\"path\":\"/a b\"}}") == "$first needs a path of plain characters, without spaces"
+    assert why_not("{\"liveness\":{\"path\":\"/a\\r\\nb\"}}") == "$first needs a path of plain characters, without spaces"
+    assert why_not("{\"liveness\":{\"path\":\"/\",\"timeout\":5}}") == "$first has no setting timeout"
+    assert why_not("{\"liveness\":{\"path\":\"/\",\"passes\":5}}") == "$first has no setting passes"
+    assert why_not("{\"readiness\":{\"path\":\"/\",\"restart_ms\":5}}") == "the readiness check of web has no setting restart_ms"
+    for bad in ["-1", "1.5", "\"1\"", "null"] { assert why_not("{\"liveness\":{\"path\":\"/\",\"failures\":$bad}}") == "$first needs a whole number for failures" }
+    assert why_not("{\"liveness\":{\"path\":\"/\",\"interval_ms\":0}}") == "$first needs at least 1 for interval_ms"
+}
