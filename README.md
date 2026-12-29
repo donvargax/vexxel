@@ -525,7 +525,8 @@ code of a worker route (its head check and `on_send`), and apps served with `htt
 `http.serve_on`.
 
 A worker route gives up its thread while it waits for a socket or another descriptor to be ready,
-in `std.tasks.sleep` (which a cancelled scope still ends early), in SQLite's wait for a locked
+in `std.tasks.sleep` (which cancelling its own scope or a parent scope from the worker pool still ends
+early; no other way of cancelling is claimed), in SQLite's wait for a locked
 database, and in a file sync (`fsync` or `fdatasync`), which a helper thread makes.
 
 **These waits still hold a serving thread**, and with it every request waiting to go on there, of
