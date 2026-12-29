@@ -72,7 +72,13 @@ pub layer BloodBuilder: Builder needs { std.sys.Env, std.sys.Fs, std.sys.Process
             }
             paths.sort()
             let out: str = "//vexxel:native 1\n"
-            // The root package's name, whether it is a program, and the members that are.
+            // The root package's name, whether it is a program, and the members that are. As the
+            // server, it takes no other package for the app's: an example or a tool beside it
+            // may be a program of its own.
+            let patterns: Vec<str> = []
+            for path in paths {
+                if path == "workspace.blood" { patterns = member_patterns(std.sys.Fs.read_text(std.path.join(folder, path))?) }
+            }
             let root: str = ""
             let runs: bool = false
             let programs: Vec<str> = []
@@ -87,7 +93,7 @@ pub layer BloodBuilder: Builder needs { std.sys.Env, std.sys.Fs, std.sys.Process
                     if path == "package.blood" {
                         root = name
                         runs = entry
-                    } else if entry {
+                    } else if entry && is_member(patterns, path) {
                         programs.push(name)
                     }
                 }
@@ -110,6 +116,36 @@ pub layer BloodBuilder: Builder needs { std.sys.Env, std.sys.Fs, std.sys.Process
             _ => ?,
         }
     }
+}
+
+/// The strings of the workspace file's `members`.
+priv fn member_patterns(workspace: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts: Vec<str> = workspace.split("members:")
+    if parts.len() < 2 { return out }
+    let listed: Vec<str> = parts[1].split("]")
+    let quoted: Vec<str> = listed[0].split("\"")
+    for i in 0u64..quoted.len() {
+        if i % 2 == 1 { out.push(quoted[i].clone()) }
+    }
+    out
+}
+
+/// Whether a `members` pattern takes the folder of the package file at `path`.
+priv fn is_member(patterns: Vec<str>, path: str) -> bool {
+    let dir: str = path[0..path.len() - "/package.blood".len()].clone()
+    for pattern in patterns {
+        let taken: bool = if pattern.ends_with("/**") {
+            dir.starts_with(pattern[0..pattern.len() - 2])
+        } else if pattern.ends_with("/*") {
+            let under: str = pattern[0..pattern.len() - 1].clone()
+            dir.starts_with(under) && !dir[under.len()..dir.len()].contains("/")
+        } else {
+            dir == pattern
+        }
+        if taken { return true }
+    }
+    false
 }
 
 priv fn incomplete(folder: str, field: str) -> Refused {

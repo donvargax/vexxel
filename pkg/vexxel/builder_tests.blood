@@ -18,3 +18,23 @@ test "a native app's module is its package's Blood files, unchanged and in order
         }
     }
 }
+
+test "a native app's program is the workspace's one member with an entry, whatever lies beside it" {
+    provide { std.sys.Host } {
+        let dir: std.test.TempDir = temp_dir()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.write_text(std.path.join(dir.path(), "workspace.blood"), "Workspace { members: [\"web\", \"libs/*\"] }\n")?
+        for (folder, manifest) in [
+            ("web", "Package {\n    name: \"web\"\n    entry: \"web.main\"\n}\n"),
+            ("libs/words", "Package {\n    name: \"words\"\n}\n"),
+            ("examples/demo", "Package {\n    name: \"demo\"\n    entry: \"demo.main\"\n}\n"),
+            ("tools", "Package {\n    name: \"tool\"\n    entry: \"tool.main\"\n}\n"),
+        ] {
+            std.sys.Fs.make_dir_all(std.path.join(dir.path(), folder))?
+            std.sys.write_text(std.path.join(dir.path(), "$folder/package.blood"), manifest)?
+        }
+        provide { BloodBuilder } {
+            assert Builder.pack(dir.path())?.app == "web"
+        }
+    }
+}
