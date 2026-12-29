@@ -184,7 +184,7 @@ priv fn refresh(data: str, app: str) needs { Gate, std.sys.Fs } {
 
 /// The shape the module declares: one run with the path `__schema` and no database.
 priv fn declared(data: str, app: str, module: [u8], id: str, limits: Limits) -> Result<Schema, Refusal> needs { Runner } {
-    let ran: Ran = Runner.run(module, "__schema", Bounds { app: app.clone(), deployment: id[0..12].clone(), limits: limits.clone(), kv_dir: kv_dir(data, app), data_file: "" })
+    let ran: Ran = Runner.run(module, "__schema", std.bytes.of_str("GET /__schema HTTP/1.1\r\n\r\n").view_of(), Bounds { app: app.clone(), deployment: id[0..12].clone(), limits: limits.clone(), kv_dir: kv_dir(data, app), data_file: "" })
     let why: str = "the app asks for a database but does not declare its shape on the path __schema"
     if !ran.fault.is_empty() || ran.code != 0 { return .Err(refusal("schema.invalid", 400, why)) }
     try {

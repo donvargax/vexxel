@@ -1,7 +1,9 @@
 /// How an app's module runs, behind `Runner` so that another kind of execution can take its place.
 /// Today a module is a Wasm guest in this process. It gets the host functions in `arity`, `proc_exit`
 /// and `fd_write`, and nothing else; each is bound to the app's own name and folder. A guest
-/// reaches its app's database with `db_query` and `db_exec` (`data.blood`).
+/// reaches its app's database with `db_query` and `db_exec` (`data.blood`). It reads its request
+/// with the `request_*` calls (`Asked`) and writes its reply with `respond`, `content_type` and
+/// the `response_*` calls; `server.blood`'s `guest_answer` turns that into HTTP.
 namespace apps
 
 /// What a request is run with.
@@ -20,6 +22,10 @@ pub struct Ran {
     pub body: Vec<u8>,
     /// The `Content-Type` the guest named; empty when it named none.
     pub kind: str,
+    /// The status the guest set; 0 when it set none.
+    pub status: u16,
+    /// The header lines the guest added, each ended by CRLF.
+    pub head: str,
     /// Why the guest was stopped; empty when it ran to its end.
     pub fault: str,
     /// Instructions spent, also on a fault.
@@ -36,7 +42,9 @@ pub shareable service Runner {
     fn warning(_app: str, _module: [u8]) -> str { "" }
     /// Whether the module asks for a database, and so declares its shape.
     fn stores(module: [u8]) -> bool
-    fn run(module: [u8], path: str, bounds: Bounds) -> Ran
+    /// Runs a Wasm guest once. `path` is the request's path after the app's name, `request` the
+    /// whole HTTP/1.1 request, that name taken out of its first line.
+    fn run(module: [u8], path: str, request: [u8], bounds: Bounds) -> Ran
     /// A whole HTTP/1.1 request for the native app's version `id`.
     fn answer(_id: str, _request: [u8], _bounds: Bounds) -> Reply { no_reply("this server takes no native apps") }
     /// The lane that has a native app's running copy: `lane`, when none did.
@@ -50,6 +58,9 @@ pub shareable service Runner {
 /// The host functions and their (params, results).
 priv fn arity(name: str) -> Option<(u64, u64)> {
     if name == "request_read" || name == "respond" || name == "content_type" || name == "log_line" || name == "span_start" { return .Some((2, 1)) }
+    if name == "request_method" || name == "request_query" || name == "request_headers" || name == "request_body" { return .Some((2, 1)) }
+    if name == "response_status" { return .Some((1, 1)) }
+    if name == "request_header" || name == "response_header" { return .Some((4, 1)) }
     if name == "log_at" { return .Some((3, 1)) }
     if name == "span_end" { return .Some((1, 1)) }
     if name == "kv_get" || name == "kv_put" || name == "db_query" || name == "db_exec" { return .Some((4, 1)) }
@@ -186,8 +197,113 @@ priv fn db_call(mut x: wasm.Instance, b: Bounds, query: bool, args: Vec<u64>) ->
     out.len()
 }
 
+/// A request as `Bounds`'s run was given it, cut into what the guest asks for.
+priv struct Asked {
+    method: str,
+    /// What follows `?` in the target, as sent; empty without one.
+    query: str,
+    /// The header lines, each ended by CRLF.
+    head: Vec<u8>,
+    /// Where the body starts in the request.
+    body_at: u64,
+}
+
+priv fn asked_of(request: [u8]) -> Asked {
+    let first: u64 = std.bytes.find_byte(request, 0, request.len(), 10u8)
+    let line: str = std.text.from_utf8_lossy(request[0..first])
+    let parts: Vec<str> = []
+    for part in std.text.split(line, " ") { parts.push(part.clone()) }
+    let method: str = if parts.len() > 0 { parts[0].clone() } else { "" }
+    let target: str = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let mark: u64 = std.bytes.find_byte(std.bytes.of_str(target).view_of(), 0, target.len(), 63u8)
+    let query: str = if mark < target.len() { target[mark + 1..target.len()].clone() } else { "" }
+    let head: Vec<u8> = []
+    let at: u64 = first + 1
+    while at < request.len() {
+        let end: u64 = std.bytes.find_byte(request, at, request.len(), 10u8)
+        if end >= request.len() { at = end; break }
+        // The blank line.
+        if end == at + 1 && request[at] == 13 { at = end + 1; break }
+        for i in at..end + 1 { head.push(request[i]) }
+        at = end + 1
+    }
+    Asked { method, query, head, body_at: std.num.min<u64>(at, request.len()) }
+}
+
+/// The value of the first header named `name`, ASCII case aside.
+priv fn header_of(head: [u8], name: str) -> Option<Vec<u8>> {
+    let at: u64 = 0
+    while at < head.len() {
+        let end: u64 = std.bytes.find_byte(head, at, head.len(), 10u8)
+        if end >= head.len() { break }
+        let colon: u64 = std.bytes.find_byte(head, at, end, 58u8)
+        if colon < end && std.text.from_utf8_lossy(head[at..colon]).eq_ignore_ascii_case(name) {
+            let line: str = std.text.from_utf8_lossy(head[colon + 1..end])
+            return .Some(std.bytes.of_str(line.trim().clone()))
+        }
+        at = end + 1
+    }
+    .None
+}
+
+/// Puts what fits of `text` in the guest's buffer and returns the whole length, so that the guest
+/// can tell when it was cut.
+priv fn tell(mut x: wasm.Instance, ptr: u64, len: u64, text: [u8]) -> u64 fails { wasm.Fault } {
+    charge(mut x, std.num.min<u64>(len & 4294967295, text.len()))?
+    let _ = give(mut x, ptr, len, text)?
+    text.len()
+}
+
+/// 0 added, 1 not a header: a name that is empty or has a colon, or a line break in either. The
+/// server drops other invalid lines, and the framing ones, when it writes the reply.
+priv fn add_header(mut x: wasm.Instance, args: Vec<u64>, mut ran: Ran) -> u64 fails { wasm.Fault } {
+    charge(mut x, (args[1] & 4294967295) + (args[3] & 4294967295))?
+    let name: str = std.text.from_utf8_lossy(read_mem(x, args[0], args[1])?)
+    let value: str = std.text.from_utf8_lossy(read_mem(x, args[2], args[3])?)
+    if name.is_empty() || name.contains(":") || name.contains("\r") || name.contains("\n") || value.contains("\r") || value.contains("\n") { return 1 }
+    if name.eq_ignore_ascii_case("content-type") {
+        ran.kind = value.clone()
+    } else {
+        ran.head.push("$name: $value\r\n")
+    }
+    0
+}
+
+/// Whether `http_call` answers it.
+priv fn for_http(what: str) -> bool { (what.starts_with("request_") && what != "request_read") || what.starts_with("response_") }
+
+/// 0 set, 1 not the status of a reply: an interim one would leave the caller with none.
+priv fn set_status(args: Vec<u64>, mut ran: Ran) -> u64 {
+    let code: u64 = args[0] & 4294967295
+    if code < 200 || code > 599 { return 1 }
+    ran.status = code.to_u16()
+    0
+}
+
+/// The calls that read the request, each into a buffer, and those that write the reply's status
+/// and headers.
+priv fn http_call(mut x: wasm.Instance, what: str, args: Vec<u64>, asked: Asked, request: [u8], mut ran: Ran) -> u64 fails { wasm.Fault } {
+    if what == "response_status" { return set_status(args, mut ran) }
+    if what == "response_header" { return add_header(mut x, args, mut ran)? }
+    request_call(mut x, what, args, asked, request)?
+}
+
+/// Each takes a buffer for its answer.
+priv fn request_call(mut x: wasm.Instance, what: str, args: Vec<u64>, asked: Asked, request: [u8]) -> u64 fails { wasm.Fault } {
+    if what == "request_header" {
+        charge(mut x, (args[1] & 4294967295) + asked.head.len())?
+        let name: str = std.text.from_utf8_lossy(read_mem(x, args[0], args[1])?)
+        let .Some(value) = header_of(asked.head.view_of(), name) else { return ABSENT }
+        return tell(mut x, args[2], args[3], value.view_of())?
+    }
+    if what == "request_method" { return tell(mut x, args[0], args[1], std.bytes.of_str(asked.method).view_of())? }
+    if what == "request_query" { return tell(mut x, args[0], args[1], std.bytes.of_str(asked.query).view_of())? }
+    if what == "request_headers" { return tell(mut x, args[0], args[1], asked.head.view_of())? }
+    tell(mut x, args[0], args[1], request[asked.body_at..request.len()])?
+}
+
 /// One host call of the guest's: its results, or `.None` when the guest exits.
-priv fn host(mut x: wasm.Instance, b: Bounds, what: str, args: Vec<u64>, path: str, mut open: Vec<std.log.Span>, mut lines: u64, mut ran: Ran) -> Option<Vec<u64>> needs { AppDb, std.sys.Fs, std.Log } fails { wasm.Fault, std.sys.IoError } {
+priv fn host(mut x: wasm.Instance, b: Bounds, what: str, args: Vec<u64>, path: str, asked: Asked, request: [u8], mut open: Vec<std.log.Span>, mut lines: u64, mut ran: Ran) -> Option<Vec<u64>> needs { AppDb, std.sys.Fs, std.Log } fails { wasm.Fault, std.sys.IoError } {
     charge(mut x, 100)?
     let out: Vec<u64> = []
     if what == "proc_exit" && args.len() == 1 {
@@ -227,6 +343,8 @@ priv fn host(mut x: wasm.Instance, b: Bounds, what: str, args: Vec<u64>, path: s
         out.push(kv_put(mut x, b, args)?)
     } else if what == "db_query" || what == "db_exec" {
         out.push(db_call(mut x, b, what == "db_query", args)?)
+    } else if for_http(what) {
+        out.push(http_call(mut x, what, args, asked, request, mut ran)?)
     } else {
         let ptr: u64 = args[0]
         let len: u64 = args[1]
@@ -256,7 +374,8 @@ priv fn end_all(move open: Vec<std.log.Span>, b: Bounds) needs { std.Log } {
     for top in move open { end_span(move top, b, true) }
 }
 
-priv fn drive(m: wasm.Module, mut x: wasm.Instance, b: Bounds, path: str, mut ran: Ran) needs { AppDb, std.sys.Fs, std.Log } fails { wasm.Fault, std.sys.IoError } {
+priv fn drive(m: wasm.Module, mut x: wasm.Instance, b: Bounds, path: str, request: [u8], mut ran: Ran) needs { AppDb, std.sys.Fs, std.Log } fails { wasm.Fault, std.sys.IoError } {
+    let asked: Asked = asked_of(request)
     let open: Vec<std.log.Span> = []
     // Spans the guest left open, or that a fault cut off, end as errors.
     defer end_all(move open, b)
@@ -265,7 +384,7 @@ priv fn drive(m: wasm.Module, mut x: wasm.Instance, b: Bounds, path: str, mut ra
         let stop: wasm.Stop = wasm.run(m, mut x)?
         if stop.done { return }
         let what: str = m.imports[stop.call.to_u64()].name.clone()
-        let .Some(results) = host(mut x, b, what, stop.args, path, mut open, mut lines, mut ran)? else { return }
+        let .Some(results) = host(mut x, b, what, stop.args, path, asked, request, mut open, mut lines, mut ran)? else { return }
         wasm.resume(mut x, results)
     }
 }
@@ -280,13 +399,13 @@ priv fn asks_database(m: wasm.Module) -> bool {
 
 /// Runs the guest with its app's database, when it asks for one and the run has one. The file is
 /// opened and closed per request.
-priv fn drive_with_data(m: wasm.Module, mut x: wasm.Instance, b: Bounds, path: str, mut ran: Ran) needs { std.sys.Fs, std.sys.Clock, std.Log } fails { wasm.Fault, std.sys.IoError, sql.Error } {
+priv fn drive_with_data(m: wasm.Module, mut x: wasm.Instance, b: Bounds, path: str, request: [u8], mut ran: Ran) needs { std.sys.Fs, std.sys.Clock, std.Log } fails { wasm.Fault, std.sys.IoError, sql.Error } {
     if b.data_file.is_empty() || !asks_database(m) {
-        provide { NoAppDb } { drive(m, mut x, b, path, mut ran)? }
+        provide { NoAppDb } { drive(m, mut x, b, path, request, mut ran)? }
         return
     }
     provide { sql.sqlite.Open(b.data_file, sql.sqlite.OpenOptions { trusted: true }) } {
-        provide { SqlAppDb } { drive(m, mut x, b, path, mut ran)? }
+        provide { SqlAppDb } { drive(m, mut x, b, path, request, mut ran)? }
     }
 }
 
@@ -306,8 +425,8 @@ fn wasm_stores(module: [u8]) -> bool {
 }
 
 /// One request in a fresh instance.
-fn wasm_run(module: [u8], path: str, bounds: Bounds) -> Ran needs { std.sys.Fs, std.sys.Clock, std.Log } {
-    let ran: Ran = Ran { code: 0, body: [], kind: "", fault: "", fuel: 0, memory: 0 }
+fn wasm_run(module: [u8], path: str, request: [u8], bounds: Bounds) -> Ran needs { std.sys.Fs, std.sys.Clock, std.Log } {
+    let ran: Ran = Ran { code: 0, body: [], kind: "", status: 0, head: "", fault: "", fuel: 0, memory: 0 }
     try {
         let m: wasm.Module = wasm.load(module)?
         let x: wasm.Instance = wasm.instantiate(m, wasm.Limits { fuel: bounds.limits.fuel, max_pages: bounds.limits.max_pages })?
@@ -315,7 +434,7 @@ fn wasm_run(module: [u8], path: str, bounds: Bounds) -> Ran needs { std.sys.Fs, 
             ran.fuel = bounds.limits.fuel - x.fuel
             ran.memory = x.mem.len()
         }
-        drive_with_data(m, mut x, bounds, path, mut ran)?
+        drive_with_data(m, mut x, bounds, path, request, mut ran)?
     } catch {
         wasm.Fault { why } => { ran.fault = why },
         std.sys.IoError { .. } => { ran.fault = "the app's storage failed" },
@@ -327,5 +446,5 @@ fn wasm_run(module: [u8], path: str, bounds: Bounds) -> Ran needs { std.sys.Fs, 
 pub layer WasmRunner: Runner needs { std.sys.Fs, std.sys.Clock, std.Log } {
     fn check(_app: str, module: [u8]) -> Option<str> { wasm_check(module) }
     fn stores(module: [u8]) -> bool { wasm_stores(module) }
-    fn run(module: [u8], path: str, bounds: Bounds) -> Ran { wasm_run(module, path, bounds) }
+    fn run(module: [u8], path: str, request: [u8], bounds: Bounds) -> Ran { wasm_run(module, path, request, bounds) }
 }

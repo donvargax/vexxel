@@ -82,7 +82,6 @@ The same technique, for plain Blood programs, is published as an experiment at [
 ## Next
 
 - CPU and memory requests per app.
-- Performance measured in CI.
 - Liveness and readiness checks.
 - Certificates from Let's Encrypt for apps on a public domain.
 
@@ -505,8 +504,7 @@ version to go back to. [The command's example](#try-it) deploys two versions and
 
 `vexxeld --help` lists the options. It has three doors, each on its own address:
 
-- **Public** (`127.0.0.1:8080`): `GET /APP` and `GET /APP/PATH` run the app (a [native app](#native-apps)
-  also accepts other methods). The reply carries
+- **Public** (`127.0.0.1:8080`): a request for `/APP` or `/APP/PATH` runs the app. The reply carries
   `x-deployment`, the id of what served it. It is 500 when the app exits with an error, 503 when
   the server stops it (instructions, a fault), 429 when the app is over its limits and 404 when
   no app has the name.
@@ -532,11 +530,19 @@ like `fetch("/todos")` leave the prefix. They work at the app's
 
 An app is a Wasm module that the server interprets in its own process. Each request starts it
 afresh, and it can call only these, imported from `env` with `extern service`
-([the sample](examples/hello/main.blood) shows how):
+([the small sample](examples/hello/main.blood) and [the whole request and
+reply](examples/echo/main.blood) show how):
 
 | Function | What it does |
 | --- | --- |
-| `request_read` | Reads the path after the app's name. |
+| `request_read` | Reads the path after the app's name. Returns the bytes written. |
+| `request_method` | Reads the method, such as `POST`. |
+| `request_query` | Reads what follows `?`, as sent (not decoded). |
+| `request_header` | Reads the first header of a given name, in any case. Answers 4294967295 when the request has none. |
+| `request_headers` | Reads every header as `Name: value` lines ending in CRLF. `Content-Length` is the body's length. |
+| `request_body` | Reads the whole body. |
+| `response_status` | Sets the reply's status, 200 to 599; without it 200. Returns 1 and changes nothing for another number. An app that exits with a code other than 0 answers 500. |
+| `response_header` | Adds a header to the reply; the same name may be added again, as for `Set-Cookie`. Returns 1 for a name that is empty or has a colon, or a line break in either part. |
 | `respond` | Sets the reply's body. |
 | `content_type` | Sets the reply's `Content-Type`, such as `text/html; charset=utf-8`. A value that cannot be a header is ignored. |
 | `log_line`, `log_at` | Writes a log line, at info or at a level from 0 (debug) to 3 (error). Every line is logged whole unless `log_lines` or `log_bytes` ([limits](#limits-of-each-app)) says otherwise. |
@@ -544,16 +550,42 @@ afresh, and it can call only these, imported from `env` with `extern service`
 | `kv_get`, `kv_put` | A small store of the app's own. |
 | `db_query`, `db_exec` | One statement on the app's own [SQLite database](#an-apps-data). |
 
+The `request_*` calls other than `request_read` write what fits in the guest's buffer and return
+the whole length, so a call with an empty buffer asks how much room to make. The server writes
+`Content-Length` and `x-deployment` itself, and drops a reply's `Connection`, `Transfer-Encoding`,
+`Trailer` and `Upgrade` headers, its `Content-Length`, and lines that are not valid headers.
+
+A Wasm app is given `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `TRACE` and
+`QUERY`; one that reads only the path answers each of them the same way. The reply to a `HEAD`
+carries the headers and no body. No other method reaches an app: Blood's server answers `CONNECT`
+and methods it does not know (with `400` or `501`) before any route.
+
+With the sample built as in [Try it](#try-it):
+
+```sh
+./vexxel deploy examples/echo
+curl -i -H 'x-name: ana' --data 'hi there' 'http://127.0.0.1:8080/echo/things?color=red'
+```
+
+It answers `201` with the headers `x-echo: POST` and two `set-cookie`, and the line
+`POST path=things query=color=red name=ana body=hi there`.
+
+The body counts against the request's `fuel`, and the guest holds it in its own memory
+(`max_pages`). With the defaults the echo sample returned a body of 400,000 bytes and answered
+`503 instruction limit` at 600,000.
+
+All apps are served from one host and port, so a browser sends an app the cookies it holds for that
+host, whichever app set them, and an app can set cookies the others receive.
+
 It also gets WASI's `proc_exit` and `fd_write` (what it prints becomes log lines), and nothing
 else: a deploy that imports anything more is refused.
 
-**Blood's ordinary packages and services are not available to an app.** No `http`, no network,
-no files, no environment, no clock, no randomness, no tasks or threads, no `sql` package, no `log`
-package. It cannot read a request's method, headers, query or body, set a status or a header other than
-`Content-Type`, or call another app. A reply whose app names no type is sent as
+**Blood's ordinary packages and services are not available to an app.** No `http` package, no
+network, no files, no environment, no clock, no randomness, no tasks or threads, no `sql` package,
+no `log` package. It cannot call another app. A reply whose app names no type is sent as
 `text/plain; charset=utf-8` when it is UTF-8 with no NUL byte, and as `application/octet-stream`,
-which a browser saves, when it is not. Build it with `BLOOD_CPU=-mno-simd128`: the interpreter has no SIMD, and no
-floating-point arithmetic.
+which a browser saves, when it is not. Build it with `BLOOD_CPU=-mno-simd128`: the interpreter has
+no SIMD, and no floating-point arithmetic.
 
 ### An app's data
 
@@ -632,9 +664,9 @@ runner busy waits too, with no limit on the number unless you start the server w
 
 ### Native apps
 
-**For a real app, use a native app.** Until after the first release, the public door gives a Wasm
-app only `GET` requests. The public door forwards `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and
-`OPTIONS` to native apps. A `HEAD` response has no body. The server returns 501 for `PROPFIND`
+**For a real app, use a native app.** The public door forwards `GET`, `HEAD`, `POST`, `PUT`,
+`PATCH`, `DELETE` and `OPTIONS` to native apps; it answers them `405` for `TRACE` and `QUERY`,
+which only [Wasm apps](#what-a-hosted-app-can-do) take. A `HEAD` response has no body. The server returns 501 for `PROPFIND`
 before the app runs.
 
 **Early work, on x86-64 Linux.** A server started with
@@ -942,30 +974,50 @@ CI and `mise run ci` find what they need by convention:
 
 ## Releases
 
-A release is a container image in GitHub's registry, under the name the [quick start](#quick-start)
-pulls, tagged with its version and `latest`. A push to `main` does not make one. From a machine with Docker that is signed in
-to the registry with a token that may write packages:
+A push to `main` whose CI jobs all pass is released, with nothing to start by hand. A release is:
 
-```sh
-bash .github/scripts/release-image.sh 0.1.0
-```
+- the container image in GitHub's registry, under the name the [quick start](#quick-start) pulls,
+  tagged with its version and `latest`. It is the very image the run's `image` job built and ran the
+  quick start on;
+- a git tag `vX.Y.Z` on the commit that was tested;
+- a GitHub release with the image's digest and the commits since the last release.
 
-It builds from the checkout, runs the README's quick start on that image and pushes it only when that
-passes. The `Release image` workflow does the same on GitHub's runners,
-started by hand. The first push makes the package private; who can see it is set on GitHub.
+The version comes from the [Conventional Commits](https://www.conventionalcommits.org) subjects
+since the last tag:
+
+| Commits since the last tag | Before 1.0.0 | From 1.0.0 |
+| --- | --- | --- |
+| A breaking change (`!` or a `BREAKING CHANGE:` footer) | minor | major |
+| A feature (`feat`) | minor | minor |
+| Anything else, documentation included | patch | patch |
+
+Version 0.1.0 has no tag: it was published by hand from commit `05cce6d`, and numbering starts from
+it. Nothing reaches 1.0.0 by itself; a `v1.0.0` tag pushed by hand does that. The number is the
+image's: `vexxel --version` does not follow it.
+
+`latest` is the newest release. A version number belongs to one commit: it is tagged before the image
+is pushed. To finish a release that stopped part of the way, re-run the failed jobs of its CI run.
+That does nothing when the commit is already released, or when a newer one has taken a later number.
+
+Runs on `main` take turns. Pushes that arrive while one is in progress wait in a queue, so each is
+checked and can be released. GitHub keeps at most 100 runs waiting and cancels what arrives beyond
+that, and it does not guarantee their order: a run that comes after a newer commit's release
+publishes nothing. A failed or cancelled run releases nothing. The next release's notes cover the
+commits that got no release of their own.
 
 ## CI
 
-`.github/workflows/ci.yml` has one job for the image, and two tiers, both on the Blood version
-`workspace.blood` pins:
+`.github/workflows/ci.yml` has one job for the image, one for the release, and two tiers,
+both on the Blood version `workspace.blood` pins:
 
 | When | What runs |
 | --- | --- |
 | Pull request and push to `main`, `image` | Linux: the container image builds [from source](#from-source), the patched compiler and the live way's scenarios included, and runs the [quick start](#quick-start) on it. |
 | Pull request | Linux: type check, lint, audit, scenario tests' freshness, and the fake tests tagged `smoke` or reaching a changed `.blood` file. |
 | Push to `main`, `ci` | Linux: the same checks and every fake test, less what a pull request's run already passed on the same tree. |
-| Push to `main`, and a pull request changing `ci.yml`, `.github/scripts` or `.github/actions`, `cd` on Linux | Type check and scenario tests' freshness, then every program built and every test, in process and against the programs. The script skips `native-compiler` unless `NATIVE_DIR` points to the patched compiler directory. The job does not set it. |
+| Push to `main`, and a pull request changing `ci.yml`, `.github/scripts` or `.github/actions`, `cd` on Linux | Type check and scenario tests' freshness, then every program built and every test, in process and against the programs. That includes the tests tagged `native-compiler`, the server's native scenarios and the live way's, against the image's patched compiler, which the job builds or takes from the cache. |
 | The same, `cd` on macOS and Windows | Type check (of the server's packages too) and scenario tests' freshness. Then the `vexxel` command is built and [run on what needs no server](.github/scripts/cli-test.sh), and its package's tests run except those tagged `binary`: the in-process deploy and trust scenarios, the fake control door, the warnings and the builder. Tests tagged `linux` are skipped, and on Windows `posix` too. The server is not built. No test of `pkg/apps` or `pkg/vexxeld`, the Linux server's packages, runs, in-process ones included; `pkg/wasm` and `pkg/packed` have no test files. |
+| Push to `main`, `release`, after every other job passed | Linux: publishes the image the `image` job tested, tags the commit and writes the release ([Releases](#releases)). |
 
 A fake test starts no process. The pull request's `ci` job selects only fake tests. Its separate
 `image` job builds and runs programs. Tag a fake test `@tag("smoke")`
@@ -973,6 +1025,30 @@ or its scenario `@smoke` to run it on every pull request. With no fake tests tag
 manifests or the lock file change, a pull request runs every fake test.
 
 The jobs run on GitHub's runners.
+
+### Speed and memory
+
+`.github/workflows/perf.yml` runs on every pull request and every push to `main`. One job builds
+`main` (for a push, the commit before it) and the change, loads each server in turn with
+[wrk](https://github.com/wg/wrk), and writes both side by side in the run's summary: open the
+**Performance** check of a pull request, then **Summary**.
+
+| Load | Clients | What answers |
+| --- | ---: | --- |
+| Native app | 16 | `examples/todobackend`, reading one row from SQLite |
+| Wasm app | 16 | `testdata/page`, a small HTML page |
+| Waiting route | 1,000 | `testdata/perf-waits`, a 3 s wait on a worker route, with one quick request meanwhile |
+
+For each it shows requests a second, median and 99th percentile latency, the server process's peak
+memory and CPU, and failed requests. Each load runs 3 rounds of 16 s after 5 s of warm-up, the two
+sides taking turns, and a cell is the median with the lowest and highest round. The 3 s wait caps the
+waiting route at about 333 requests a second, so read its latency over 3,000 ms, memory and CPU.
+
+**It only reports.** Nothing fails a build or blocks a merge on these figures; what could not be
+measured is said in the summary. Shared runners are noisy: two runs of one commit differ, and the
+spread within a run or across a few repeats does not establish a general noise floor. Do not read a
+small change as real. The server measured is `vexxeld`, built with `--release`, not the image's live
+build.
 
 ## Licence
 

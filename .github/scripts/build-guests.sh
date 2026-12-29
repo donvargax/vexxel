@@ -7,7 +7,7 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 root=$(cd "$(dirname "$0")/../.." && pwd)
 command -v cygpath >/dev/null && out=$(cygpath -m "$out")
-for dir in "$root/examples/hello" "$root/testdata/hog" "$root/testdata/page" "$root"/testdata/notes[0-9] "$root/testdata/notesbad"; do
+for dir in "$root/examples/hello" "$root/examples/echo" "$root/testdata/hog" "$root/testdata/page" "$root"/testdata/notes[0-9] "$root/testdata/notesbad"; do
   name=$(basename "$dir")
   (cd "$dir" && BLOOD_CPU=-mno-simd128 blood build "$name.main" --target wasm32-wasip1 -o "$out/$name.wasm")
 done
