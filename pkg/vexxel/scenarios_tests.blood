@@ -1377,7 +1377,7 @@ test "ID-CLI-TRUST-04 A script reads what was trusted as JSON [binary]" {
 
 fn sc_id_cli_trust_05(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/vexxel/features/trust.feature:38: the server has no authority for hostnames"
-    no_authority()?
+    drops_authority()?
     bdd_at = "pkg/vexxel/features/trust.feature:39: vexxel is run with \"trust --json\""
     run_with("trust --json")?
     bdd_at = "pkg/vexxel/features/trust.feature:40: it exits 1"

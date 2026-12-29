@@ -167,6 +167,10 @@ jobs:
       - name: wasm-ld
         if: matrix.os == 'linux'
         run: command -v wasm-ld || { apt-get update && apt-get install -y --no-install-recommends lld; }
+      # `vexxel trust` puts the server's authority in an NSS store with it.
+      - name: certutil
+        if: matrix.os == 'linux'
+        run: command -v certutil || { apt-get update && apt-get install -y --no-install-recommends libnss3-tools; }
       - name: Build and test
         run: bash .github/scripts/full-tests.sh
 

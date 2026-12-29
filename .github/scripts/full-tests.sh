@@ -36,4 +36,6 @@ if command -v cygpath >/dev/null; then guests=$(cygpath -m "$guests"); fi
 export GUESTS_DIR=$guests DEVOUR_BIN=$devour
 # The scenarios that build native apps need the compiler of native/build.sh, in NATIVE_DIR.
 [ -n "${NATIVE_DIR:-}" ] || skip+=(--skip-tag native-compiler)
+# The scenarios of `vexxel trust` need certutil (libnss3-tools), on a store in a folder of their own.
+command -v certutil >/dev/null || { echo "no certutil: the scenarios tagged certutil are skipped"; skip+=(--skip-tag certutil); }
 blood test ${skip[@]+"${skip[@]}"}

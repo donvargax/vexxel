@@ -63,7 +63,7 @@ priv fn put_file(path: str, text: str) needs { std.sys.Fs } fails { bdd.Failed }
     } catch { std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot write $path" } } }
 }
 
-pub layer InProcess: Driver needs { World, Door, Builder, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl } {
+pub layer InProcess: Driver needs { World, Door, Builder, TrustStore, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl } {
     let seen: std.sync.Shared<std.sync.Mutex<Seen>> = new_seen()
     fn file(name: str, text: str) fails { bdd.Failed } { put_file("/fake/$name", text)? }
     fn folder(name: str, answer: str) fails { bdd.Failed } { World.put_folder(name, answer) }
@@ -196,14 +196,17 @@ pub layer Binary(move bin: str, move root: str, move public: str, move control: 
         write_guest("$root/$name", name, answer)?
     }
     fn run_with(args: str) fails { bdd.Failed } {
+        try { std.sys.Fs.make_dir_all("$root/home")? } catch { std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot make a home folder" } } }
         let command: std.sys.Command = std.sys.command(bin)
         for arg in words(args, root) { command.args.push(arg.clone()) }
         let env: Vec<str> = Vec.new<str>()
         for (key, value) in std.sys.Env.vars() {
             if !key.starts_with("VEXXEL_") && key != "HOME" { env.push("$key=$value") }
         }
-        // `trust` writes to the person's certificate store: this one is the scenario's.
+        // `trust` writes to the person's certificate store: this one is the scenario's. Blood keeps
+        // what it has built in the real home.
         env.push("HOME=$root/home")
+        if std.sys.Env.var("BLOOD_CACHE_DIR") is .None { env.push("BLOOD_CACHE_DIR=${std.sys.Env.var("HOME") ?? ""}/.cache/blood") }
         // The server's data folder is beside the folders that are deployed.
         env.push("VEXXEL_SERVER=${control}")
         env.push("VEXXEL_KEY_FILE=$root/data/key")
@@ -290,4 +293,4 @@ pub fn store_trusts(count: u64) needs { Driver } fails { bdd.Failed } {
 }
 
 /// @step the server has no authority for hostnames
-pub fn no_authority() needs { Driver } fails { bdd.Failed } { Driver.drop_authority()? }
+pub fn drops_authority() needs { Driver } fails { bdd.Failed } { Driver.drop_authority()? }

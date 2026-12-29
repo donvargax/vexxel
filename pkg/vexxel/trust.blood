@@ -1,0 +1,188 @@
+/// `vexxel trust`: puts a server's authority for hostnames where this person's browsers look, so
+/// that `https://APP.localhost/` opens without a warning. Nothing else in the command does, and it
+/// takes the authority from the control door, with the key. `commands_for` says what is run on
+/// each system; `SystemTrust` runs it.
+namespace vexxel
+
+/// The server's authority: its certificate, PEM, and the names it is good for.
+@derive(std.Json)
+pub struct Authority { pub certificate: str, pub names: Vec<str> }
+
+/// One store and what became of it. `made` is for a store that was not there before, `added` false
+/// when it had the authority already, and `failed` why it could not be added.
+@derive(std.Json)
+pub struct Placed { pub place: str, pub made: bool, pub added: bool, pub undo: str, pub failed: str }
+
+pub service TrustStore {
+    /// Trusts the certificate under `name` in each of this person's stores.
+    fn add(certificate: str, name: str) -> Vec<Placed> fails { Refused }
+}
+
+pub enum System { Linux, MacOs, Windows }
+
+/// How one store is looked in, added to and, by a person, cleared. `made` makes a store that is
+/// not there and is empty when there is nothing to make.
+pub struct Commands { pub place: str, pub make: Vec<str>, pub look: Vec<str>, pub add: Vec<str>, pub undo: str }
+
+/// The bytes of a PEM file that holds one certificate and nothing else.
+pub fn certificate_bytes(pem: str) -> Option<Vec<u8>> {
+    let begin: str = "-----BEGIN CERTIFICATE-----"
+    let end: str = "-----END CERTIFICATE-----"
+    let text: str = pem.trim().clone()
+    if !text.starts_with(begin) || !text.ends_with(end) { return .None }
+    let body: str = text[begin.len()..text.len() - end.len()].clone().replace("\n", "").replace("\r", "")
+    let bytes: Option<Vec<u8>> = try std.enc.base64_decode_vec(body, .Standard)
+    if bytes is .Some(b) && !b.is_empty() { .Some(b.clone()) } else { .None }
+}
+
+/// What it goes by in a store: a part of its fingerprint tells two servers' apart.
+pub fn name_of(sha256: str) -> str { "Vexxel apps ${sha256[0..16]}" }
+
+/// A word of a command as a person types it.
+priv fn typed(word: str) -> str { if word.contains(" ") { "\"$word\"" } else { word.clone() } }
+
+priv fn line_of(words: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for w in words { out.push(typed(w)) }
+    std.text.join(out, " ")
+}
+
+/// What is run on `system`, where `file` holds the certificate and `stores` are the folders of the
+/// NSS stores that Linux browsers read; the last of a pair says whether the store is missing.
+pub fn commands_for(system: System, home: str, stores: Vec<(str, bool)>, file: str, name: str, sha1: str) -> Vec<Commands> {
+    let out: Vec<Commands> = []
+    match system {
+        .Linux => {
+            for (dir, missing) in stores {
+                let at: str = "sql:$dir"
+                out.push(Commands {
+                    place: dir.clone(),
+                    make: if missing { ["certutil", "-N", "-d", at.clone(), "--empty-password"] } else { [] },
+                    look: ["certutil", "-L", "-d", at.clone(), "-n", name.clone()],
+                    // Trusted to sign for servers, and for neither mail nor code.
+                    add: ["certutil", "-A", "-d", at.clone(), "-t", "C,,", "-n", name.clone(), "-a", "-i", file.clone()],
+                    undo: line_of(["certutil", "-D", "-d", at.clone(), "-n", name.clone()]),
+                })
+            }
+        },
+        .MacOs => {
+            let chain: str = "$home/Library/Keychains/login.keychain-db"
+            out.push(Commands {
+                place: "the login keychain",
+                make: [],
+                look: ["security", "find-certificate", "-c", "Vexxel apps", "-a", "-Z", chain.clone()],
+                add: ["security", "add-trusted-cert", "-r", "trustRoot", "-p", "ssl", "-k", chain.clone(), file.clone()],
+                undo: line_of(["security", "delete-certificate", "-Z", sha1.clone(), "-t", chain.clone()]),
+            })
+        },
+        .Windows => out.push(Commands {
+            place: "this user's trusted root certificates",
+            make: [],
+            look: ["certutil", "-user", "-store", "Root", sha1.clone()],
+            add: ["certutil", "-user", "-addstore", "Root", file.clone()],
+            undo: line_of(["certutil", "-user", "-delstore", "Root", sha1.clone()]),
+        }),
+    }
+    out
+}
+
+/// This person's stores, through each system's own tool.
+pub layer SystemTrust: TrustStore needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    fn add(certificate: str, name: str) -> Vec<Placed> fails { Refused } {
+        let .Some(bytes) = certificate_bytes(certificate) else { fail no_certificate() }
+        let home: str = std.sys.Env.var_non_empty("HOME") ?? std.sys.Env.var_non_empty("USERPROFILE") ?? ""
+        if home.is_empty() { fail refused("trust.home", "there is no home folder", "Set HOME to your home folder.", bdd.exitcode.REQUIREMENT) }
+        let sha1: str = std.enc.hex_str_in(std.crypto.sha1(bytes.view_of()), .Upper)
+        let system: System = if std.os.macos() { System.MacOs } else if std.os.windows() { System.Windows } else { System.Linux }
+        let stores: Vec<(str, bool)> = if system is .Linux { nss_stores(home) } else { [] }
+        // The tools take a file. In the home folder no other user can swap it.
+        let file: str = std.path.join(home, ".vexxel-authority.pem")
+        try { std.sys.write_text(file, certificate)? } catch {
+            std.sys.IoError { .. } => { fail refused("trust.home", "cannot write $file", "Run it as the person whose browsers are to trust the server.", bdd.exitcode.REQUIREMENT) }
+        }
+        defer { let _ = try std.sys.Fs.remove(file) }
+        let out: Vec<Placed> = []
+        for c in commands_for(system, home, stores, file, name, sha1) { out.push(placed(c, sha1)?) }
+        out
+    }
+}
+
+priv fn no_certificate() -> Refused {
+    refused("trust.invalid", "the server's authority is not one certificate", "Check --server (or VEXXEL_SERVER).", bdd.exitcode.REQUIREMENT)
+}
+
+priv fn placed(c: Commands, sha1: str) -> Placed needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let made: bool = !c.make.is_empty()
+    if made {
+        try { std.sys.Fs.make_dir_all(c.place)? } catch {
+            std.sys.IoError { .. } => { return Placed { place: c.place.clone(), made: false, added: false, undo: "", failed: "cannot make the folder" } }
+        }
+        let (code, said) = ran(c.make)?
+        if code != 0 { return Placed { place: c.place.clone(), made: false, added: false, undo: "", failed: said } }
+    }
+    let (found, listed) = ran(c.look)?
+    // `security` lists every authority of the name; the others are asked for this one.
+    let there: bool = found == 0 && (c.look[0] != "security" || listed.contains(sha1))
+    if there { return Placed { place: c.place.clone(), made, added: false, undo: c.undo.clone(), failed: "" } }
+    let (code, said) = ran(c.add)?
+    if code != 0 { return Placed { place: c.place.clone(), made, added: false, undo: "", failed: said } }
+    Placed { place: c.place.clone(), made, added: true, undo: c.undo.clone(), failed: "" }
+}
+
+/// The exit status of a command, and what it said.
+priv fn ran(words: Vec<str>) -> (u64, str) needs { std.sys.Process } fails { Refused } {
+    let command: std.sys.Command = std.sys.command(words[0])
+    for w in words[1..words.len()] { command.args.push(w.clone()) }
+    let out: std.sys.Output = try { std.sys.Process.run_status(command)? } catch {
+        std.sys.IoError { kind, .. } => {
+            fail refused("trust.tool-missing", "cannot run ${words[0]}: ${std.text.show(kind)}",
+                if words[0] == "certutil" { "Install certutil: libnss3-tools on Debian and Ubuntu, nss-tools on Fedora, nss on Arch." } else { "It comes with the system: check PATH." }, bdd.exitcode.REQUIREMENT)
+        }
+    }
+    let code: u64 = if out.status is .Code(n) { n.to_u64() } else { 1 }
+    (code, "${out.stdout}${out.stderr}".trim().clone())
+}
+
+/// The NSS stores under `home`: the one Chrome and Chromium share, which is made when there is
+/// none, their snap's, and one in each Firefox profile.
+priv fn nss_stores(home: str) -> Vec<(str, bool)> needs { std.sys.Fs } {
+    let out: Vec<(str, bool)> = []
+    for dir in ["$home/.pki/nssdb", "$home/.local/share/pki/nssdb", "$home/snap/chromium/current/.pki/nssdb"] {
+        if is_store(dir) { out.push((dir.clone(), false)) }
+    }
+    if out.is_empty() { out.push(("$home/.pki/nssdb", true)) }
+    for profiles in ["$home/.mozilla/firefox", "$home/.config/mozilla/firefox", "$home/snap/firefox/common/.mozilla/firefox", "$home/.var/app/org.mozilla.firefox/.mozilla/firefox"] {
+        let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(profiles)
+        if entries is .Some(all) { for one in all { if is_store("$profiles/${one.name}") { out.push(("$profiles/${one.name}", false)) } } }
+    }
+    out
+}
+
+priv fn is_store(dir: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.exists("$dir/cert9.db")) is .Ok(true) }
+
+/// What `vexxel trust --json` prints.
+@derive(std.Json)
+priv struct TrustedOut { schema: u64, ok: bool, sha256: str, names: Vec<str>, stores: Vec<Placed> }
+
+/// Trusts the server's authority, and says what was added where and how to undo it.
+priv fn trust(to: Target, json: bool) needs { Door, TrustStore, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let authority: Authority = Door.authority(to)?
+    let .Some(bytes) = certificate_bytes(authority.certificate) else { fail no_certificate() }
+    let sha256: str = std.enc.hex_str_in(std.crypto.sha256(bytes.view_of()), .Upper)
+    let stores: Vec<Placed> = TrustStore.add(authority.certificate, name_of(sha256))?
+    let failed: Vec<str> = []
+    for s in stores { if !s.failed.is_empty() { failed.push("${s.place}: ${s.failed}") } }
+    if json && failed.is_empty() {
+        std.sys.Stdio.write_out("${std.json.encode(TrustedOut { schema: 1, ok: true, sha256, names: authority.names.clone(), stores })}\n")?
+    } else if !json {
+        let under: Vec<str> = []
+        for n in authority.names { under.push("*.$n") }
+        std.sys.Stdio.write_out("${name_of(sha256)}, which signs for ${std.text.join(under, " and ")} only\nSHA-256 $sha256\n")?
+        for s in stores {
+            if s.made { std.sys.Stdio.write_out("made ${s.place}, as there was no store\n")? }
+            if s.failed.is_empty() { std.sys.Stdio.write_out("${if s.added { "added to" } else { "already there:" }} ${s.place}\n  to undo: ${s.undo}\n")? }
+        }
+        if failed.is_empty() { std.sys.Stdio.write_out("An open browser may need a restart.\n")? }
+    }
+    if !failed.is_empty() { fail refused("trust.failed", "not trusted everywhere: ${std.text.join(failed, "; ")}", "Close the browser and run vexxel trust again: what was added stays.", bdd.exitcode.FAILED) }
+}

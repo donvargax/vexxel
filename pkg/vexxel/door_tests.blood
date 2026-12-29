@@ -19,7 +19,15 @@ priv fn door_contract(server: Target, one: Vec<u8>, two: Vec<u8>) needs { Door }
     assert Door.apps(server)?.apps.is_empty()
     assert refusal(try Door.rollback(server, "hello")) == "app.unknown"
 
+    let authority: Authority = Door.authority(server)?
+    assert certificate_bytes(authority.certificate) is .Some(_)
+    assert authority.names.len() == 1 && authority.names[0] == "localhost"
+    let unkeyed: Result<Authority, Refused> = try Door.authority(without)
+    assert unkeyed is .Err(problem) && problem.rule == "key.refused"
+
     let first: Moved = Door.deploy(server, "hello", one)?
+    let addresses: Vec<str> = first.addresses.clone() ?? []
+    assert addresses.len() == 1 && addresses[0].starts_with("https://hello.localhost")
     assert first.app == "hello" && first.previous.is_empty() && !first.id.is_empty()
     assert refusal(try Door.rollback(server, "hello")) == "rollback.nothing"
 

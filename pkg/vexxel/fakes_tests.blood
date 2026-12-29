@@ -1,9 +1,12 @@
-/// The fakes of the two ports: a control door kept in memory, held to the same contract as the
-/// real one (`door_tests.blood`), and a builder of folders that exist only here.
+/// The fakes of the three ports: a control door and a certificate store kept in memory, held to the
+/// same contracts as the real ones (`door_tests.blood`, `trust_tests.blood`), and a builder of folders that exist only here.
 namespace vexxel
 
 pub const FAKE_SERVER: str = "https://127.0.0.1:8081"
 pub const FAKE_KEY: str = "the-shared-key"
+
+/// What stands for the fake server's authority: PEM, with no certificate inside.
+pub const A_CERTIFICATE: str = "-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydGlmaWNhdGU6IHRoZSBmYWtlIHNlcnZlcidz\n-----END CERTIFICATE-----\n"
 
 /// What the steps read and change behind the ports.
 pub service World {
@@ -73,7 +76,7 @@ priv fn push(state: std.sync.Shared<std.sync.Mutex<State>>, app: str, answer: st
             s.apps[at].ids.push(id.clone())
             s.apps[at].answers.push(answer.clone())
         }
-        Moved { app: app.clone(), id, previous, warning: .None, offered: .None }
+        Moved { app: app.clone(), id, previous, warning: .None, offered: .None, addresses: .Some(["https://$app.localhost/"]) }
     })
 }
 
@@ -114,7 +117,7 @@ priv fn reach(to: Target) fails { Refused } {
     }
 }
 
-pub layer FakeWorld: Door, Builder, World {
+pub layer FakeWorld: Door, Builder, TrustStore, World {
     let state: std.sync.Shared<std.sync.Mutex<State>> = new_state()
 
     fn deploy(to: Target, app: str, artifact: Vec<u8>) -> Moved fails { Refused } {
@@ -134,6 +137,21 @@ pub layer FakeWorld: Door, Builder, World {
     fn apps(to: Target) -> Apps fails { Refused } {
         reach(to)?
         listed(state)
+    }
+    fn authority(to: Target) -> Authority fails { Refused } {
+        reach(to)?
+        if std.sync.Shared.with_mutex<State, bool>(state, |mut s: State| -> bool { s.no_authority }) { fail no_authority() }
+        Authority { certificate: A_CERTIFICATE, names: ["localhost"] }
+    }
+
+    fn add(certificate: str, name: str) -> Vec<Placed> fails { Refused } {
+        if certificate_bytes(certificate) is .None { fail no_certificate() }
+        let known: bool = std.sync.Shared.with_mutex<State, bool>(state, |mut s: State| -> bool {
+            if s.trusted.contains(name) { return true }
+            s.trusted.push(name.clone())
+            false
+        })
+        [Placed { place: "the fake store", made: false, added: !known, undo: "forget \"$name\"", failed: "" }]
     }
 
     fn build(folder: str) -> Built fails { Refused } {
