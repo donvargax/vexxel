@@ -586,13 +586,15 @@ fn sc_id_live_09(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     a_live_server()?
     bdd_at = "pkg/live/features/runners.feature:36: the example is imported and \"greet\" is deployed"
     imported("greet")?
-    bdd_at = "pkg/live/features/runners.feature:37: the store's head is noted"
+    bdd_at = "pkg/live/features/runners.feature:38: the greeting is published as \"hello first, \""
+    published("hello first, ")?
+    bdd_at = "pkg/live/features/runners.feature:39: the store's head is noted"
     note_head()?
-    bdd_at = "pkg/live/features/runners.feature:38: the greeting \"hello again, \" is published while a slow try runs"
+    bdd_at = "pkg/live/features/runners.feature:40: the greeting \"hello again, \" is published while a slow try runs"
     published_during("hello again, ")?
-    bdd_at = "pkg/live/features/runners.feature:39: the slow try names the noted head"
+    bdd_at = "pkg/live/features/runners.feature:41: the slow try names the noted head"
     slow_names_noted()?
-    bdd_at = "pkg/live/features/runners.feature:40: a try of the greeting \"hello once more, \" passes"
+    bdd_at = "pkg/live/features/runners.feature:42: a try of the greeting \"hello once more, \" passes"
     try_passes("hello once more, ")?
 }
 
@@ -626,13 +628,13 @@ test "id-live-09 a write is accepted while a try runs on a runner [binary]" {
 }
 
 fn sc_id_live_10(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/live/features/runners.feature:44: a running live server with 2 runners"
+    bdd_at = "pkg/live/features/runners.feature:46: a running live server with 2 runners"
     a_live_server_with(2)?
-    bdd_at = "pkg/live/features/runners.feature:45: the example is imported and \"greet\" is deployed"
+    bdd_at = "pkg/live/features/runners.feature:47: the example is imported and \"greet\" is deployed"
     imported("greet")?
-    bdd_at = "pkg/live/features/runners.feature:46: two slow tries at once both pass and name the store's head"
+    bdd_at = "pkg/live/features/runners.feature:48: two slow tries at once both pass and name the store's head"
     two_tries()?
-    bdd_at = "pkg/live/features/runners.feature:47: the data folder has a runner 1"
+    bdd_at = "pkg/live/features/runners.feature:49: the data folder has a runner 1"
     has_runner(1)?
 }
 
@@ -666,15 +668,15 @@ test "id-live-10 two runners try at once [binary]" {
 }
 
 fn sc_id_live_11(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/live/features/runners.feature:51: a running live server"
+    bdd_at = "pkg/live/features/runners.feature:53: a running live server"
     a_live_server()?
-    bdd_at = "pkg/live/features/runners.feature:52: a try of the greeting \"goodbye, \" is refused with \"unchecked_path\""
+    bdd_at = "pkg/live/features/runners.feature:54: a try of the greeting \"goodbye, \" is refused with \"unchecked_path\""
     try_refused("goodbye, ", "unchecked_path")?
-    bdd_at = "pkg/live/features/runners.feature:53: the data folder has a runner 0"
+    bdd_at = "pkg/live/features/runners.feature:55: the data folder has a runner 0"
     has_runner(0)?
-    bdd_at = "pkg/live/features/runners.feature:54: the example is imported and \"greet\" is deployed"
+    bdd_at = "pkg/live/features/runners.feature:56: the example is imported and \"greet\" is deployed"
     imported("greet")?
-    bdd_at = "pkg/live/features/runners.feature:55: a try of the greeting \"hello again, \" passes"
+    bdd_at = "pkg/live/features/runners.feature:57: a try of the greeting \"hello again, \" passes"
     try_passes("hello again, ")?
 }
 
@@ -734,13 +736,15 @@ test "id-live-11 an import starts a runner over [binary]" {
 }
 
 fn sc_id_live_12(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/live/features/runners.feature:59: a running live server"
+    bdd_at = "pkg/live/features/runners.feature:61: a running live server"
     a_live_server()?
-    bdd_at = "pkg/live/features/runners.feature:60: the example is imported and \"greet\" is deployed"
+    bdd_at = "pkg/live/features/runners.feature:62: the example is imported and \"greet\" is deployed"
     imported("greet")?
-    bdd_at = "pkg/live/features/runners.feature:61: the example is imported again and the greeting \"hello again, \" is published while a slow try runs"
+    bdd_at = "pkg/live/features/runners.feature:63: the greeting is published as \"hello first, \""
+    published("hello first, ")?
+    bdd_at = "pkg/live/features/runners.feature:64: the example is imported again and the greeting \"hello again, \" is published while a slow try runs"
     reimported_during("hello again, ")?
-    bdd_at = "pkg/live/features/runners.feature:62: a try of the greeting \"hello once more, \" passes"
+    bdd_at = "pkg/live/features/runners.feature:65: a try of the greeting \"hello once more, \" passes"
     try_passes("hello once more, ")?
 }
 

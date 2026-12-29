@@ -34,6 +34,8 @@ Feature: Trying a change on a runner
   Scenario: a write is accepted while a try runs on a runner
     Given a running live server
     And the example is imported and "greet" is deployed
+    # The writer's first check is its cold one, which can outlast a try on a busy machine.
+    And the greeting is published as "hello first, "
     When the store's head is noted
     Then the greeting "hello again, " is published while a slow try runs
     And the slow try names the noted head
@@ -58,5 +60,6 @@ Feature: Trying a change on a runner
   Scenario: a write after an import made during a try reaches that try's runner
     Given a running live server
     And the example is imported and "greet" is deployed
+    And the greeting is published as "hello first, "
     When the example is imported again and the greeting "hello again, " is published while a slow try runs
     Then a try of the greeting "hello once more, " passes
