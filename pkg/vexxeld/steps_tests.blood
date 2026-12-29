@@ -26,10 +26,14 @@ pub service Driver {
     fn kept(name: str) -> str
     fn start_with_certificate() fails { bdd.Failed }
     fn restart() fails { bdd.Failed }
+    /// Asks the server to stop, with SIGTERM; whether its process is gone within 10 seconds.
+    fn stops() -> bool fails { bdd.Failed }
     /// Whether the control door answers a request made in plain HTTP.
     fn answers_plain_http() -> bool fails { bdd.Failed }
     /// Whether the process the last start made is still the one answering.
     fn same_server() -> bool fails { bdd.Failed }
+    /// The public door's port, for a step that holds several connections at once.
+    fn public_port() -> u64 fails { bdd.Failed }
     /// The fingerprint the last start printed, and that of the certificate it should serve.
     fn printed_fingerprint() -> str fails { bdd.Failed }
     fn expected_fingerprint() -> str fails { bdd.Failed }
@@ -528,7 +532,9 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
 
     fn start_with_certificate() fails { bdd.Failed } { only_binary()? }
     fn restart() fails { bdd.Failed } { only_binary()? }
+    fn stops() -> bool fails { bdd.Failed } { only_binary()?; false }
     fn same_server() -> bool fails { bdd.Failed } { only_binary()?; false }
+    fn public_port() -> u64 fails { bdd.Failed } { only_binary()?; 0 }
 
     fn answers_plain_http() -> bool fails { bdd.Failed } {
         only_binary()?
@@ -762,6 +768,18 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
         start_server(run, bin, root, limits_text(limits))?
     }
 
+    fn stops() -> bool fails { bdd.Failed } {
+        let now: Running = running(run)
+        try {
+            std.sys.Process.kill(now.server, 15)?
+            for _ in 0..100 {
+                if !std.sys.Fs.exists("/proc/${now.server}/cmdline")? || std.sys.Fs.read("/proc/${now.server}/cmdline")?.is_empty() { return true }
+                std.sys.Clock.sleep(std.time.millis(100))
+            }
+            false
+        } catch { _ => { fail bdd.Failed { msg: "cannot stop the server" } } }
+    }
+
     fn restart() fails { bdd.Failed } {
         let now: Running = running(run)
         try {
@@ -814,6 +832,13 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
 
     fn keep(name: str, value: str) { put_kept(notes, name, value) }
     fn kept(name: str) -> str { get_kept(notes, name) }
+
+    fn public_port() -> u64 fails { bdd.Failed } {
+        let parts: Vec<str> = running(run).public_url.split(":")
+        try { std.num.parse_u64(parts[parts.len() - 1])? } catch {
+            std.Malformed { .. } | std.Overflow => { fail bdd.Failed { msg: "the public door has no port" } },
+        }
+    }
 
     fn same_server() -> bool fails { bdd.Failed } {
         let now: Running = running(run)
@@ -920,27 +945,35 @@ pub layer FakeCompiler: apps.NativeCompiler needs { std.sys.Fs } {
     }
 }
 
+/// What the fake host's app answers.
+priv fn faked(library: str, request: [u8]) -> apps.Reply needs { std.sys.Fs } {
+    let says: str = ""
+    try {
+        for line in std.sys.Fs.read_text(library)?.split("\n") {
+            if line.starts_with("// says ") { says = line["// says ".len()..line.len()].clone() }
+        }
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } => { return apps.no_reply("no library") } }
+    let words: Vec<str> = std.text.from_utf8_lossy(request).split(" ")
+    let asked: str = if words.len() > 1 { words[1].clone() } else { "" }
+    if asked == "/boom" { return apps.no_reply("the app's code trapped") }
+    if asked == "/echo" {
+        let at: u64 = 0
+        while at + 4 <= request.len() && std.text.from_utf8_lossy(request[at..at + 4]) != "\r\n\r\n" { at += 1 }
+        return apps.Reply { status: 200, head: "", body: request[at + 4..request.len()].to_vec(), fault: "" }
+    }
+    let name: str = if asked.starts_with("/") { asked[1..asked.len()].clone() } else { asked }
+    apps.Reply { status: 200, head: "Content-Type: text/plain\r\n", body: std.bytes.of_str("$says $name"), fault: "" }
+}
+
 /// Stands in for where libraries run: it answers what the library it is routed to says and the
 /// path it was asked, and traps on `/boom` as the real app of these scenarios does.
 pub layer FakeHost: apps.NativeHost needs { std.sys.Fs } {
-    fn call(library: str, _folder: str, request: [u8]) -> apps.Reply {
-        let says: str = ""
-        try {
-            for line in std.sys.Fs.read_text(library)?.split("\n") {
-                if line.starts_with("// says ") { says = line["// says ".len()..line.len()].clone() }
-            }
-        } catch { std.sys.IoError { .. } | std.Malformed { .. } => { return apps.no_reply("no library") } }
-        let words: Vec<str> = std.text.from_utf8_lossy(request).split(" ")
-        let asked: str = if words.len() > 1 { words[1].clone() } else { "" }
-        if asked == "/boom" { return apps.no_reply("the app's code trapped") }
-        if asked == "/echo" {
-            let at: u64 = 0
-            while at + 4 <= request.len() && std.text.from_utf8_lossy(request[at..at + 4]) != "\r\n\r\n" { at += 1 }
-            return apps.Reply { status: 200, head: "", body: request[at + 4..request.len()].to_vec(), fault: "" }
-        }
-        let name: str = if asked.starts_with("/") { asked[1..asked.len()].clone() } else { asked }
-        apps.Reply { status: 200, head: "Content-Type: text/plain\r\n", body: std.bytes.of_str("$says $name"), fault: "" }
+    // The fake's apps never wait, so a request ends where it starts.
+    fn start(_lane: u64, _ticket: u64, library: str, folder: str, request: [u8]) -> apps.Turn {
+        apps.Turn.Done(faked(library, request))
     }
+
+    fn call(library: str, _folder: str, request: [u8]) -> apps.Reply { faked(library, request) }
 }
 
 priv const NATIVE_PACKAGE: str = r###"Package {
@@ -1298,6 +1331,512 @@ pub fn native_unloaded(app: str) needs { Driver } fails { bdd.Failed } {
     let script: str = "namespace demo.tool\n\nfn main() -> u8 { this does not parse\n"
     let module: str = "${std.text.from_utf8_lossy(native_module(package, source).view_of())}//vexxel:file ${script.len()} scripts/tool.blood\n$script\n"
     deploys(app, std.bytes.of_str(module))?
+}
+
+/// A native app whose routes wait, all but `/ordinary` on a worker pool of one.
+priv const NATIVE_WAITS: str = r###"namespace demo.web
+
+/// Every route but `/ordinary` is planned for a worker.
+pub layer Api: http.Exchange needs { std.tasks.Tasks, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/ordinary", 0)?
+        b.add_with_plan(.Get, "/socket", 1, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/sleep", 2, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/scoped", 3, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/parent", 4, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/cancel", 5, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/fast", 6, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/locked", 7, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/note", 8, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/sync", 9, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/starts", 10, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/permit", 11, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/permitted", 12, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/signals", 13, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/flight", 14, .Worker { max_bytes: .None })?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        try { std.tasks.sleep(std.time.millis(1500))? } catch { std.tasks.Cancelled => {} }
+        http.Outcome.Reply(http.Response.text(200u16, "ordinary done"))
+    }
+}
+
+pub layer Worker(noted: str, flights: std.sync.Shared<std.sync.SingleFlight<u64, u64, u64>>): http.WorkerHandler needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    let asked: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let notes: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(Vec.new<str>())
+    let permit: std.sync.Semaphore = std.sync.Semaphore.new(1u64)
+    let signal: std.sync.Semaphore = std.sync.Semaphore.new(0u64)
+    let fast: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let began: u64 = std.sys.Clock.now()
+        let said: str = ""
+        if meta.route_id == 1u32 {
+            said = held_byte(asked_port(req.header("x-port") ?? ""))
+        } else if meta.route_id == 2u32 {
+            try {
+                std.tasks.sleep(std.time.millis(3000))?
+                said = "slept"
+            } catch { std.tasks.Cancelled => { said = "cancelled" } }
+        } else if meta.route_id == 3u32 {
+            scope {
+                let tok: std.tasks.CancelToken = std.tasks.scope_token()
+                let seen: u64 = asked.load(.SeqCst)
+                let over: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+                // Cancels this scope from another thread once `/cancel` has been asked for.
+                let watcher = fork {
+                    while over.load(.SeqCst) == 0u64 {
+                        if asked.load(.SeqCst) != seen {
+                            tok.cancel()
+                            break
+                        }
+                        std.sys.Clock.sleep(std.time.millis(5))
+                    }
+                }
+                try {
+                    std.tasks.sleep(std.time.millis(3000))?
+                    said = "slept"
+                } catch { std.tasks.Cancelled => { said = "cancelled" } }
+                over.store(1u64, .SeqCst)
+                std.tasks.Task.join_ok<()>(move watcher)
+            }
+        } else if meta.route_id == 4u32 {
+            scope {
+                let tok: std.tasks.CancelToken = std.tasks.scope_token()
+                let seen: u64 = asked.load(.SeqCst)
+                let over: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+                // Cancels this scope from another thread once `/cancel` has been asked for.
+                let watcher = fork {
+                    while over.load(.SeqCst) == 0u64 {
+                        if asked.load(.SeqCst) != seen {
+                            tok.cancel()
+                            break
+                        }
+                        std.sys.Clock.sleep(std.time.millis(5))
+                    }
+                }
+                scope {
+                    try {
+                        std.tasks.sleep(std.time.millis(3000))?
+                        said = "slept"
+                    } catch { std.tasks.Cancelled => { said = "cancelled" } }
+                }
+                over.store(1u64, .SeqCst)
+                std.tasks.Task.join_ok<()>(move watcher)
+            }
+        } else if meta.route_id == 5u32 {
+            let _ = asked.fetch_add(1u64, .SeqCst)
+            said = "cancel sent"
+        } else if meta.route_id == 7u32 {
+            notes.with { mut v =>
+                try { std.tasks.sleep(std.time.millis(1500))? } catch { std.tasks.Cancelled => {} }
+                v.push("locked")
+            }
+            said = "locked done"
+        } else if meta.route_id == 8u32 {
+            let n: u64 = notes.with { mut v =>
+                v.push("note")
+                v.len()
+            }
+            said = "note $n"
+        } else if meta.route_id == 9u32 {
+            // Each pass opens the same file again, so its descriptor number is used over.
+            said = "${flushed("/tmp/vexxel-flush-data", .Stable)} ${flushed("/tmp/vexxel-flush-data", .Ordered)} ${flushed("/dev/null", .Stable)} ${flushed("/dev/null", .Ordered)} ${flushed("/tmp/vexxel-flush-data", .Stable)}"
+        } else if meta.route_id == 10u32 {
+            said = "starts $noted"
+        } else if meta.route_id == 11u32 {
+            permit.acquire(1u64)
+            try { std.tasks.sleep(std.time.millis(1500))? } catch { std.tasks.Cancelled => {} }
+            permit.release(1u64)
+            said = "permit done"
+        } else if meta.route_id == 14u32 {
+            // One flight for one key: its leader sleeps, and a follower would wait on the thread.
+            let _ = std.sync.Shared.with<std.sync.SingleFlight<u64, u64, u64>, Result<u64, u64>>(flights, |f: std.sync.SingleFlight<u64, u64, u64>| {
+                try {
+                    f.run_cloned(1u64, || -> Result<u64, u64> {
+                        try { std.tasks.sleep(std.time.millis(1500))? } catch { std.tasks.Cancelled => {} }
+                        Result<u64, u64>.Ok(1u64)
+                    })?
+                } catch { std.tasks.Cancelled => Result<u64, u64>.Err(1u64) }
+            })
+            said = "flight done"
+        } else if meta.route_id == 13u32 {
+            // One permit taken, another semaphore given one: it still holds the first.
+            permit.acquire(1u64)
+            signal.release(1u64)
+            try { std.tasks.sleep(std.time.millis(1500))? } catch { std.tasks.Cancelled => {} }
+            permit.release(1u64)
+            said = "permit done"
+        } else if meta.route_id == 12u32 {
+            permit.with_permit(1u64, || {
+                try { std.tasks.sleep(std.time.millis(1500))? } catch { std.tasks.Cancelled => {} }
+            })
+            said = "permit done"
+        } else {
+            said = "fast ${fast.fetch_add(1u64, .SeqCst)}"
+        }
+        http.Outcome.Reply(http.Response.text(201u16, "${thread()} $said ${(std.sys.Clock.now() - began) / 1000000}"))
+    }
+}
+
+/// The operating system's number for the thread running this.
+priv fn thread() -> str needs { std.sys.Fs } {
+    try { "tid=${std.sys.Fs.read_text("/proc/thread-self/stat")?.split(" ")[0]}" } catch { std.sys.IoError { .. } | std.Malformed { .. } => "tid=?" }
+}
+
+priv fn flushed(path: str, mode: std.os.SyncMode) -> str needs { std.sys.Fs } {
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, .ReadWriteCreate)?
+        let said: str = try {
+            std.sys.Fs.write_all(fd, std.bytes.of_str("x").view_of())?
+            std.sys.Fs.sync(fd, mode)?
+            "ok"
+        } catch { std.sys.IoError { .. } => "error" }
+        std.sys.Fs.close(move fd)?
+        said
+    } catch { std.sys.IoError { .. } => "no-file" }
+}
+
+priv fn asked_port(text: str) -> u16 {
+    let port: u64 = 0
+    for i in 0u64..text.len() {
+        let b: u8 = text.byte(i)
+        if b >= '0' && b <= '9' { port = port * 10 + (b - '0').to_u64() }
+    }
+    port.to_u16()
+}
+
+/// Notes one more `x` for each time `main` is entered, and gives what is noted. Only `main` reads
+/// relative paths from the app's folder.
+priv fn note_start() -> str needs { std.sys.Fs } {
+    let had: str = try { std.sys.Fs.read_text("starts")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+    try { std.sys.Fs.write("starts", std.bytes.of_str("${had}x"))? } catch { std.sys.IoError { .. } => { return "?" } }
+    "${had}x"
+}
+
+priv fn held_byte(port: u16) -> str needs { std.sys.Net } {
+    try {
+        let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?
+        let got: std.bytes.Bytes = std.bytes.Bytes.new()
+        let n: u64 = try { std.sys.Net.recv_upto(fd, mut got, 16)? } catch { std.sys.IoError { .. } => 0u64 }
+        std.sys.Net.close_quiet(move fd)
+        "socket got $n"
+    } catch { std.sys.IoError { .. } => "no socket" }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let noted: str = note_start()
+        let flights = std.sync.Shared.new(std.sync.SingleFlight.new<u64, u64, u64>())
+        defer std.sync.Shared.release_with(move flights) { move v => std.sync.SingleFlight.release<u64, u64, u64>(move v) }
+        provide { std.tasks.PoolTasks, Worker(noted, flights) } {
+            try {
+                let pool: http.WorkerPool = http.WorkerPool.new(http.WorkerConfig { workers: 1 })?
+                defer pool.release()
+                let (server, door) = http.BoundServer.bind(http.ServerConfig { port: 18191 })?
+                defer door.release()
+                provide { http.SseHub.None } {
+                    scope {
+                        let workers = fork { pool.run() }
+                        defer pool.close()
+                        provide { http.WorkerLane.FromPool(pool), Api, http.Ticker.None, http.PipeLane.None } {
+                            try { server.run()? } catch { _ => std.sys.Stdio.eprintln("serving failed") }
+                        }
+                        pool.close()
+                        std.tasks.Task.join_ok<()>(move workers)
+                        std.sys.Stdio.eprintln("app ended cleanly")
+                    }
+                }
+                0u8
+            } catch { _ => 1u8 }
+        }
+    }
+}
+"###
+
+/// @step a native app whose worker routes wait is deployed to {string}
+pub fn native_waiting(app: str) needs { Driver } fails { bdd.Failed } {
+    deploys(app, native_module(NATIVE_PACKAGE, NATIVE_WAITS))?
+    Driver.keep("thread", "")
+}
+
+/// A request on a connection of its own, sent and not yet read, with `header` when it has one.
+priv fn begun_get(port: u64, path: str, header: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port.to_u16()), .None)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str("GET $path HTTP/1.1\r\nHost: x\r\nConnection: close\r\n$header\r\n").view_of())?
+    std.sys.Net.set_nonblocking(fd, true)?
+    move fd
+}
+
+/// Reads what `fd` has onto `into`; whether the other end has closed.
+priv fn read_more(fd: std.os.Fd, mut into: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+    try { std.sys.Net.recv_upto(fd, mut into, 65536)? == 0 } catch { std.sys.IoError { .. } => false }
+}
+
+/// The whole reply on `fd`, status line and body, within `millis`.
+priv fn reply_within(move fd: std.os.Fd, millis: u64) -> str needs { std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let got: std.bytes.Bytes = std.bytes.Bytes.new()
+    let until: u64 = std.sys.Clock.now() + millis * 1000000
+    let ended: bool = false
+    while !ended && std.sys.Clock.now() < until {
+        ended = read_more(fd, mut got)
+        if !ended { std.sys.Clock.sleep(std.time.millis(2)) }
+    }
+    std.sys.Net.close_quiet(move fd)
+    if !ended { fail bdd.Failed { msg: "no reply within $millis ms" } }
+    let text: str = std.text.from_utf8_lossy(got.view_of())
+    let parts: Vec<str> = text.split("\r\n\r\n")
+    if parts.len() < 2 { fail bdd.Failed { msg: "not a reply: $text" } }
+    "${parts[0].split("\r\n")[0]} | ${parts[1]}"
+}
+
+/// Whether nothing of a reply has arrived on `fd`.
+priv fn silent(fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    let got: std.bytes.Bytes = std.bytes.Bytes.new()
+    let _ = read_more(fd, mut got)
+    got.len() == 0
+}
+
+priv fn sent(path: str, header: str) -> std.os.Fd needs { Driver, std.sys.Net } fails { bdd.Failed } {
+    let port: u64 = Driver.public_port()?
+    try { begun_get(port, path, header)? } catch { std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot send $path" } } }
+}
+
+/// The body of the worker's answer to `path`, which must be 201 and from the same thread as every
+/// worker answer before it.
+priv fn worker_said(move fd: std.os.Fd, path: str) -> str needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let got: str = reply_within(move fd, 20000)?
+    bdd.expect_contains("reply of $path", got, "201")?
+    let words: Vec<str> = got.split(" | ")[1].split(" ")
+    let thread: str = words[0].clone()
+    bdd.expect_contains("the thread that answered $path", thread, "tid=")?
+    if Driver.kept("thread").is_empty() { Driver.keep("thread", thread) }
+    bdd.expect_eq("the thread that answered $path", thread, Driver.kept("thread"))?
+    got.split(" | ")[1].clone()
+}
+
+priv fn quick(app: str, route: str) -> str needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    worker_said(sent("/$app/$route", "")?, "/$app/$route")?
+}
+
+/// The number a worker's answer ends with: the milliseconds its handler took.
+priv fn took(said: str) -> u64 fails { bdd.Failed } {
+    let words: Vec<str> = said.split(" ")
+    try { std.num.parse_u64(words[words.len() - 1])? } catch {
+        std.Malformed { .. } | std.Overflow => { fail bdd.Failed { msg: "no time in: $said" } },
+    }
+}
+
+/// A port to hold a byte on, and the listener on it.
+priv fn holding() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+    errdefer std.sys.Net.close_quiet(move fd)
+    let port: u16 = std.sys.Net.local_port(fd)?
+    (move fd, port)
+}
+
+// A request in flight is a linear connection, so these steps note what they see and judge it
+// after they have read every reply.
+
+/// What a worker answered to `route`, or why it did not.
+priv fn seen(app: str, route: str) -> str needs { Driver, std.sys.Net, std.sys.Clock } {
+    try { quick(app, route)? } catch { bdd.Failed { msg } => msg }
+}
+
+/// A second request sent while `first` is in flight, which it closes if the send fails.
+priv fn also_sent(move first: std.os.Fd, path: str) -> (std.os.Fd, std.os.Fd) needs { Driver, std.sys.Net } fails { bdd.Failed } {
+    try {
+        let second: std.os.Fd = sent(path, "")?
+        (move first, move second)
+    } catch {
+        bdd.Failed { msg } => {
+            std.sys.Net.close_quiet(move first)
+            fail bdd.Failed { msg }
+        },
+    }
+}
+
+/// The connection the app opens to `listener`, closing the request `slow` if it opens none.
+priv fn connected(listener: std.os.Fd, move slow: std.os.Fd) -> (std.os.Fd, std.os.Fd) needs { std.sys.Net } fails { bdd.Failed } {
+    try {
+        let held: std.os.Fd = std.sys.Net.accept(listener)?
+        (move slow, move held)
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Net.close_quiet(move slow)
+            fail bdd.Failed { msg: "the app did not connect" }
+        },
+    }
+}
+
+/// Whether the byte reached the app.
+priv fn byte_sent(held: std.os.Fd) -> bool needs { std.sys.Net } {
+    try {
+        std.sys.Net.send(held, std.bytes.of_str("x").view_of())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// @step {string} answers a second request while the first waits for a byte it holds
+pub fn answers_during_socket_wait(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let (listener, port) = try { holding()? } catch {
+        std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot listen" } },
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    // The app connects once its handler runs; its wait for the byte is what holds it.
+    let (slow, held) = connected(listener, sent("/$app/socket", "x-port: $port\r\n")?)?
+    defer std.sys.Net.close_quiet(move held)
+    std.sys.Clock.sleep(std.time.millis(200))
+    let second: str = seen(app, "fast")
+    let waiting: bool = silent(slow)
+    let byte: bool = byte_sent(held)
+    let first: str = worker_said(move slow, "/$app/socket")?
+    bdd.expect_contains("the second answer, before the byte is sent", second, "fast")?
+    bdd.expect_eq("the first still waited", waiting, true)?
+    bdd.expect_eq("the byte was sent", byte, true)?
+    bdd.expect_contains("the first answer", first, "socket got 1")?
+}
+
+/// @step {string} answers a second request while the first sleeps its whole time
+pub fn answers_during_sleep(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let slow: std.os.Fd = sent("/$app/sleep", "")?
+    std.sys.Clock.sleep(std.time.millis(500))
+    let second: str = seen(app, "fast")
+    let waiting: bool = silent(slow)
+    let first: str = worker_said(move slow, "/$app/sleep")?
+    bdd.expect_contains("the second answer", second, "fast")?
+    bdd.expect_eq("the first still slept", waiting, true)?
+    bdd.expect_contains("the first answer", first, "slept")?
+    bdd.expect_eq("it slept its 3000 ms ($first)", took(first)? >= 3000, true)?
+}
+
+/// Sleeps on `route` under a scope, cancels after a second request, and expects `Cancelled`
+/// before the sleep's deadline; then nothing more, and the app still answers after the deadline.
+priv fn cancels(app: str, route: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let slow: std.os.Fd = sent("/$app/$route", "")?
+    std.sys.Clock.sleep(std.time.millis(500))
+    let second: str = seen(app, "fast")
+    let waiting: bool = silent(slow)
+    let cancel: str = seen(app, "cancel")
+    // `reply_within` reads to the end of the connection: one reply, then closed.
+    let first: str = worker_said(move slow, "/$app/$route")?
+    bdd.expect_contains("the second answer", second, "fast")?
+    bdd.expect_eq("the first still slept", waiting, true)?
+    bdd.expect_contains("the cancel", cancel, "cancel sent")?
+    bdd.expect_contains("the first answer", first, "cancelled")?
+    bdd.expect_eq("before its deadline ($first)", took(first)? < 3000, true)?
+    std.sys.Clock.sleep(std.time.millis(3200))
+    bdd.expect_contains("after the old deadline", quick(app, "fast")?, "fast")?
+}
+
+/// @step {string} ends a sleep with Cancelled, once, when its scope is cancelled
+pub fn cancels_in_scope(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } { cancels(app, "scoped")? }
+
+/// @step {string} ends a sleep with Cancelled, once, when a parent scope is cancelled
+pub fn cancels_in_parent(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } { cancels(app, "parent")? }
+
+/// @step {string} takes no request of its own while one waits holding a mutex, and {string} still answers
+pub fn mutex_holds_app(app: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let first: std.os.Fd = sent("/$app/locked", "")?
+    std.sys.Clock.sleep(std.time.millis(400))
+    let (locked, note) = also_sent(move first, "/$app/note")?
+    std.sys.Clock.sleep(std.time.millis(200))
+    let neighbour: bool = try {
+        answers("/$other/bo", 200, "hi bo")?
+        true
+    } catch { bdd.Failed { .. } => false }
+    let holding_on: bool = silent(locked)
+    let held_back: bool = silent(note)
+    let holder: str = seen_on(move locked, "/$app/locked")
+    // Two notes: the holder's came first.
+    let after: str = worker_said(move note, "/$app/note")?
+    bdd.expect_eq("$other answered meanwhile", neighbour, true)?
+    bdd.expect_eq("the holder still waited", holding_on, true)?
+    bdd.expect_eq("the second request of the app still waited", held_back, true)?
+    bdd.expect_contains("the holder's answer", holder, "locked done")?
+    bdd.expect_contains("the answer after it", after, "note 2")?
+}
+
+priv fn seen_on(move fd: std.os.Fd, path: str) -> str needs { Driver, std.sys.Net, std.sys.Clock } {
+    try { worker_said(move fd, path)? } catch { bdd.Failed { msg } => msg }
+}
+
+/// Sends `first`, which holds something of the app's while it sleeps, then `second`, which wants it.
+/// Blood waits for it on the thread, so the second must not start before the first is done. Both
+/// answer `done`.
+priv fn held_in_turn(app: str, first: str, second: str, done: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let holding: std.os.Fd = sent("/$app/$first", "")?
+    std.sys.Clock.sleep(std.time.millis(400))
+    let (holder, wanting) = also_sent(move holding, "/$app/$second")?
+    std.sys.Clock.sleep(std.time.millis(200))
+    let neighbour: bool = try {
+        answers("/$other/bo", 200, "hi bo")?
+        true
+    } catch { bdd.Failed { .. } => false }
+    let held_back: bool = silent(wanting)
+    let held: str = seen_on(move holder, "/$app/$first")
+    let after: str = seen_on(move wanting, "/$app/$second")
+    bdd.expect_eq("$other answered meanwhile", neighbour, true)?
+    bdd.expect_eq("the second request of the app still waited", held_back, true)?
+    bdd.expect_contains("the holder's answer", held, done)?
+    bdd.expect_contains("the answer after it", after, done)?
+}
+
+/// @step {string} answers a request wanting a held permit after its holder, and {string} still answers
+pub fn permit_holds_app(app: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    held_in_turn(app, "permit", "permitted", "permit done", other)?
+    held_in_turn(app, "permitted", "permit", "permit done", other)?
+    // Giving a permit to a second semaphore does not give back the first one's.
+    held_in_turn(app, "signals", "permit", "permit done", other)?
+}
+
+/// Asks the server to stop while `route` holds something of the app's and a second request for it
+/// waits.
+priv fn stops_with(app: str, route: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let holding: std.os.Fd = sent("/$app/$route", "")?
+    std.sys.Clock.sleep(std.time.millis(400))
+    let (holder, wanting) = also_sent(move holding, "/$app/$route")?
+    std.sys.Clock.sleep(std.time.millis(100))
+    let stopped: bool = try { Driver.stops()? } catch { bdd.Failed { .. } => false }
+    std.sys.Net.close_quiet(move holder)
+    std.sys.Net.close_quiet(move wanting)
+    bdd.expect_eq("the server stopped", stopped, true)?
+}
+
+/// @step the server stops when asked, while a request of {string} holds a permit
+pub fn stops_while_held(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } { stops_with(app, "permit")? }
+
+/// @step the server stops when asked, while a request of {string} leads a flight
+pub fn stops_while_leading(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } { stops_with(app, "flight")? }
+
+/// @step {string} answers two requests for one key in turn, and {string} still answers
+pub fn flight_holds_app(app: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    held_in_turn(app, "flight", "flight", "flight done", other)?
+}
+
+/// @step {string} flushes a file both ways and is told when a flush fails
+pub fn flushes(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    bdd.expect_contains("flushes", quick(app, "sync")?, "ok ok error error ok")?
+}
+
+/// @step {string} keeps an ordinary route's requests one at a time
+pub fn ordinary_is_serial(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let first: std.os.Fd = sent("/$app/ordinary", "")?
+    std.sys.Clock.sleep(std.time.millis(400))
+    let (slow, fast) = also_sent(move first, "/$app/fast")?
+    std.sys.Clock.sleep(std.time.millis(300))
+    let held_back: bool = silent(fast)
+    let ordinary: str = try { reply_within(move slow, 20000)? } catch { bdd.Failed { msg } => msg }
+    let _ = worker_said(move fast, "/$app/fast")?
+    bdd.expect_eq("the second waited for the ordinary one", held_back, true)?
+    bdd.expect_contains("the ordinary answer", ordinary, "ordinary done")?
+}
+
+/// @step {string} was started once for all of these
+pub fn started_once(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    bdd.expect_contains("starts", quick(app, "starts")?, "starts x ")?
 }
 
 /// @step {string} crashes {string}, which is then held for {int} seconds

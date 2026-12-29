@@ -83,10 +83,10 @@ priv fn send_waiting(port: u64, mut waiting: Vec<std.os.Fd>) needs { std.sys.Net
 @tag("smoke")
 @tag("linux")
 test "the public door answers every request, however many are waiting" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe } {
         provide { std.sys.MemFs } {
             let stop = std.sync.WaitFlag.new()
-            provide { Answers, Held, apps.Meters, Counters } {
+            provide { Answers, Held, apps.Meters, Counters, apps.LoadedHost } {
                 try {
                     // The app's own slots are not what is tested here.
                     let site: Site = Site { data: "/data", limits: apps.parse_limits("{\"default\":{\"slots\":1000}}")? }

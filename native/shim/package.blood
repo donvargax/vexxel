@@ -2,5 +2,5 @@
 /// before any app.
 Package {
     name: "vexxel-shim"
-    ffi: Ffi { symbols: ["blood_sm_*", "fsync", "pthread_getspecific", "ppoll", "clock_nanosleep", "setcontext", "sigaction"] }
+    ffi: Ffi { symbols: ["blood_sm_*", "fsync", "fdatasync", "dup", "write", "malloc", "memcpy", "clock_gettime", "__errno_location", "pthread_getspecific", "ppoll", "clock_nanosleep", "setcontext", "sigaction"] }
 }
