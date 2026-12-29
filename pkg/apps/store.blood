@@ -160,9 +160,16 @@ pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switc
     if most is .Some(most) {
         if module.len() > most { return .Err(refusal("module.too-large", 413, "the module is over ${most} bytes ($what)")) }
     }
-    if Runner.check(app, module) is .Some(why) { return .Err(refusal("module.invalid", 400, why)) }
     let id: str = hex(module)
     let all: str = "${app_dir(data, app)}/deployments"
+    let path: str = module_path(data, app, id, is_native(module))
+    // Before the check: a native app's builds it, and a refused version is to leave nothing. A
+    // version already kept is deployed again.
+    if !std.sys.Fs.exists(path)? && std.sys.Fs.exists(all)? && std.sys.Fs.list(all)?.len() >= limits.max_deployments {
+        audit(data, app, "deploy refused=deploy.limit")?
+        return .Err(refusal("deploy.limit", 409, "the app already keeps ${limits.max_deployments} deployments"))
+    }
+    if Runner.check(app, module) is .Some(why) { return .Err(refusal("module.invalid", 400, why)) }
     std.sys.Fs.make_dir_all(all)?
     std.sys.Fs.make_dir_all(kv_dir(data, app))?
     let want: Option<Schema> = .None
@@ -175,14 +182,7 @@ pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switc
             },
         }
     }
-    let path: str = module_path(data, app, id, is_native(module))
-    if !std.sys.Fs.exists(path)? {
-        if std.sys.Fs.list(all)?.len() >= limits.max_deployments {
-            audit(data, app, "deploy refused=deploy.limit")?
-            return .Err(refusal("deploy.limit", 409, "the app already keeps ${limits.max_deployments} deployments"))
-        }
-        std.sys.Fs.write(path, module.to_vec())?
-    }
+    if !std.sys.Fs.exists(path)? { std.sys.Fs.write(path, module.to_vec())? }
     close_app(app)
     defer Gate.open(app)
     let built: str = Runner.warning(app, module)
