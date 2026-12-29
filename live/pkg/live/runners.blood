@@ -68,9 +68,10 @@ pub fn take_seed(book: std.sync.Shared<std.sync.Mutex<Book>>, run: str) needs { 
     copy_tree("$run/store", to)?
     std.sync.Shared.with_mutex<Book, ()>(book, |mut b: Book| -> () {
         b.seed = next
-        // The seed holds them.
+        // The seed holds them. A held runner keeps its place, to be told of what comes after.
         for i in 0..b.free.len() { b.free[i].pending = [] }
-        b.away = Map.new<u64, Vec<Write>>()
+        let held: Vec<u64> = [k for k in b.away.keys_view()]
+        for n in held { b.away.insert(n, []) }
     })
 }
 
