@@ -133,9 +133,11 @@ wait for them. In the container, add it to the image's arguments: `docker run ..
 
 ## Who can do what
 
-**The shared key now also runs code on the server itself.** A pushed app only ever runs inside
-the Wasm sandbox. Here, `try` builds and runs the named tests as ordinary native programs on the
-server, and `import` reads any folder the server can read. Whoever holds the key can do anything the server's user can.
+**The shared key now also runs code on the server itself.** A pushed app runs inside the Wasm
+sandbox, unless it is a [native app](../README.md#native-apps): one deployed with
+`vexxel deploy --native` runs inside the server's process. Here, `try` builds and runs the named
+tests as ordinary native programs on the server, and `import` reads any folder the server can read.
+Whoever holds the key can do anything the server's user can.
 
 ## Tests
 
