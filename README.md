@@ -406,6 +406,11 @@ for a whole request to arrive or for a reply to leave, so a connection that says
 open. A door holds at most 10,000 connections and gives a TLS handshake 10 s. A request head is
 at most 8 KiB with 32 header lines (Blood's defaults).
 
+On the public door, requests waiting for one of the 4 to finish have no limit on their number. A
+request whose client has gone still waits, still holds its memory and still runs, so more may be
+waiting than the door has connections. A small waiting request cost about 5 KB in one measurement;
+a waiting body costs its size.
+
 ### Native apps
 
 **For a real app, use a native app.** Until after the first release, the public door gives a Wasm
