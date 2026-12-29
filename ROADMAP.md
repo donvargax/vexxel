@@ -67,3 +67,35 @@ is built, and its limits, are in the [README](README.md#what-works-today).
 - **Liveness and readiness checks for apps.** A liveness check would tell the server when to
   restart a stuck app. A readiness check would tell it when to send the app traffic. How to check a
   busy app without mistaking it for a stuck one is open.
+
+## Next
+
+- **Progressive delivery.** Send a share of an app's traffic to a new version, then promote it or
+  roll it back on what the telemetry shows.
+- **Synthetic tests, the check for that rollout.** An app ships its scenarios
+  ([blood-bdd](https://github.com/donvargax/blood-bdd) built in, other kinds of test possible). The
+  server runs them after each deploy and on a schedule, and they decide the rollout.
+
+## Later
+
+- **Source view.** Show an app's code on the dashboard, with revisions and syntax highlighting,
+  after the first release.
+- **Dashboard as an app.** Host the dashboard on Vexxel like any other app.
+- **Resources declared by an app.** An app says in code what it needs from a provider, such as a
+  database or a bucket, and the server creates it, the way Alchemy does for TypeScript.
+- **Settings and secrets.** Give each app its own, in place of the server's environment, which every
+  native app can read.
+- **Backups.** Back up and restore an app's data.
+- **Scheduled work.** Cron and background jobs.
+- **An MCP server.** Agents without a shell could deploy, list and roll back apps, read logs and
+  traces, and use live import, try and publish through MCP tools.
+
+## Experiments
+
+- **Devour as an app.** Have the server host Devour, the telemetry store, as an app.
+- **Browser ingestion.** Send errors and events from an app's pages to the collector, in the manner
+  of Sentry and PostHog.
+
+## Its own project
+
+- **A load tester.** Vexxel could use a separate tool written in Blood to run scripted load tests.
