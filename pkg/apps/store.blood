@@ -166,7 +166,10 @@ pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switc
     // Before the check: a native app's builds it, and a refused version is to leave nothing. A
     // version already kept is deployed again.
     if limits.max_deployments is .Some(most) {
-        if !std.sys.Fs.exists(path)? && std.sys.Fs.exists(all)? && std.sys.Fs.list(all)?.len() >= most {
+        // An app never deployed has no folder yet, and keeps none.
+        let kept: u64 = if std.sys.Fs.exists(all)? { std.sys.Fs.list(all)?.len() } else { 0 }
+        if !std.sys.Fs.exists(path)? && kept >= most {
+            std.sys.Fs.make_dir_all(all)?
             audit(data, app, "deploy refused=deploy.limit")?
             return .Err(refusal("deploy.limit", 409, "the app already keeps $most deployments"))
         }
