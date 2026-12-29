@@ -732,3 +732,43 @@ test "id-live-11 an import starts a runner over [binary]" {
     }
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
+
+fn sc_id_live_12(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/live/features/runners.feature:59: a running live server"
+    a_live_server()?
+    bdd_at = "pkg/live/features/runners.feature:60: the example is imported and \"greet\" is deployed"
+    imported("greet")?
+    bdd_at = "pkg/live/features/runners.feature:61: the example is imported again and the greeting \"hello again, \" is published while a slow try runs"
+    reimported_during("hello again, ")?
+    bdd_at = "pkg/live/features/runners.feature:62: a try of the greeting \"hello once more, \" passes"
+    try_passes("hello once more, ")?
+}
+
+@tag("id-live-12", "only-binary", "binary")
+test "id-live-12 a write after an import made during a try reaches that try's runner [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+            let bin: str = env_of("LIVE_BIN")?
+            let compiler: str = env_of("LIVE_COMPILER")?
+            let example: str = env_of("LIVE_EXAMPLE")?
+            let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let notes = new_notes()
+            defer std.sync.Shared.release_mutex(move notes)
+            defer stop_built(notes)
+            provide { Built(bin, compiler, example, root, notes) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_live_12(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}

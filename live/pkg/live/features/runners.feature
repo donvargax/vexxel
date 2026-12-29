@@ -53,3 +53,10 @@ Feature: Trying a change on a runner
     And the data folder has a runner 0
     When the example is imported and "greet" is deployed
     Then a try of the greeting "hello again, " passes
+
+  @id-live-12 @only-binary
+  Scenario: a write after an import made during a try reaches that try's runner
+    Given a running live server
+    And the example is imported and "greet" is deployed
+    When the example is imported again and the greeting "hello again, " is published while a slow try runs
+    Then a try of the greeting "hello once more, " passes

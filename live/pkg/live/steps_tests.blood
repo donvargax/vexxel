@@ -13,8 +13,9 @@ pub struct Raced { tried: Got, published: Got, early: bool }
 pub service Driver {
     /// `runners` is what `--runners` gets, or "" to leave it out.
     fn start(runners: str) fails { bdd.Failed }
-    /// Sends `slow` to `try`, then `quick` to `op` while it runs. Built only.
-    fn during(slow: str, op: str, quick: str) -> Raced fails { bdd.Failed }
+    /// Sends `slow` to `try`, then each `(op, body)` of `then` while it runs. `published` is the
+    /// last one's answer. Built only.
+    fn during(slow: str, then: Vec<(str, str)>) -> Raced fails { bdd.Failed }
     /// A request at the control door, with the key when `keyed`, or else at the public one.
     fn send(control: bool, keyed: bool, post: bool, path: str, body: str) -> Got fails { bdd.Failed }
     /// A file under the server's data folder.
@@ -96,7 +97,7 @@ pub layer InProcess(data: str, compiler: str, example_dir: str): Driver needs { 
         }
     }
 
-    fn during(_slow: str, _op: str, _quick: str) -> Raced fails { bdd.Failed } {
+    fn during(_slow: str, _then: Vec<(str, str)>) -> Raced fails { bdd.Failed } {
         fail bdd.Failed { msg: "needs the control door: built only" }
     }
 
@@ -171,11 +172,12 @@ priv fn fetched(url: str, key: str, body: str) -> Got needs { std.sys.Net, std.s
     }
 }
 
-/// The second request, sent while the first runs: its answer, and whether it came first.
-priv fn meanwhile(url: str, key: str, body: str, record: str) -> (Got, bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } fails { bdd.Failed } {
+/// The requests sent while the first runs: the last answer, and whether it came before the first's.
+priv fn meanwhile(url: str, key: str, then: Vec<(str, str)>, record: str) -> (Got, bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } fails { bdd.Failed } {
     // Long enough for the try to reach its runner, far shorter than it runs.
     let _ = try std.tasks.sleep(std.time.seconds(2))
-    let got: Got = fetched(url, key, body)?
+    let got: Got = Got { status: 0, body: "", deployment: "" }
+    for (op, body) in then { got = fetched("$url/$op", key, body)? }
     // The record gets a try's line when it ends.
     (got, !read_text(record)?.contains("act=try"))
 }
@@ -243,7 +245,7 @@ pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std
         }
     }
 
-    fn during(slow: str, op: str, quick: str) -> Raced fails { bdd.Failed } {
+    fn during(slow: str, then: Vec<(str, str)>) -> Raced fails { bdd.Failed } {
         let base: str = get_kept(notes, "control")
         try {
             let key: str = read_text("$root/data/key")?.trim().clone()
@@ -252,7 +254,7 @@ pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std
                 scope {
                     let trying = fork { fetched("$base/control/more/try", key, slow)? }
                     // Nothing may leave before the fork is joined.
-                    let second: Option<(Got, bool)> = try meanwhile("$base/control/more/$op", key, quick, "$root/data/live/record.log")
+                    let second: Option<(Got, bool)> = try meanwhile("$base/control/more", key, then, "$root/data/live/record.log")
                     let tried: Got = std.tasks.Task.join(move trying)?
                     let .Some((published, early)) = second else { fail bdd.Failed { msg: "the second request failed" } }
                     Raced { tried, published, early }
@@ -495,7 +497,7 @@ pub fn has_runner(n: u64) needs { Driver } fails { bdd.Failed } {
 
 /// @step the greeting {string} is published while a slow try runs
 pub fn published_during(text: str) needs { Driver } fails { bdd.Failed } {
-    let raced: Raced = Driver.during(slow_try(), "publish", greeting(quoted(text), ""))?
+    let raced: Raced = Driver.during(slow_try(), [("publish", greeting(quoted(text), ""))])?
     expect(raced.published, 200, "\"ok\":true")?
     if !raced.early { fail bdd.Failed { msg: "the write waited for the try" } }
     expect(raced.tried, 200, "passed=1")?
@@ -509,9 +511,18 @@ pub fn slow_names_noted() needs { Driver } fails { bdd.Failed } {
 
 /// @step two slow tries at once both pass and name the store's head
 pub fn two_tries() needs { Driver } fails { bdd.Failed } {
-    let raced: Raced = Driver.during(slow_try(), "try", slow_try())?
+    let raced: Raced = Driver.during(slow_try(), [("try", slow_try())])?
     expect(raced.tried, 200, "passed=1")?
     expect(raced.published, 200, "passed=1")?
     named_head(raced.tried)?
     named_head(raced.published)?
+}
+
+/// @step the example is imported again and the greeting {string} is published while a slow try runs
+pub fn reimported_during(text: str) needs { Driver } fails { bdd.Failed } {
+    // The import is refused, since the store has these definitions, and still takes a new seed.
+    let raced: Raced = Driver.during(slow_try(), [("import", named("", Driver.example())), ("publish", greeting(quoted(text), ""))])?
+    expect(raced.published, 200, "\"ok\":true")?
+    if !raced.early { fail bdd.Failed { msg: "the write waited for the try" } }
+    expect(raced.tried, 200, "passed=1")?
 }
