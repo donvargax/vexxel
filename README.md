@@ -661,8 +661,9 @@ browser's session can only read.
 - Copies are never deleted. On Linux with Blood 0.0.25 we saw `fsync` on the SQLite write-ahead
   log and database during an insert and on a temporary copy before its final rename. Recovery
   after a power loss was not tested. The latest writes or copy could still be lost.
-- A deploy or a rollback waits for the app's running requests, and new ones wait for it, holding
-  request threads. Another process writing to the file is not held out.
+- A deploy or a rollback waits for the app's running requests. New requests to that app queue
+  until the switch finishes. A serving thread can handle another app while they wait. Another
+  process can still write to the file.
 - The server has been exercised on Linux; macOS and Windows have not been tried.
 
 ## Apps tested on Vexxel
