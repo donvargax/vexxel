@@ -11,7 +11,8 @@
 #     need no server.
 #   Both (the image job): the container image builds, running the live way's scenarios, and serves
 #     the README's quick start.
-# Nothing releases on its own: release.yml stays unused until a job here calls it.
+#   Push to main (the release job): after every job above has passed, release.yml publishes the
+#     image that the image job tested.
 # The ci and cd jobs run on the Blood version workspace.blood pins. A fake test is one that starts no
 # process (.github/scripts/fake-tests.sh); everything else waits for cd.
 name: CI
@@ -30,10 +31,14 @@ on:
 permissions:
   contents: read
 
-# On main a running run finishes. On a pull request a newer head cancels the older run.
+# On main runs take turns and wait in a queue, so that a push does not drop one already waiting.
+# GitHub keeps at most 100 waiting and cancels what arrives beyond that. A pull request's runs each
+# have a group of their own here: its jobs cancel the older head's, because `queue: max` cannot be
+# combined with cancelling and takes no expression.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name == 'pull_request' && github.run_id || github.ref }}
+  cancel-in-progress: false
+  queue: max
 
 env:
   BLOOD_TOOLCHAIN: local # the compiler the job installed, whatever the workspace pins
@@ -41,6 +46,9 @@ env:
 jobs:
   ci:
     name: ci (Blood pinned)
+    concurrency: # a newer head of a pull request cancels this job of the older run
+      group: job-ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     # The image has the Clang that Blood builds with.
     container: mcr.microsoft.com/devcontainers/cpp:ubuntu-24.04@sha256:2c413470d822e147ef6f2f53f1c2001940fedbb35f39e040ec379ec9a160070f
@@ -84,6 +92,9 @@ jobs:
           else
             echo "No receipt for this tree: every check and fake test runs." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+      # The release script against fake docker and gh: nothing leaves the job.
+      - name: Release script
+        run: bash .github/scripts/release-test.sh
       - name: Packages
         run: blood pkg fetch
       - name: Tools
@@ -111,6 +122,9 @@ jobs:
   # Whether cd runs: on a push, and on a pull request that changes what cd itself runs.
   scope:
     name: scope
+    concurrency: # a newer head of a pull request cancels this job of the older run
+      group: job-scope-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     outputs:
       cd: ${{ steps.cd.outputs.run }}
@@ -131,6 +145,9 @@ jobs:
   # What each system builds and tests (.github/scripts/full-tests.sh).
   cd:
     name: cd (${{ matrix.os }}, Blood pinned)
+    concurrency: # a newer head of a pull request cancels this job of the older run
+      group: job-cd-${{ matrix.os }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     needs: scope
     if: needs.scope.outputs.cd == 'true'
     strategy:
@@ -174,11 +191,37 @@ jobs:
         run: bash .github/scripts/full-tests.sh
 
   # The container image builds, and the README's quick start serves the sample app. Nothing is
-  # published.
+  # published here: on a push to main the tested image is kept for the release job.
   image:
     name: image
+    concurrency: # a newer head of a pull request cancels this job of the older run
+      group: job-image-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60 # the build includes the patched compiler, and nothing is cached
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash .github/scripts/image-test.sh
+      - name: Keep the tested image for the release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash # with pipefail
+        run: docker save vexxel:local | zstd -T0 > "$RUNNER_TEMP/image.tar.zst"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: tested-image
+          path: ${{ runner.temp }}/image.tar.zst
+          compression-level: 0 # compressed already
+          if-no-files-found: error
+          overwrite: true
+
+  # Every other job is named here, so a failed check publishes nothing (release-test.sh holds this
+  # to the list of jobs).
+  release:
+    name: release
+    needs: [ci, scope, cd, image]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/release.yml

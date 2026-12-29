@@ -1,9 +1,7 @@
-# Called by ci.yml on a push to main once every check is green. git-cliff reads the commits since
-# the last tag (cliff.toml), chooses the version and writes the notes; when no commit calls for one,
-# nothing is published. Blood installs a library from a tag and records the version the package
-# declares there, so the tag is on a commit of this workflow's own, which writes the new version
-# into each package.blood and goes to main together with the tag. If main has moved on meanwhile,
-# the push is refused whole and the newer commit's run releases.
+# Called by ci.yml on a push to main once every one of its jobs has passed. It publishes the image
+# that run's `image` job built and tested, tags the commit vX.Y.Z and writes the GitHub release
+# (.github/scripts/release.sh, which says how versions are numbered). It commits nothing. To finish
+# a release that failed part of the way, re-run the run's failed jobs.
 name: Release
 
 on:
@@ -11,10 +9,12 @@ on:
 
 jobs:
   release:
+    name: release
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-    # One at a time, so pushes in a row release in order.
+      contents: write # the tag and the release
+      packages: write # the image
+    # One at a time, and none cancelled half-way.
     concurrency:
       group: release
       cancel-in-progress: false
@@ -22,42 +22,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the tags and the commits since the last one
-      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          install: false
+          name: tested-image
+          path: ${{ runner.temp }}
+      - name: Load the tested image
+        shell: bash # with pipefail
+        run: zstd -dc "$RUNNER_TEMP/image.tar.zst" | docker load
+      - name: Sign in to the registry
+        env:
+          TOKEN: ${{ github.token }}
+        run: printf %s "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          mise trust
-          mise install git-cliff
-          cliff() { mise exec git-cliff -- git cliff "$@"; }
-          last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
-          next=$(cliff --bumped-version)
-          if [ "$next" = "$last" ]; then
-            echo "No commit since $last calls for a release." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          echo "Releasing $next (last: ${last:-none})." | tee -a "$GITHUB_STEP_SUMMARY"
-          cliff --unreleased --tag "$next" --strip all > "$RUNNER_TEMP/notes.md"
-          # Before the first tag git-cliff names one whatever the commits are: with nothing to
-          # note, there is nothing to release.
-          if ! grep -q '^- ' "$RUNNER_TEMP/notes.md"; then
-            echo "No commit calls for a first release." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
-          # Into every package, not into a Dep's own `version` or a comment.
-          cat > "$RUNNER_TEMP/version.pl" <<'PERL'
-          s{(?: //[^\n]* | Dep\s* ( \{ (?: //[^\n]* | "[^"]*" | [^{}"/] | / | (?-1) )* \} ) ) (*SKIP)(*F)
-            | \bversion\s*:\s*\K "[^"]*"}{"$ENV{V}"}gx;
-          PERL
-          git ls-files -z '*package.blood' | V="${next#v}" xargs -0 perl -0pi "$RUNNER_TEMP/version.pl"
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          # A project whose packages already declare the version has nothing to commit.
-          git diff --quiet || git commit -am "chore(release): $next"
-          git tag "$next"
-          git push --atomic origin HEAD:refs/heads/main "refs/tags/$next"
-          gh release create "$next" --verify-tag --title "$next" --notes-file "$RUNNER_TEMP/notes.md"
+        run: bash .github/scripts/release.sh

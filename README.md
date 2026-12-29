@@ -841,22 +841,41 @@ CI and `mise run ci` find what they need by convention:
 
 ## Releases
 
-A release is a container image in GitHub's registry, under the name the [quick start](#quick-start)
-pulls, tagged with its version and `latest`. A push to `main` does not make one. From a machine with Docker that is signed in
-to the registry with a token that may write packages:
+A push to `main` whose CI jobs all pass is released, with nothing to start by hand. A release is:
 
-```sh
-bash .github/scripts/release-image.sh 0.1.0
-```
+- the container image in GitHub's registry, under the name the [quick start](#quick-start) pulls,
+  tagged with its version and `latest`. It is the very image the run's `image` job built and ran the
+  quick start on;
+- a git tag `vX.Y.Z` on the commit that was tested;
+- a GitHub release with the image's digest and the commits since the last release.
 
-It builds from the checkout, runs the README's quick start on that image and pushes it only when that
-passes. The `Release image` workflow does the same on GitHub's runners,
-started by hand. The first push makes the package private; who can see it is set on GitHub.
+The version comes from the [Conventional Commits](https://www.conventionalcommits.org) subjects
+since the last tag:
+
+| Commits since the last tag | Before 1.0.0 | From 1.0.0 |
+| --- | --- | --- |
+| A breaking change (`!` or a `BREAKING CHANGE:` footer) | minor | major |
+| A feature (`feat`) | minor | minor |
+| Anything else, documentation included | patch | patch |
+
+Version 0.1.0 has no tag: it was published by hand from commit `05cce6d`, and numbering starts from
+it. Nothing reaches 1.0.0 by itself; a `v1.0.0` tag pushed by hand does that. The number is the
+image's: `vexxel --version` does not follow it.
+
+`latest` is the newest release. A version number belongs to one commit: it is tagged before the image
+is pushed. To finish a release that stopped part of the way, re-run the failed jobs of its CI run.
+That does nothing when the commit is already released, or when a newer one has taken a later number.
+
+Runs on `main` take turns. Pushes that arrive while one is in progress wait in a queue, so each is
+checked and can be released. GitHub keeps at most 100 runs waiting and cancels what arrives beyond
+that, and it does not guarantee their order: a run that comes after a newer commit's release
+publishes nothing. A failed or cancelled run releases nothing. The next release's notes cover the
+commits that got no release of their own.
 
 ## CI
 
-`.github/workflows/ci.yml` has one job for the image, and two tiers, both on the Blood version
-`workspace.blood` pins:
+`.github/workflows/ci.yml` has one job for the image, one for the release, and two tiers,
+both on the Blood version `workspace.blood` pins:
 
 | When | What runs |
 | --- | --- |
@@ -865,6 +884,7 @@ started by hand. The first push makes the package private; who can see it is set
 | Push to `main`, `ci` | Linux: the same checks and every fake test, less what a pull request's run already passed on the same tree. |
 | Push to `main`, and a pull request changing `ci.yml`, `.github/scripts` or `.github/actions`, `cd` on Linux | Type check and scenario tests' freshness, then every program built and every test, in process and against the programs. That includes the tests tagged `native-compiler`, the server's native scenarios and the live way's, against the image's patched compiler, which the job builds or takes from the cache. |
 | The same, `cd` on macOS and Windows | Type check (of the server's packages too) and scenario tests' freshness. Then the `vexxel` command is built and [run on what needs no server](.github/scripts/cli-test.sh), and its package's tests run except those tagged `binary`: the in-process deploy scenarios, the fake control door, the warnings and the builder. Tests tagged `linux` are skipped, and on Windows `posix` too. The server is not built. No test of `pkg/apps` or `pkg/vexxeld`, the Linux server's packages, runs, in-process ones included; `pkg/wasm` and `pkg/packed` have no test files. |
+| Push to `main`, `release`, after every other job passed | Linux: publishes the image the `image` job tested, tags the commit and writes the release ([Releases](#releases)). |
 
 A fake test starts no process. The pull request's `ci` job selects only fake tests. Its separate
 `image` job builds and runs programs. Tag a fake test `@tag("smoke")`
