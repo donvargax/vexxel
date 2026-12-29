@@ -112,6 +112,7 @@ struct Lane {
 }
 
 /// One file sync to make.
+@derive(Copy)
 struct Flush { call: u64, lane: u64 }
 
 /// One app: the version it runs, and its waiting call.
@@ -722,6 +723,7 @@ priv fn signal(wake: i32) needs { Native } {
 }
 
 /// A lane's state, and the pages its `wait` works in.
+@derive(Copy)
 struct LaneAt { wake: i32, work: u64 }
 
 /// Runs libraries in this process.

@@ -32,7 +32,7 @@ priv fn taken(all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64) -> Option<
         let next: Option<Job> = .None
         try {
             if !mine.is_empty() { next = .Some(mine.remove(0)?) } else if !b.any.is_empty() { next = .Some(b.any.remove(0)?) }
-        } catch { std.NotFound => () }
+        } catch { std.NotFound => { next = .None } }
         b.own.insert(lane, move mine)
         if next is .None && !b.idle.contains(lane) { b.idle.push(lane) }
         move next
