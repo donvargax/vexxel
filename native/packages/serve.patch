@@ -66,10 +66,10 @@ index b2e1feb..f41dfdc 100644
      }
  }
 diff --git a/pkg/http/server/app_service.blood b/pkg/http/server/app_service.blood
-index 9cb6d68..4661c0e 100644
+index 9cb6d68..b29abb0 100644
 --- a/pkg/http/server/app_service.blood
 +++ b/pkg/http/server/app_service.blood
-@@ -831,10 +831,77 @@ priv fn serve_router_on(
+@@ -831,10 +831,78 @@ priv fn serve_router_on(
      }
  }
  
@@ -82,8 +82,7 @@ index 9cb6d68..4661c0e 100644
 +/// 32), in as many pieces as they need. The server's word is a piece's length, with bit 63 when
 +/// more follow, or bit 61 for "stop". It is cleared once the piece is taken.
 +///
-+/// Each request is run by a call of its own, which the link pass does not await: while it waits,
-+/// the loop takes the next one. It gives its reply to the server itself.
++/// Each request is run by a call that gives its reply to the server itself.
 +priv struct VexxelBox { mail: Vec<u8> }
 +
 +priv fn vexxel_box() -> VexxelBox {
@@ -117,8 +116,10 @@ index 9cb6d68..4661c0e 100644
 +    }
 +}
 +
++// An ordinary handler: the link pass leaves what starts `vexxel_serial_` on the thread, so its
++// waits keep it and requests run one at a time.
 +@inline(never)
-+priv fn vexxel_call_app(router: Router, move rx: std.bytes.Bytes) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock } {
++priv fn vexxel_serial_app(router: Router, move rx: std.bytes.Bytes) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock } {
 +    let scan: u64 = 0
 +    let out = std.bytes.Bytes.new()
 +    match http.next_request(rx.view_of(), mut scan, std.u64.MAX) {
@@ -145,12 +146,12 @@ index 9cb6d68..4661c0e 100644
 +    let box = vexxel_box()
 +    loop {
 +        let .Some(rx) = vexxel_next(mut box) else { break }
-+        vexxel_call_app(router, move rx)
++        vexxel_serial_app(router, move rx)
 +    }
  }
  
  /// Listens on `options.addr:port` (default [[LOOPBACK]]; use [[ANY_ADDR]] for every interface)
-@@ -864,12 +931,7 @@ pub fn serve_with(port: u16, options: ServeOptions, on_tick: |u64| -> TickAction
+@@ -864,12 +932,7 @@ pub fn serve_with(port: u16, options: ServeOptions, on_tick: |u64| -> TickAction
  /// delegate `Poll.open` to [[std.sys.Poll.Live]] return a system queue and are treated as
  /// `Poll.Live`).
  pub fn serve_on(listener: std.os.Fd, options: ServeOptions, on_tick: |u64| -> TickAction) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict } {
@@ -165,16 +166,33 @@ index 9cb6d68..4661c0e 100644
  
  /// Serves like [[serve_on]], draining as soon as `signals` delivers a signal or `on_tick` returns
 diff --git a/pkg/http/server/exchange.blood b/pkg/http/server/exchange.blood
-index 6584a36..8704f7f 100644
+index 6584a36..653d860 100644
 --- a/pkg/http/server/exchange.blood
 +++ b/pkg/http/server/exchange.blood
-@@ -2112,3 +2112,108 @@ pub fn TestServer.get(server: TestServer, target: str) -> TestRes needs { Exchan
+@@ -2112,3 +2112,125 @@ pub fn TestServer.get(server: TestServer, target: str) -> TestRes needs { Exchan
  pub fn TestServer.post_json<T: std.Json>(server: TestServer, target: str, value: T) -> TestRes needs { Exchange } {
      server.call(TestReq.post(target).json<T>(value))
  }
 +
++// The app's `Exchange` is ordinary code: the link pass leaves what starts `vexxel_serial_` on the
++// thread, so its waits keep it, also inside a worker route's call.
++@inline(never)
++priv fn vexxel_serial_head(meta: RequestMeta, req: Request) -> ExchangeHeadVerdict needs { Exchange } {
++    Exchange.check_head(meta, req)
++}
++
++@inline(never)
++priv fn vexxel_serial_handle(meta: RequestMeta, mut req: Request, body: CompletedBody) -> Outcome needs { Exchange } {
++    Exchange.handle(meta, mut req, body)
++}
++
++@inline(never)
++priv fn vexxel_serial_send(meta: RequestMeta, mut head: ResponseHead) needs { Exchange } {
++    Exchange.on_send(meta, mut head)
++}
++
 +/// A route planned for a worker runs the app's [[WorkerHandler]] on the serving thread, with its
-+/// waits suspended like any other request's, when the app has a pool; with none it stays on
++/// waits suspended so that other requests run meanwhile, when the app has a pool; with none it stays on
 +/// [[Exchange.handle]], as Blood has it. The pool's own threads are given no jobs.
 +priv layer VexxelWorkers: Exchange needs { Exchange, WorkerHandler, WorkerLane } {
 +    fn routes(mut b: RouterBuilder) fails { RouteConflict } {
@@ -182,12 +200,12 @@ index 6584a36..8704f7f 100644
 +    }
 +
 +    fn check_head(meta: RequestMeta, req: Request) -> ExchangeHeadVerdict {
-+        Exchange.check_head(meta, req)
++        vexxel_serial_head(meta, req)
 +    }
 +
 +    fn handle(meta: RequestMeta, mut req: Request, body: CompletedBody) -> Outcome {
 +        if !(meta.body_plan is BodyPlan.Worker { .. }) || !WorkerLane.is_active() {
-+            return Exchange.handle(meta, mut req, body)
++            return vexxel_serial_handle(meta, mut req, body)
 +        }
 +        if WorkerLane.is_closed() { return Outcome.Reply(Response.status(503u16)) }
 +        // The pool's own count of the requests it has taken, which the app's setting bounds.
@@ -198,7 +216,7 @@ index 6584a36..8704f7f 100644
 +    }
 +
 +    fn on_send(meta: RequestMeta, mut head: ResponseHead) {
-+        Exchange.on_send(meta, mut head)
++        vexxel_serial_send(meta, mut head)
 +    }
 +
 +    fn pull(meta: RequestMeta, flight: FlightId, mut out: std.bytes.Bytes) -> PullStep {
@@ -352,31 +370,11 @@ index 89ca10c..288d925 100644
      fn in_flight() -> u64 { pool.in_flight() }
  }
 \ No newline at end of file
-diff --git a/pkg/sql/sqlite/pool.blood b/pkg/sql/sqlite/pool.blood
-index 7f7150e..d5c3e9f 100644
---- a/pkg/sql/sqlite/pool.blood
-+++ b/pkg/sql/sqlite/pool.blood
-@@ -277,6 +277,7 @@ priv fn put_active(ch: std.sync.Channel<Option<ActiveTx>>, move opt: Option<Acti
- }
- 
- priv fn clear_active(pool: Pool) needs { std.sys.Fs } {
-+    std.os.vexxel_drop(1)
-     std.sync.Atomic.store(pool.active_owner, 0u64, std.sync.Ordering.Release)
-     put_active(pool.active, .None)
- }
-@@ -1190,6 +1191,7 @@ priv fn pool_begin(pool: Pool, mode: sql.TxMode) -> u64 needs { std.sys.Fs } fai
-     std.sync.Atomic.store(pool.active_owner, std.tasks.job_id(), std.sync.Ordering.Release)
-     put_active(pool.active, .Some(ActiveTx { id, conn: move conn, poisoned: false }))
-     close_opt_tx(move prev)
-+    std.os.vexxel_hold(1)
-     id
- }
- 
 diff --git a/std/os.blood b/std/os.blood
-index 68b3da8..e5879b5 100644
+index 68b3da8..e47eb24 100644
 --- a/std/os.blood
 +++ b/std/os.blood
-@@ -682,3 +682,45 @@ pub fn std.os.shell_quote(x: str) -> str {
+@@ -682,3 +682,36 @@ pub fn std.os.shell_quote(x: str) -> str {
      let len = out.len()
      text_into_str(out.into_buf(), len)
  }
@@ -387,13 +385,11 @@ index 68b3da8..e5879b5 100644
 +}
 +
 +/// Vexxel: the shim's calls. `park` is rewritten by the link pass in a request's code.
-+priv extern service VexxelHost {
++priv shareable extern service VexxelHost {
 +    fn park(until: u64) -> u8 = "blood_vx_park";
 +    fn until(nanos: u64) -> u64 = "blood_vx_until";
 +    fn cancelled() = "blood_vx_cancelled";
 +    fn reply(@ptr bytes: [u8], len: u64) = "blood_vx_reply";
-+    fn hold(n: u64) = "blood_vx_hold";
-+    fn drop(n: u64) = "blood_vx_drop";
 +}
 +
 +/// The monotonic time `nanos` from now.
@@ -405,13 +401,6 @@ index 68b3da8..e5879b5 100644
 +
 +pub fn std.os.vexxel_cancelled() { provide { VexxelHost } { VexxelHost.cancelled() } }
 +
-+/// The request being run has taken, or given back, something only one caller may have at a time:
-+/// a lock, a permit, a single flight or a transaction. While it holds any, it waits on its thread
-+/// rather than being suspended, so no other request can run into what it holds.
-+pub fn std.os.vexxel_hold(n: u64) { provide { VexxelHost } { VexxelHost.hold(n) } }
-+
-+pub fn std.os.vexxel_drop(n: u64) { provide { VexxelHost } { VexxelHost.drop(n) } }
-+
 +/// The reply of the request being run.
 +pub fn std.os.vexxel_reply(bytes: [u8]) {
 +    provide { VexxelHost } { VexxelHost.reply(bytes, bytes.len()) }
@@ -422,89 +411,6 @@ index 68b3da8..e5879b5 100644
 +        let _ = VexxelPoll.poll(mut box, std.ffi.CNfds.from_u64(1), -1i32)
 +    }
 +}
-diff --git a/std/sync/flight.blood b/std/sync/flight.blood
-index 29ac531..5079e7c 100644
---- a/std/sync/flight.blood
-+++ b/std/sync/flight.blood
-@@ -113,7 +113,10 @@ pub fn SingleFlight.run_shared<K: std.Eq + std.Hash + std.Portable + std.Shareab
-         .Some(outcome) => move outcome,
-         .None => {
-             errdefer sf.give_up(mine)
--            sf.land(mine, work())
-+            std.os.vexxel_hold(1)
-+            let landed = sf.land(mine, work())
-+            std.os.vexxel_drop(1)
-+            move landed
-         },
-     }
- }
-@@ -136,7 +139,10 @@ pub fn SingleFlight.run_cloned<K: std.Eq + std.Hash + std.Portable + std.Shareab
-             .Some(outcome) => move outcome,
-             .None => {
-                 errdefer sf.give_up(mine)
--                sf.land(mine, work())
-+                std.os.vexxel_hold(1)
-+                let landed = sf.land(mine, work())
-+                std.os.vexxel_drop(1)
-+                move landed
-             },
-         }
-     }
-diff --git a/std/sync/mutex.blood b/std/sync/mutex.blood
-index 1b25bcf..af33d54 100644
---- a/std/sync/mutex.blood
-+++ b/std/sync/mutex.blood
-@@ -487,6 +487,7 @@ priv fn mutex_lock_linked(
-     state_a: u64, owner_a: u64, id_a: u64, node_a: u64, depth: u64,
- ) -> u64 {
-     mutex_lock_impl(state_a, owner_a, id_a, true)
-+    std.os.vexxel_hold(1)
-     if depth != 0 {
-         mutex_unwind_link_slot(node_a, state_a, owner_a, depth)
-     } else {
-@@ -508,6 +509,7 @@ priv fn mutex_try_lock_linked(
-         mutex_trap_unrecoverable(mutex_is_poisoned_state(st))
-         return (false, MUTEX_UNWIND_SKIP)
-     }
-+    std.os.vexxel_hold(1)
-     let tok = if depth != 0 {
-         mutex_unwind_link_slot(node_a, state_a, owner_a, depth)
-     } else {
-@@ -522,12 +524,14 @@ priv fn mutex_try_lock_linked(
- priv fn mutex_unlock_linked(state_a: u64, owner_a: u64, id_a: u64, tok: u64) {
-     std.rt.mutex_unwind_leave(tok)
-     mutex_unlock_impl(state_a, owner_a, id_a)
-+    std.os.vexxel_drop(1)
- }
- 
- /// Non-suspendable counterpart of [[mutex_lock_linked]] for raw `(state_a, owner_a)` runtime locks.
- @inline
- priv fn mutex_lock_at_linked(state_a: u64, owner_a: u64, node_a: u64, depth: u64) -> u64 {
-     mutex_lock_impl(state_a, owner_a, 0, false)
-+    std.os.vexxel_hold(1)
-     if depth != 0 {
-         mutex_unwind_link_slot(node_a, state_a, owner_a, depth)
-     } else {
-diff --git a/std/sync/semaphore.blood b/std/sync/semaphore.blood
-index f498407..e0232c7 100644
---- a/std/sync/semaphore.blood
-+++ b/std/sync/semaphore.blood
-@@ -111,6 +111,7 @@ priv fn sem_try_acquire_guarded(s: Semaphore, n: u64, node_a: u64, depth: u64) -
-                 std.rt.mutex_unwind_leave(tok);
-                 mutex_trap_unrecoverable(true);
-             }
-+            std.os.vexxel_hold(n)
-             return (true, tok)
-         }
-         std.rt.mutex_unwind_leave(tok);
-@@ -328,6 +329,7 @@ pub fn Semaphore.release(s: Semaphore, n: u64) {
-         };
-         let (prev, won) = s.permits.compare_exchange(cur, cur + n, Ordering.AcqRel, Ordering.Acquire);
-         if won {
-+            std.os.vexxel_drop(n)
-             fence(Ordering.SeqCst);
-             sem_wake(s);
-             std.rt.mutex_unwind_leave(tok);
 diff --git a/std/tasks.blood b/std/tasks.blood
 index 9244b0c..4683d1e 100644
 --- a/std/tasks.blood

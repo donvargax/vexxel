@@ -222,7 +222,7 @@ priv fn record_for(mut app: Hosted) -> u64 needs { Native } {
     if call == 0 { call = mapped(CALL_BYTES) }
     if call != 0 {
         for i in 0u64..12 { put_at(call + 8 * i, 0) }
-        // What the request holds that only one caller may have.
+        // The chain of locks it holds starts empty.
         put_at(call + 144, 0)
     }
     call
@@ -566,6 +566,26 @@ priv fn begun(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, starting: std.s
 
 /// Sleeps until the lane is woken or a suspended call of its can go on, and runs those that can.
 /// `flush` takes a file sync that is to be made.
+/// Whether the call at `call`, suspended, holds a mutex: its record's offset 144 heads Blood's
+/// chain of the locks it holds, each node the next one and, at 32, a word that only the locks of a
+/// semaphore or a single flight set.
+priv fn holds_mutex(call: u64) -> bool needs { Native } {
+    let node: u64 = word_at(call + 144)
+    while node != 0 {
+        if word_at(node + 32) == 0 { return true }
+        node = word_at(node)
+    }
+    false
+}
+
+/// Whether a suspended call of the app in `folder`, other than `call`, holds a mutex.
+priv fn held_by_another(lane: Lane, folder: str, call: u64) -> bool needs { Native } {
+    for p in lane.parked {
+        if p.call != call && p.folder == folder && holds_mutex(p.call) { return true }
+    }
+    false
+}
+
 priv fn turned(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, mut lane: Lane, work: u64, block: bool, flush: |u64| -> ()) -> Vec<Ready> needs { Native, std.sys.Clock } {
     // The lane's own pages: its descriptors, then a time and a `timespec`.
     let time: u64 = work
@@ -581,6 +601,15 @@ priv fn turned(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, mut lane: Lane
         let call: u64 = lane.parked[i].call
         let kind: u64 = word_at(call + 8)
         let first: u64 = n
+        // While a call of its app holds a mutex, only that one is watched and resumed.
+        if held_by_another(lane, lane.parked[i].folder, call) {
+            if kind == WAIT_SYNC && !lane.parked[i].sent {
+                lane.parked[i].sent = true
+                flush(call)
+            }
+            slots.push((first, first))
+            continue
+        }
         if kind == WAIT_FDS {
             let from: u64 = word_at(call + 16)
             let count: u64 = word_at(call + 24)
@@ -617,7 +646,9 @@ priv fn turned(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, mut lane: Lane
         let call: u64 = lane.parked[i].call
         let kind: u64 = word_at(call + 8)
         let can: bool = false
-        if kind == WAIT_FDS {
+        if held_by_another(lane, lane.parked[i].folder, call) {
+            can = false
+        } else if kind == WAIT_FDS {
             let (first, end) = slots[i]
             for k in first..end {
                 if (word_at(fds + 8 * k) >> 48) != 0 { can = true }
@@ -640,6 +671,8 @@ priv fn turned(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, mut lane: Lane
             if lane.parked[i].call == call { found = i }
         }
         if found == std.u64.MAX { continue }
+        // One run before it may have taken a mutex and been suspended.
+        if held_by_another(lane, folder, call) { continue }
         let ticket: u64 = lane.parked[found].ticket
         lane.parked[found].sent = false
         let app: Hosted = take(all, folder)
@@ -759,6 +792,13 @@ pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock, std.sys.Fs } {
             m.insert(folder.clone(), lane)
             lane
         })
+    }
+
+    fn locked(lane: u64, folder: str) -> bool {
+        let state: Lane = lane_out(lanes, lane)
+        let held: bool = held_by_another(state, folder, 0)
+        lane_in(lanes, lane, state)
+        held
     }
 
     fn start(lane: u64, ticket: u64, library: str, folder: str, request: [u8]) -> Turn {

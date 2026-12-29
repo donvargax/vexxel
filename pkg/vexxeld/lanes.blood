@@ -61,7 +61,7 @@ priv struct Waited { ticket: u64, conn: http.ConnId, held: Pending }
 /// Runs one lane until the door closes.
 priv fn lane_loop(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64) needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     let waiting: Vec<Waited> = Vec.new<Waited>()
-    // Requests for an app a deploy or a rollback has closed, tried again at each turn.
+    // Requests that cannot start yet, for a closed or a locked app, tried again at each turn.
     let shut: Vec<Job> = Vec.new<Job>()
     let ticket: u64 = 0
     while !std.sync.Shared.with_mutex<Board, bool>(all, |mut b: Board| -> bool { b.closed }) {
@@ -106,6 +106,12 @@ priv fn turn_of(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u
     if owner != lane {
         apps.Gate.leave(app)
         passed(all, owner, move job)
+        return last
+    }
+    // A suspended call holds a mutex this request could ask for: it starts when that one is let go.
+    if held_off(app, lane) {
+        apps.Gate.leave(app)
+        shut.push(move job)
         return last
     }
     let ticket: u64 = last + 1

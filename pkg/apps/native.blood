@@ -84,6 +84,9 @@ pub shareable service NativeHost {
     fn open_lane(_lane: u64) -> bool { false }
     /// The lane that has the app in `folder`: `lane`, when none did.
     fn claim(_folder: str, lane: u64) -> u64 { lane }
+    /// Whether the app in `folder`, on its lane, can take no request: a call of its is suspended
+    /// holding a mutex.
+    fn locked(_lane: u64, _folder: str) -> bool { false }
     /// Hands the app's lane a request and runs it until it ends or waits. `ticket` names it.
     fn start(lane: u64, ticket: u64, library: str, folder: str, request: [u8]) -> Turn
     /// Sleeps until the lane is woken or a suspended call of its can go on; those that ended.
@@ -139,6 +142,8 @@ pub layer NativeRunner(data: str): Runner needs { NativeCompiler, NativeHost, st
         if !is_native(module) { return wasm_run(module, path, bounds) }
         Ran { code: 0, body: [], kind: "", fault: "a native app takes a whole request", fuel: 0, memory: 0 }
     }
+
+    fn locked(app: str, lane: u64) -> bool { NativeHost.locked(lane, "${app_dir(data, app)}/files") }
 
     fn claim(app: str, lane: u64) -> u64 { NativeHost.claim("${app_dir(data, app)}/files", lane) }
 

@@ -93,25 +93,6 @@ priv fn set_at(at: u64, value: u64) needs { std.Unsafe } {
 /// The record of the request this thread is running; 0 while it runs `main`.
 priv fn running() -> u64 needs { Thread, std.Unsafe } { peek(80) }
 
-/// `running`, when the request may be suspended at a wait: 0 too while it holds what only one
-/// caller may have at a time (its record at offset 144), so that nothing else runs into it.
-priv fn yielding() -> u64 needs { Thread, std.Unsafe } {
-    let call: u64 = peek(80)
-    if call != 0 && get(call + 144) != 0 { 0u64 } else { call }
-}
-
-@export("blood_vx_hold")
-fn hold(n: u64) { provide { std.Unsafe } { provide { Thread } {
-    let call: u64 = running()
-    if call != 0 { set_at(call + 144, get(call + 144) + n) }
-} } }
-
-@export("blood_vx_drop")
-fn drop(n: u64) { provide { std.Unsafe } { provide { Thread } {
-    let call: u64 = running()
-    if call != 0 { set_at(call + 144, if get(call + 144) > n { get(call + 144) - n } else { 0u64 }) }
-} } }
-
 /// `CLOCK_MONOTONIC`, in nanoseconds.
 priv fn now() -> u64 needs { Thread } {
     let time: Vec<u8> = Vec.filled(16, 0u8)
@@ -173,7 +154,7 @@ fn wait_poll(fds: u64, nfds: u64, timeout: u64) -> u8 { provide { std.Unsafe } {
         poke(32, fds)
         return 2u8
     }
-    let call: u64 = yielding()
+    let call: u64 = running()
     if call == 0 {
         wait_for(fds, nfds, timeout)
         return 0u8
@@ -185,7 +166,7 @@ fn wait_poll(fds: u64, nfds: u64, timeout: u64) -> u8 { provide { std.Unsafe } {
 
 /// An epoll set is itself readable once it has something to give.
 priv fn wait_set(set: u64, millis: u64) -> u8 needs { Thread, std.Unsafe } {
-    let call: u64 = yielding()
+    let call: u64 = running()
     let at: u64 = if call == 0 { block() + 40 } else { call + 72 }
     // fd, events = POLLIN
     set_at(at, (set & 4294967295) | (1u64 << 32))
@@ -221,7 +202,7 @@ fn zero_timespec() -> u64 { provide { std.Unsafe } { provide { Thread } { block(
 /// looked at.
 @export("blood_sm_wait_sleep")
 fn wait_sleep(nanos: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
-    let call: u64 = yielding()
+    let call: u64 = running()
     if call == 0 {
         let limit: Vec<u8> = time(nanos / 1000000000, nanos % 1000000000)
         // CLOCK_MONOTONIC
@@ -238,7 +219,7 @@ fn wait_sleep(nanos: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
 /// request and the sleep is Blood's own.
 @export("blood_sm_wait_park")
 fn wait_park(until: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
-    let call: u64 = yielding()
+    let call: u64 = running()
     if call == 0 { return 2u8 }
     if now() >= until {
         set_at(call + 8, WAIT_NONE)
@@ -250,14 +231,14 @@ fn wait_park(until: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
 } } }
 
 /// The same call where the pass rewrote nothing, as through a function value.
-@export("blood_vx_park")
+@export("blood_sm_vx_park")
 fn park(_until: u64) -> u8 { 2u8 }
 
-@export("blood_vx_until")
+@export("blood_sm_vx_until")
 fn until(nanos: u64) -> u64 { provide { Thread } { after(nanos) } }
 
 /// A scope was cancelled, on any thread: every serving thread looks at its sleepers again.
-@export("blood_vx_cancelled")
+@export("blood_sm_vx_cancelled")
 fn cancelled() { provide { std.Unsafe } { provide { Thread } {
     set_at(CANCELLED_AT, std.u64.wrapping_add(get(CANCELLED_AT), 1))
     let one: Vec<u8> = [1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
@@ -268,7 +249,7 @@ fn cancelled() { provide { std.Unsafe } { provide { Thread } {
 } } }
 
 /// The reply of the request this thread is running, copied for the server, which frees it.
-@export("blood_vx_reply")
+@export("blood_sm_vx_reply")
 fn reply(from: u64, len: u64) { provide { std.Unsafe } { provide { Thread } {
     let call: u64 = running()
     if call == 0 { return }
@@ -282,7 +263,7 @@ fn reply(from: u64, len: u64) { provide { std.Unsafe } { provide { Thread } {
 /// A file sync of a request is made by one of the server's helpers, on a descriptor of its own.
 @export("blood_sm_wait_sync")
 fn wait_sync(fd: u64, datasync: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
-    let call: u64 = yielding()
+    let call: u64 = running()
     if call == 0 { return 0u8 }
     if get(call + 8) == WAIT_SYNCED { return 0u8 }
     if get(call + 8) != WAIT_SYNC {

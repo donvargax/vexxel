@@ -202,6 +202,9 @@ pub fn no_app(site: Site, app: str) -> Option<http.Response> needs { std.sys.Fs 
     }
 }
 
+/// Whether the app can take a request on its lane now.
+pub fn held_off(app: str, lane: u64) -> bool needs { apps.Runner } { apps.Runner.locked(app, lane) }
+
 /// The lane that is to run the app's request: `lane`, unless a native app's copy is another's.
 /// Asked inside the app's gate, so that what is deployed stays the same.
 pub fn lane_of(site: Site, app: str, lane: u64) -> u64 needs { apps.Runner, std.sys.Fs } {

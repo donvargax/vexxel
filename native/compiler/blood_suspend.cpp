@@ -53,13 +53,14 @@ namespace {
 enum class Wait { None, Fsync, Fdatasync, Poll, EpollWait, EpollPwait2, Sleep, Park };
 
 // A request's own function: see the head of this file.
-bool isRequest(const Function &F) { return F.getName().starts_with("blood$http.vexxel_call_"); }
+bool isRequest(const Function &F) { return F.getName().contains("http.vexxel_call_"); }
 
-// The runtime's own waits are lock back-off and thread parking: they keep the thread.
+// The runtime's own waits are lock back-off and thread parking: they keep the thread. So does an
+// app's ordinary handler, run through `http.vexxel_serial_*`, whose requests are one at a time.
 bool isRuntime(const Function &F) {
   StringRef N = F.getName();
   return N.contains("$std.rt.") || N.contains("$std.sync.") || N.starts_with("__blood_") ||
-         N.starts_with("blood_rt_");
+         N.starts_with("blood_rt_") || N.contains("http.vexxel_serial_");
 }
 
 bool isExport(const Function &F) {
@@ -80,7 +81,7 @@ Wait waitOf(const CallBase &C) {
   if (!G->isDeclaration())
     return Wait::None;
   // `std.tasks.sleep`, as the patched library waits in it.
-  if (N == "blood_vx_park")
+  if (N == "blood_sm_vx_park")
     return Wait::Park;
   if (N == "fsync")
     return Wait::Fsync;
@@ -102,6 +103,9 @@ struct Builder {
   LLVMContext &Cx;
   Type *Ptr, *I1, *I8, *I32, *I64, *Void;
   DenseMap<Function *, Function *> Clone;
+  // Where each resumable body's own code begins. A block has no name to be found by in a real
+  // link, which discards them.
+  DenseMap<Function *, BasicBlock *> Begins;
 
   Builder(Module &M)
       : M(M), Cx(M.getContext()), Ptr(PointerType::get(Cx, 0)), I1(Type::getInt1Ty(Cx)),
@@ -255,7 +259,9 @@ struct Builder {
     return Cells;
   }
 
-  // Exchanges the thread's cells with those kept in the record at `Call`, from offset 96.
+  // Exchanges the thread's cells with those kept in the record at `Call`, from offset 96. The last,
+  // at offset 144, is the word of `__blood_rt_tls` at 56 (std/sync/mutex.blood, TLS_HELD_MUTEX):
+  // the head of the chain of locks held. Each request has its own, and the server reads it.
   void swapCells(IRBuilder<> &B, Value *Call) {
     unsigned I = 0;
     for (GlobalVariable *G : ownCells()) {
@@ -263,10 +269,18 @@ struct Builder {
       if (!G)
         continue;
       Value *At = intrinsic(B, Intrinsic::threadlocal_address, {G}, {Ptr});
-      Value *Mine = B.CreateLoad(I64, At);
-      B.CreateStore(B.CreateLoad(I64, Kept), At);
-      B.CreateStore(Mine, Kept);
+      exchange(B, At, Kept);
     }
+    if (GlobalVariable *Tls = M.getGlobalVariable("__blood_rt_tls", true)) {
+      Value *At = intrinsic(B, Intrinsic::threadlocal_address, {Tls}, {Ptr});
+      exchange(B, B.CreateConstInBoundsGEP1_64(I8, At, 56), B.CreateConstInBoundsGEP1_64(I8, Call, 144));
+    }
+  }
+
+  void exchange(IRBuilder<> &B, Value *At, Value *Kept) {
+    Value *Mine = B.CreateLoad(I64, At);
+    B.CreateStore(B.CreateLoad(I64, Kept), At);
+    B.CreateStore(Mine, Kept);
   }
 
   // Ends a turn of the request whose machine is `H`, with its cells still in the thread.
@@ -329,8 +343,9 @@ struct Builder {
   // call @request(...)  ->  h = request.sm(...), with the request's cells; not awaited.
   void rewriteRequest(CallInst *C, Function *Callee) {
     Function *Child = Clone.lookup(Callee);
+    // A request's function returns Blood's unit: whatever stands for it is nothing to wait for.
     if (!C->getType()->isVoidTy())
-      report_fatal_error(Twine("blood-suspend: ") + Callee->getName() + " returns a value");
+      C->replaceAllUsesWith(Constant::getNullValue(C->getType()));
     IRBuilder<> B(C);
     Value *Call = B.CreateCall(host("blood_sm_call_begin", Ptr, {}), {});
     // It starts in the scope `serve` is in, with an arena of its own.
@@ -343,6 +358,12 @@ struct Builder {
                       B.CreateConstInBoundsGEP1_64(I8, Call, Name.contains("ctx") ? 96 + 8 * 4 : 96 + 8 * 5));
     swapCells(B, Call);
     SmallVector<Value *, 8> Args(C->args());
+    // The resumable body writes its result where it is told: a unit, which nobody reads.
+    if (Child->arg_size() > Args.size()) {
+      Type *Unit = Callee->getReturnType();
+      Args.push_back(new GlobalVariable(M, Unit, false, GlobalValue::InternalLinkage,
+                                        Constant::getNullValue(Unit), "vexxel.unit"));
+    }
     CallInst *H = B.CreateCall(Child, Args);
     H->setCallingConv(Child->getCallingConv());
     B.CreateCall(turnEnd(), {Call, H});
@@ -364,10 +385,7 @@ struct Builder {
           else if (A->getType()->isPointerTy() && !isa<Constant>(A))
             errs() << "blood-suspend: note: argument " << I << " of " << F->getName() << " is not a local\n";
         }
-    BasicBlock *Body = nullptr;
-    for (BasicBlock &BB : *N)
-      if (BB.getName() == "sm.begin")
-        Body = BB.getTerminator()->getSuccessor(0);
+    BasicBlock *Body = Begins.lookup(N);
     IRBuilder<> Head(&N->getEntryBlock(), N->getEntryBlock().begin());
     IRBuilder<> Copy(Body, Body->getFirstInsertionPt());
     for (unsigned I = 0; I < F->arg_size(); I++) {
@@ -470,6 +488,7 @@ struct Builder {
     N->setSection("");
 
     BasicBlock *Body = &N->getEntryBlock();
+    Begins[N] = Body;
     BasicBlock *Entry = BasicBlock::Create(Cx, "sm.entry", N, Body);
     BasicBlock *Alloc = BasicBlock::Create(Cx, "sm.alloc", N, Body);
     BasicBlock *Begin = BasicBlock::Create(Cx, "sm.begin", N, Body);
@@ -710,14 +729,20 @@ struct BloodSuspend : PassInfoMixin<BloodSuspend> {
   static bool isRequired() { return true; }
 
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+    // The patched library's own calls on the server's shim, which has them under `blood_sm_vx_`;
+    // a library links without it. They are renamed rather than only made weak: lld takes the names
+    // a library needs from its bitcode, before this pass, and would refuse the ones it read there.
+    bool Renamed = false;
+    for (Function &F : M)
+      if (F.isDeclaration() && F.getName().starts_with("blood_vx_")) {
+        F.setName("blood_sm_vx_" + F.getName().drop_front(9).str());
+        F.setLinkage(GlobalValue::ExternalWeakLinkage);
+        Renamed = true;
+      }
     // Set by the cdylib's embedding runtime; its absence means this is not a tenant library.
     GlobalVariable *Path = M.getGlobalVariable("__blood_sm_path", true);
     if (!Path)
-      return PreservedAnalyses::all();
-    // The server's shim has these; a library links without it.
-    for (Function &F : M)
-      if (F.isDeclaration() && F.getName().starts_with("blood_vx_"))
-        F.setLinkage(GlobalValue::ExternalWeakLinkage);
+      return Renamed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 
     SetVector<Function *> Set;
     for (Function &F : M)
