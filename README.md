@@ -393,7 +393,7 @@ was written after the copy is then gone, so keep the file you replace.
 | `fuel_per_sec` | 100,000,000 | Instructions a second. A request let in may run its whole `fuel`; what it overspends is owed, and the app is refused until that is paid. |
 | `max_pages` | 64 | Memory, in 64 KiB pages. |
 | `slots` | none | Requests admitted at once, those still waiting their turn included. Unlimited for each app unless you set it; 0 refuses them all. A native app handles them one at a time. The server runs 4 requests at once in all, and a waiting request holds one of the 4, so without `slots` one app's requests can hold them all. |
-| `kv_keys`, `kv_value` | 32, 4096 | Keys in the store, and bytes in a value. |
+| `kv_keys`, `kv_value` | none | Keys in the store, and bytes in a value. Unlimited unless you set them; `kv_keys` 0 takes no new key. A key is at most 256 bytes either way. |
 | `max_wasm`, `max_native_source` | none | Bytes in a module, and in a native app's packed source. Unlimited unless you set them. |
 | `max_deployments` | none | Versions kept; unlimited unless set. A new version over it is refused. |
 

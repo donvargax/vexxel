@@ -145,9 +145,14 @@ priv fn kv_put(mut x: wasm.Instance, b: Bounds, args: Vec<u64>) -> u64 needs { s
     let klen: u64 = args[1] & 4294967295
     let vlen: u64 = args[3] & 4294967295
     charge(mut x, 20000 + klen + vlen)?
-    if klen > 256 || vlen > b.limits.kv_value { return 1 }
+    if klen > 256 { return 1 }
+    if b.limits.kv_value is .Some(most) {
+        if vlen > most { return 1 }
+    }
     let path: str = kv_path(b, read_mem(x, args[0], args[1])?)
-    if !std.sys.Fs.exists(path)? && std.sys.Fs.list(b.kv_dir)?.len() >= b.limits.kv_keys { return 2 }
+    if b.limits.kv_keys is .Some(most) {
+        if !std.sys.Fs.exists(path)? && std.sys.Fs.list(b.kv_dir)?.len() >= most { return 2 }
+    }
     std.sys.Fs.write(path, read_mem(x, args[2], args[3])?)?
     0
 }
