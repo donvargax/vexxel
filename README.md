@@ -474,10 +474,12 @@ running version keeps answering.
   - It does not undo what the app wrote into memory before the fault, or free a lock it held: a
     lock shared by the whole process stays held. A fault outside the app's code, or on a thread
     the app started itself, still ends the server.
-- **No limit on time or memory.** `fuel`, `fuel_per_sec` and `max_pages` do not apply. A loop
-  that never ends holds a shared serving thread, and four of those stop every app. A leak grows
-  until the server restarts, and can take the server with it. Restarting the server is the remedy;
-  it interrupts every app.
+- **No limit on time or memory.** Native code uses no `fuel` and has no `max_pages` limit.
+  Admission still checks `fuel_per_sec` for the app name. A zero rate refuses every request
+  with 429. After switching from Wasm to native, requests can still get 429 until the name's
+  Wasm debt is paid. A loop that never ends holds a shared serving thread, and four of those
+  stop every app. A leak grows until the server restarts and can take the server with it.
+  Restarting the server interrupts every app.
 - **One request at a time, except on worker routes.** See
   [requests that wait](#requests-that-wait). `slots` sets how many requests are admitted, the
   waiting ones included. Requests and replies have no size limit of their own.
