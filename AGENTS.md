@@ -1,14 +1,13 @@
 # Rules for vexxel
 
-- Aim for top performance, achieved as efficiently as possible: both the speed of what is built and
-  the CPU, memory and effort it costs.
+- Aim for top performance as efficiently as possible.
 - Measure before imposing any limit. Add no size, count, queue length, timeout or quota that can
   refuse work unless the project owner asked for it. Measure candidate limits and put them on the
   roadmap. At handover, name any number you picked as your own choice, what it protects and whose
   work it could interrupt.
 - Anything Blood can do must be written in Blood. Before writing any new C or C++, identify exactly
   what Blood cannot do, explain why with the compiler's exact refusal, and put it to the project
-  owner to decide. There are two existing exceptions:
+  owner to decide. Two files already use those languages.
   - `native/compiler/blood_suspend.cpp`, a link-time pass written against LLVM's C++ pass plugin API.
   - `live/pkg/live/shim.c`, which opens a two-way socket to a long-running compiler, because
     `std.sys.Process` waits for a command to exit.
