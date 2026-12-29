@@ -75,9 +75,8 @@ priv const PIECE: u64 = 65536
 priv const MORE: u64 = 1u64 << 63
 priv const STOP: u64 = 1u64 << 61
 
-/// The serving threads that run apps, and after them one for a caller that has no lane.
+/// The serving threads that run apps.
 pub const LANES: u64 = 4
-priv const SOLO: u64 = 4
 /// Helper threads that make apps' file syncs. More syncs than these queue behind them.
 pub const HELPERS: u64 = 4
 
