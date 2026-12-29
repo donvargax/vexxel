@@ -866,9 +866,11 @@ image's: `vexxel --version` does not follow it.
 is pushed. To finish a release that stopped part of the way, re-run the failed jobs of its CI run.
 That does nothing when the commit is already released, or when a newer one has taken a later number.
 
-Not every commit gets a release of its own. A failed run releases nothing, and when several pushes
-arrive while a run is in progress, GitHub keeps only the newest one waiting. The next release's notes
-cover the commits that were passed over.
+Runs on `main` take turns. Pushes that arrive while one is in progress wait in a queue, so each is
+checked and can be released. GitHub keeps at most 100 runs waiting and cancels what arrives beyond
+that, and it does not guarantee their order: a run that comes after a newer commit's release
+publishes nothing. A failed or cancelled run releases nothing. The next release's notes cover the
+commits that got no release of their own.
 
 ## CI
 

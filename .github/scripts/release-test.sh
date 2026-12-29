@@ -95,7 +95,10 @@ check 'latest is that commit' "$fix" "$(holds latest)"
 check 'the notes name the commit' 1 "$(grep -c "Built and tested from commit $fix" "$FAKE/releases/v0.1.1")"
 check 'the notes list the fix' 1 "$(grep -c '^- fix: one' "$FAKE/releases/v0.1.1")"
 check 'the notes leave out what 0.1.0 had' 0 "$(grep -c 'the start' "$FAKE/releases/v0.1.1" || true)"
-check 'the notes say how versions are numbered' 1 "$(grep -c '^Versions: before 1.0.0' "$FAKE/releases/v0.1.1")"
+rule=$(sed -n '/^Versions:/,$p' "$FAKE/releases/v0.1.1" | paste -sd' ')
+check 'the notes say how versions are numbered' \
+  'Versions: before 1.0.0, a feature or a breaking change raises the minor number and any other change the patch number. From 1.0.0, a breaking change raises the major number, a feature the minor number and any other change the patch number.' \
+  "$rule"
 commit 'feat(host): two'
 release >/dev/null
 check 'a feature raises the minor' 'v0.1.1 v0.2.0' "$(tags)"

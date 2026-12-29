@@ -122,7 +122,8 @@ digest=$(sed -n 's/.*digest: \(sha256:[0-9a-f]*\).*/\1/p' "$work/push" | tail -n
   done
   printf '\n---\n\n'
   echo "Versions: before 1.0.0, a feature or a breaking change raises the minor number and any other"
-  echo "change the patch number."
+  echo "change the patch number. From 1.0.0, a breaking change raises the major number, a feature the"
+  echo "minor number and any other change the patch number."
 } >"$work/notes.md"
 
 gh release create "$next" --verify-tag --title "$next" --notes-file "$work/notes.md"
