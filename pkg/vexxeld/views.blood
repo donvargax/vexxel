@@ -536,11 +536,14 @@ pub fn app_page(site: Site, theme: str, app: str, asked_range: str) -> Option<ht
     let kind: str = kind_of_app(site.data, app, current)?
     let native: bool = kind == "Native"
     let data: str = if native { "the app's own files" } else if std.sys.Fs.exists(apps.data_file(site.data, app))? { "SQLite database" } else { "no database" }
+    let at_once: str = match limits.slots { .Some(most) => ", $most at once", .None => "" }
     let facts: html.Html = html.Html.concat([
         fact("Kind", kind),
         fact("Version", short_id(current)),
         fact("Last switched to (UTC)", served_since(switched.lines.view_of(), current, down, cut)),
-        fact("Limits", if native { "${limits.slots} at once; none on time or memory" } else { "${limits.fuel} instructions a request, ${limits.slots} at once, ${tenths(limits.max_pages.to_f64() / 16.0)} MB" }),
+        fact("Limits", if native {
+            match limits.slots { .Some(most) => "$most at once; none on time or memory", .None => "none on time or memory" }
+        } else { "${limits.fuel} instructions a request$at_once, ${tenths(limits.max_pages.to_f64() / 16.0)} MB" }),
         fact("Data", data),
     ])
     let now_tiles: Vec<html.Html> = [

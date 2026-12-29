@@ -12,8 +12,6 @@ pub struct Limits {
     pub fuel_per_sec: u64,
     /// Guest memory, in 64 KiB pages.
     pub max_pages: u64,
-    /// Requests of the app running at once.
-    pub slots: u64,
     pub kv_keys: u64,
     pub kv_value: u64,
     /// The largest Wasm module a deploy may send, in bytes; unlimited when left out.
@@ -23,18 +21,20 @@ pub struct Limits {
     pub max_native_source: Option<u64>,
     /// The most modules kept for the app; unlimited when left out.
     pub max_deployments: Option<u64>,
+    /// Requests of the app running at once; unlimited when left out, and none at 0.
+    pub slots: Option<u64>,
 }
 
 pub const DEFAULTS: Limits = Limits {
     fuel: 20000000,
     fuel_per_sec: 100000000,
     max_pages: 64,
-    slots: 2,
     kv_keys: 32,
     kv_value: 4096,
     max_wasm: .None,
     max_native_source: .None,
     max_deployments: .None,
+    slots: .None,
 }
 
 /// Part of a `Limits`: what is left out keeps the value below it.
@@ -63,12 +63,12 @@ priv fn over(base: Limits, c: Change) -> Limits {
         fuel: c.fuel ?? base.fuel,
         fuel_per_sec: c.fuel_per_sec ?? base.fuel_per_sec,
         max_pages: c.max_pages ?? base.max_pages,
-        slots: c.slots ?? base.slots,
         kv_keys: c.kv_keys ?? base.kv_keys,
         kv_value: c.kv_value ?? base.kv_value,
         max_wasm: match c.max_wasm { .Some(most) => .Some(most), .None => base.max_wasm },
         max_native_source: match c.max_native_source { .Some(most) => .Some(most), .None => base.max_native_source },
         max_deployments: match c.max_deployments { .Some(most) => .Some(most), .None => base.max_deployments },
+        slots: match c.slots { .Some(most) => .Some(most), .None => base.slots },
     }
 }
 

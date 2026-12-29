@@ -124,7 +124,7 @@ struct Counted { use_: Use, now_ns: u64, said: u64 }
 
 priv fn small() -> Limits {
     let l: Limits = DEFAULTS
-    l.slots = 2
+    l.slots = .Some(2)
     l.fuel_per_sec = 2
     l
 }
@@ -164,6 +164,28 @@ test "requests are let in as the model says" {
     found.verdict.assert_proved()
     let real: Counted = Counted { use_: fresh_use(small(), 0), now_ns: 0, said: 0 }
     spec.conform(found.space, mut real, .{ name: "admission" })
+}
+
+// What a third request is told while two are held, under the limits file `text`.
+priv fn third(text: str, app: str) -> Verdict fails { std.json.Bad } {
+    let limits: Limits = limits_of(parse_limits(text)?, app)
+    let held: Use = fresh_use(limits, 0)
+    held.running = 2
+    held.admit(limits, 0)
+}
+
+// An example test because a server with its native apps one request at a time cannot yet show
+// three of them answering at once.
+test "ID-LIMIT-03 an app's requests at once are limited only when the operator says so" {
+    assert third("{}", "a")? == .In
+    assert third("{\"apps\": {\"a\": {\"fuel\": 5}}}", "a")? == .In
+    assert third("{\"default\": {\"slots\": 2}}", "a")? == .NoSlot
+    assert third("{\"default\": {\"slots\": 3}}", "a")? == .In
+    assert third("{\"default\": {\"slots\": 0}}", "a")? == .NoSlot
+    assert third("{\"default\": {\"slots\": 2}, \"apps\": {\"a\": {\"fuel\": 5}}}", "a")? == .NoSlot
+    assert third("{\"default\": {\"slots\": 2}, \"apps\": {\"a\": {\"slots\": 3}}}", "a")? == .In
+    assert third("{\"apps\": {\"a\": {\"slots\": 2}}}", "a")? == .NoSlot
+    assert third("{\"apps\": {\"a\": {\"slots\": 2}}}", "b")? == .In
 }
 
 // An example test because the waits add up to ten minutes and more, which no scenario can sit

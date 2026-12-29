@@ -32,7 +32,9 @@ pub fn Use.admit(mut u: Use, limits: Limits, now_ns: u64) -> Verdict {
         u.budget = if rest >= per_sec - u.budget { per_sec } else { u.budget + rest }
         u.at_ns = now_ns
     }
-    if u.running >= limits.slots { return Verdict.NoSlot }
+    if limits.slots is .Some(most) {
+        if u.running >= most { return Verdict.NoSlot }
+    }
     if u.budget == 0 { return Verdict.Spent }
     u.running += 1
     Verdict.In
