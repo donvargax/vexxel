@@ -892,9 +892,10 @@ sides taking turns, and a cell is the median with the lowest and highest round. 
 waiting route at about 333 requests a second, so read its latency over 3,000 ms, memory and CPU.
 
 **It only reports.** Nothing fails a build or blocks a merge on these figures; what could not be
-measured is said in the summary. Shared runners are noisy, and how much two runs of one commit
-differ has not been measured here, so do not read a small change as real. The server measured is
-`vexxeld`, built with `--release`, not the image's live build.
+measured is said in the summary. Shared runners are noisy: two runs of one commit differ, and the
+spread within a run or across a few repeats does not establish a general noise floor. Do not read a
+small change as real. The server measured is `vexxeld`, built with `--release`, not the image's live
+build.
 
 ## Licence
 
