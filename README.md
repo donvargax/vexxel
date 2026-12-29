@@ -399,7 +399,7 @@ was written after the copy is then gone, so keep the file you replace.
 | `fuel` | 20,000,000 | Instructions one request may run, host calls included. |
 | `fuel_per_sec` | 100,000,000 | Instructions a second. A request let in may run its whole `fuel`; what it overspends is owed, and the app is refused until that is paid. |
 | `max_pages` | 64 | Memory, in 64 KiB pages. |
-| `slots` | none | Requests admitted at once, those still waiting their turn included. Unlimited for each app unless you set it; 0 refuses them all. A native app handles them one at a time. The server runs 4 requests at once in all, and a waiting request holds one of the 4, so without `slots` one app's requests can hold them all. |
+| `slots` | none | Requests admitted at once, those still waiting their turn included. Unlimited for each app unless you set it; 0 refuses them all. A native app handles them one at a time, except on [worker routes](#requests-that-wait). The server runs 4 requests at once in all, and a waiting request holds one of the 4 except there, so without `slots` one app's requests can hold them all. |
 | `kv_keys`, `kv_value`, `kv_key` | none | Keys in the store, bytes in a value, and bytes in a key. Unlimited unless you set them; `kv_keys` 0 takes no new key. |
 | `log_lines`, `log_bytes` | none | A Wasm request's log lines that are logged, and bytes of each; what is over is left out. Unlimited unless you set them; `log_lines` 0 logs none. |
 | `max_wasm`, `max_native_source` | none | Bytes in a module, and in a native app's packed source. Unlimited unless you set them. |
@@ -474,24 +474,15 @@ running version keeps answering.
   that never ends holds a shared serving thread, and four of those stop every app. A leak grows
   until the server restarts, and can take the server with it. Restarting the server is the remedy;
   it interrupts every app.
-- A native app handles one request at a time: a second request waits until the first is answered,
-  also while the first only waits on a database or an outgoing call. `slots` sets how many are
-  admitted, the waiting ones included. Requests and
-  replies have no size limit of their own. `max_native_source`, `slots` and `max_deployments`
-  apply.
+- **One request at a time, except on worker routes.** See
+  [requests that wait](#requests-that-wait). `slots` sets how many requests are admitted, the
+  waiting ones included. Requests and replies have no size limit of their own.
+  `max_native_source`, `slots` and `max_deployments` apply.
 - The Blood compiler refuses a source file over 16 MiB.
 - **Three ways of serving.** `http.serve`; `http.listen_on` with one direct `http.serve_on`; and
   `http.BoundServer.bind` with `run` or `run_on_signals`. None of them opens the port the app
   names. `listen_on` gives any listener the app opens, for HTTP or not, a loopback port of the
   system's choosing, so nothing reaches one of another protocol.
-  - Requests to an app run one after another, whatever its `max_conns` or worker count says. A
-    handler that calls its own app waits for itself.
-  - While the app's worker pool is active (`WorkerLane.FromPool`), a route planned for a worker is
-    submitted to that pool, and its `WorkerHandler` runs on one of the pool's threads. The serving
-    thread, one of the server's shared four, is held until the answer is ready and checks for it
-    every 1 ms, an interval set by Vexxel's native adapter. The pool therefore adds no overlap.
-  - With no pool (`WorkerLane.None`), such a route goes to the app's `Exchange.handle` on the
-    serving thread, as in Blood's own server.
   - With `serve_on` and `BoundServer`, `on_tick` and the `Ticker` never run, the app's own signal
     watcher and `ServerHandle.reload` are not looked at, and `serve_on`'s options do nothing.
   - With `BoundServer`, event streams and upgrades answer 501. A pulled body is collected whole,
@@ -512,12 +503,6 @@ running version keeps answering.
 - The app may be one standalone package or a local workspace with one program in it, deployed
   unchanged: its `grants` apply, its `toolchain` pin is ignored, and its `.Blood` packages are the
   ones Vexxel ships.
-- **A waiting app holds a thread.** A wait holds one of the four shared serving threads until it
-  ends, so other requests, of other apps too, can be slowed or, with all four held, stopped. Only
-  the wait for the next request, in any of the three ways of serving, frees its thread: a sleep or
-  an outgoing request holds it, also when called by name. Where a function that can wait is passed as a value and
-  called through it (`http.Client.Host` is one such use), the deploy succeeds and warns, naming
-  the function and where it is used, as `warning` with `--json`.
 - A `main` that fails ends the app's instance; what it failed with is not printed.
 - No third-party Git dependencies, and no `ffi` in the app's `package.blood`.
 - A `main` that fails to start shows at the first request, not at deploy.
@@ -525,6 +510,41 @@ running version keeps answering.
 - A replaced version's code stays loaded until the server restarts.
 
 What may improve these is in the [roadmap](ROADMAP.md).
+
+#### Requests that wait
+
+A native app answers a second request while its first one waits **only on worker routes**: a route
+added with a `.Worker` body plan, in an app that serves with `http.BoundServer` and has a worker
+pool. Vexxel runs the app's `WorkerHandler` for such a route on one of its own four serving
+threads, not on the pool's, and pauses it where it waits. The pool's `max_in_flight` counts those
+requests, as in Blood. Everything else is one request at a time: ordinary routes, the `Exchange`
+code of a worker route (its head check and `on_send`), and apps served with `http.serve` or
+`http.serve_on`.
+
+A worker route gives up its thread while it waits for a socket or another descriptor to be ready,
+in `std.tasks.sleep` (which a cancelled scope still ends early), in SQLite's wait for a locked
+database, and in a file sync (`fsync` or `fdatasync`), which a helper thread makes.
+
+**These waits still hold a serving thread**, and with it every request waiting to go on there, of
+other apps too:
+
+- A wait in a function that was passed as a value and called through it, closures included
+  (`http.Client.Host` is one such use). The deploy succeeds and warns, naming the function and
+  where it is used, as `warning` with `--json`.
+- A wait in code that runs one request at a time, listed above.
+- A call that blocks its own thread: `std.sys.Clock.sleep`, reading or writing a file, and waiting
+  for another task or thread, such as joining a task, receiving from a channel, or taking a lock
+  or a permit that one of the app's own threads holds.
+
+**Locks.** While a request waits with a `std.sync.Mutex` (also through `Shared.with_mutex`) or a
+`std.sync.Semaphore` permit held, its app takes no other request and goes on with no other, even
+if the semaphore has permits to spare. Other apps carry on. Two things are not covered:
+
+- **Do not wait inside a `SingleFlight`'s work on a worker route.** A second request for the same
+  key then blocks the thread the first needs, neither is ever answered, and the server has to be
+  killed.
+- A transaction left open across a wait is not kept to its request: the app's next request can
+  run its statements inside it.
 
 ### Telemetry
 

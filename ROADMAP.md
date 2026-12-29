@@ -25,29 +25,11 @@ limits, are in the [README](README.md#native-apps).
 - **Overlap on ordinary routes.** Needs a build-time check that the handler's layer holds nothing
   two requests may not share.
 - **Other things held across a wait.** A request that waits on a worker route keeps its app's
-  other requests out only for a `std.sync.Mutex` or `Shared.with_mutex` it holds. Not tracked: a
-  semaphore permit, a `SingleFlight` leader, a SQL transaction (the lane's next request could
-  join an open SQLite transaction) and a hand-written `BEGIN`. **A semaphore permit held across
-  a wait can hang the app for good:** a second request that wants the permit blocks the serving
-  thread the first needs to go on. Seen in a test: neither request answered, later ones to that app
-  timed out, and the server did not stop on SIGTERM. A `SingleFlight` follower would likely do the
-  same (not tested).
-- **Several serving loops.** An app has one; one that forks several is refused at deploy.
-- **Liveness and readiness checks.** The server learns that an app is broken only when a
-  request crashes it.
-- **Hardware memory domains.** Keep one app's memory out of reach of another's, using what the
-  processor offers. Today a fault can damage what
-  the whole process shares.
-- **Time-slicing compute.** Let a long computation yield, so it shares a thread instead of holding
-  it until it ends.
-- **Memory leaked by failed calls.** A trapped call or a crashed copy does not free what it held.
-- **Unloading.** Free an old version's code and memory after a deploy or a rollback. A loaded
-  library cannot yet be assumed safe to close.
-- **Code the operator does not trust.** Split each app into its own code and a wrapper that alone
-  holds capabilities, so an app's declared effects limit what it can reach. Today they only record
-  what it says it needs.
-- **Third-party Git dependencies.** A native app may only use the packages Vexxel ships. Fetching
-  others at build time needs a threat model first.
+  other requests out for a `std.sync.Mutex`, `Shared.with_mutex` or `std.sync.Semaphore` permit it
+  holds. Not covered: a `SingleFlight` leader, where a second request for the same key blocks the
+  thread the leader needs, so neither is answered and the server ignores SIGTERM (seen in a test);
+  a SQL transaction (the lane's next request could join an open SQLite transaction) and a
+  hand-written `BEGIN`.
 
 ## The server
 
