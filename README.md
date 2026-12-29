@@ -129,9 +129,10 @@ the server and every app.
 
 - **Commands and scripts** send it as `Authorization: Bearer <key>`; the `vexxel` command reads it
   from the file named by `--key-file` or `VEXXEL_KEY_FILE`.
-- **A browser** gets a form at the control door's address. The cookie it then holds opens the
-  reading pages only (`/`, `/api/apps`, `/metrics`), never `/control`, is not readable by scripts,
-  is not sent over plain HTTP or from other sites, and ends with the browser session.
+- **A browser** gets a form at the control door's address. The cookie opens the reading pages
+  only (`/`, `/apps/APP`, `/logs`, `/traces`, `/api/apps` and `/metrics`). It never authorizes
+  `/control` requests. Scripts cannot read it. The browser does not send it over plain HTTP or
+  from other sites, and it expires with the browser session.
 - **Replace the key** with `vexxeld key --data DATA`, in the container
   `docker exec vexxel vexxeld key --data /data/vexxel`. The old key and open browser sessions stop
   working at once; the server keeps running.
