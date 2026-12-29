@@ -904,18 +904,26 @@ test "ID-DATA-06 Older code promoted again after a rename, and rolled back from,
 }
 
 fn sc_id_data_07(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/data.feature:85: a running server"
+    bdd_at = "pkg/vexxeld/features/data.feature:85: the app \"web\" may keep 2 deployments"
+    may_keep("web", 2)
+    bdd_at = "pkg/vexxeld/features/data.feature:86: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/data.feature:86: \"notes1\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/data.feature:87: \"notes1\" is deployed to \"web\""
     deployed_to("notes1", "web")?
-    bdd_at = "pkg/vexxeld/features/data.feature:87: \"/web/add/apricot\" answers 200 with '\"changes\":1'"
+    bdd_at = "pkg/vexxeld/features/data.feature:88: \"/web/add/apricot\" answers 200 with '\"changes\":1'"
     answers("/web/add/apricot", 200, "\"changes\":1")?
-    bdd_at = "pkg/vexxeld/features/data.feature:88: a deploy of \"notesbad\" to \"web\" is refused with 409 \"schema.failed\""
+    bdd_at = "pkg/vexxeld/features/data.feature:89: a deploy of \"notesbad\" to \"web\" is refused with 409 \"schema.failed\""
     guest_refused("notesbad", "web", 409, "schema.failed")?
-    bdd_at = "pkg/vexxeld/features/data.feature:89: \"web\" has 1 deployments and serves its latest"
+    bdd_at = "pkg/vexxeld/features/data.feature:90: \"web\" has 1 deployments and serves its latest"
     has_deployments("web", 1)?
-    bdd_at = "pkg/vexxeld/features/data.feature:90: \"/web/list\" answers 200 with '\"rows\":[[\"apricot\"]]'"
+    bdd_at = "pkg/vexxeld/features/data.feature:91: \"/web/list\" answers 200 with '\"rows\":[[\"apricot\"]]'"
     answers("/web/list", 200, "\"rows\":[[\"apricot\"]]")?
+    bdd_at = "pkg/vexxeld/features/data.feature:92: \"notes2\" is deployed to \"web\""
+    deployed_to("notes2", "web")?
+    bdd_at = "pkg/vexxeld/features/data.feature:93: \"web\" has 2 deployments and serves its latest"
+    has_deployments("web", 2)?
+    bdd_at = "pkg/vexxeld/features/data.feature:94: a deploy of \"notes3\" to \"web\" is refused with 409 \"deploy.limit\""
+    guest_refused("notes3", "web", 409, "deploy.limit")?
 }
 
 @tag("id-data-07", "in-process")

@@ -82,9 +82,13 @@ Feature: Each app has its own data, and a change of its shape loses none of it
 
   @ID-DATA-07
   Scenario: A shape the database cannot take deploys nothing
-    Given a running server
+    Given the app "web" may keep 2 deployments
+    And a running server
     When "notes1" is deployed to "web"
     And "/web/add/apricot" answers 200 with '"changes":1'
     Then a deploy of "notesbad" to "web" is refused with 409 "schema.failed"
     And "web" has 1 deployments and serves its latest
     And "/web/list" answers 200 with '"rows":[["apricot"]]'
+    When "notes2" is deployed to "web"
+    Then "web" has 2 deployments and serves its latest
+    And a deploy of "notes3" to "web" is refused with 409 "deploy.limit"

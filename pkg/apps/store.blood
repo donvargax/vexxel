@@ -243,13 +243,17 @@ pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switc
             },
         }
     }
-    if !std.sys.Fs.exists(path)? { std.sys.Fs.write(path, module.to_vec())? }
+    let added: bool = !std.sys.Fs.exists(path)?
+    if added { std.sys.Fs.write(path, module.to_vec())? }
     close_app(app)
     defer Gate.open(app)
     // Runs first, on a failure too: what is kept is what the disk says.
     defer refresh(data, app)
     let built: str = Runner.warning(app, module)
-    point(data, app, id, want, built)?
+    let result = point(data, app, id, want, built)?
+    // A refused migration must not use a deployment slot. Older versions can still be in history.
+    if added && result is .Err(_) { std.sys.Fs.remove(path)? }
+    move result
 }
 
 /// Moves the app's name back and leaves its database as it is. Code that cannot read all of it is

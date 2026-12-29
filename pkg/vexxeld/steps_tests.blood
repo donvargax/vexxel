@@ -12,7 +12,7 @@ pub struct Answer { status: u64, body: str, raw: Vec<u8>, kind: str, deployment:
 
 pub service Driver {
     /// The limits the next `start` is given for `app`.
-    fn limit(app: str, fuel: u64, per_sec: u64)
+    fn limit(app: str, setting: apps.Change)
     fn start(collector: bool) fails { bdd.Failed }
     /// A request at the control door with the key, or else at the public one.
     fn send(control: bool, post: bool, path: str, body: Vec<u8>) -> Answer fails { bdd.Failed }
@@ -54,13 +54,13 @@ priv fn new_limits() -> std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> {
     std.sync.Shared.new_mutex<Map<str, apps.Change>>(Map.new<str, apps.Change>())
 }
 
-priv fn change(fuel: u64, per_sec: u64) -> apps.Change {
-    apps.Change { fuel: .Some(fuel), fuel_per_sec: .Some(per_sec), max_pages: .None, slots: .None, kv_keys: .None, kv_value: .None, kv_key: .None, log_lines: .None, log_bytes: .None, max_wasm: .None, max_native_source: .None, max_deployments: .None }
+priv fn change(fuel: Option<u64>, per_sec: Option<u64>, versions: Option<u64>) -> apps.Change {
+    apps.Change { fuel, fuel_per_sec: per_sec, max_pages: .None, slots: .None, kv_keys: .None, kv_value: .None, kv_key: .None, log_lines: .None, log_bytes: .None, max_wasm: .None, max_native_source: .None, max_deployments: versions }
 }
 
-priv fn add_limit(all: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>, app: str, fuel: u64, per_sec: u64) {
+priv fn add_limit(all: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>, app: str, setting: apps.Change) {
     std.sync.Shared.with_mutex<Map<str, apps.Change>, ()>(all, |mut m: Map<str, apps.Change>| -> () {
-        m.insert(app.clone(), change(fuel, per_sec))
+        m.insert(app.clone(), setting.clone())
     })
 }
 
@@ -483,7 +483,7 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
     let limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> = new_limits()
     let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
 
-    fn limit(app: str, fuel: u64, per_sec: u64) { add_limit(limits, app, fuel, per_sec) }
+    fn limit(app: str, setting: apps.Change) { add_limit(limits, app, setting) }
 
     fn start(collector: bool) fails { bdd.Failed } {
         try {
@@ -716,7 +716,7 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
     let limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> = new_limits()
     let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
 
-    fn limit(app: str, fuel: u64, per_sec: u64) { add_limit(limits, app, fuel, per_sec) }
+    fn limit(app: str, setting: apps.Change) { add_limit(limits, app, setting) }
 
     fn start(collector: bool) fails { bdd.Failed } {
         let args: Vec<str> = []
@@ -2279,7 +2279,12 @@ pub fn lists_deployments(app: str, count: u64) needs { Driver } fails { bdd.Fail
 
 /// @step the app {string} may run {int} instructions a request and {int} a second
 pub fn may_run(app: str, fuel: u64, per_sec: u64) needs { Driver } {
-    Driver.limit(app, fuel, per_sec)
+    Driver.limit(app, change(.Some(fuel), .Some(per_sec), .None))
+}
+
+/// @step the app {string} may keep {int} deployments
+pub fn may_keep(app: str, count: u64) needs { Driver } {
+    Driver.limit(app, change(.None, .None, .Some(count)))
 }
 
 /// @step a running server

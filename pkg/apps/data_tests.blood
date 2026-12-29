@@ -4,13 +4,17 @@
 /// offers the newest copy it can.
 namespace apps
 
-/// The three shapes, as `testdata/notes1`, `notes2` and `notes3` declare them: the module's bytes
+/// The three working shapes and the required column from `testdata/notesbad`: the module's bytes
 /// are the version's digit.
 priv fn shape_of(version: u64) -> str {
     let id: str = "{\"name\":\"id\",\"decl\":\"INTEGER PRIMARY KEY\"}"
     let body: str = "{\"name\":\"body\",\"decl\":\"TEXT NOT NULL DEFAULT ''\"}"
     let text: str = "{\"name\":\"text\",\"decl\":\"TEXT NOT NULL DEFAULT ''\"}"
     let pinned: str = "{\"name\":\"pinned\",\"decl\":\"INTEGER NOT NULL DEFAULT 0\"}"
+    if version == 4 {
+        let owner: str = "{\"name\":\"owner\",\"decl\":\"TEXT NOT NULL\"}"
+        return "{\"tables\":[{\"name\":\"notes\",\"columns\":[$id,$owner]}]}"
+    }
     if version == 1 { return "{\"tables\":[{\"name\":\"notes\",\"columns\":[$id,$body]}]}" }
     if version == 2 { return "{\"tables\":[{\"name\":\"notes\",\"columns\":[$id,$body,$pinned]}]}" }
     "{\"tables\":[{\"name\":\"notes\",\"columns\":[$id,$text,$pinned]}],\"renames\":[{\"table\":\"notes\",\"from\":\"body\",\"to\":\"text\"}]}"
@@ -174,6 +178,14 @@ test "a deploy or a rollback keeps every value and says what the served code can
             for n in 0..60 {
                 roll = (roll * 1103515245 + 12345) % 2147483648
                 step(mut m, (roll / 65536) % 5, n)?
+            }
+            if !m.live.bodies.is_empty() {
+                // A refused change leaves the versions from this history available, and no new one.
+                let kept = std.sys.Fs.list("/data/apps/app/deployments")?.len()
+                let .Err(r) = deploy("/data", "app", b"4", DEFAULTS)? else { assert false; return }
+                assert r.rule == "schema.failed"
+                assert std.sys.Fs.list("/data/apps/app/deployments")?.len() == kept
+                assert file_is(data_file("/data", "app"), m.live)?
             }
         }
     }
