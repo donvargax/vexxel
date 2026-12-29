@@ -92,11 +92,15 @@ priv fn charge(mut x: wasm.Instance, cost: u64) fails { wasm.Fault } {
     x.fuel -= cost
 }
 
-/// A guest line is logged when written, in whatever span is open: the first 20, 256 bytes each.
+/// A guest line is logged when written, in whatever span is open: all of it, and every line,
+/// unless the app's `log_bytes` or `log_lines` says otherwise.
 priv fn say(mut lines: u64, b: Bounds, level: std.log.Level, text: [u8]) needs { std.Log } {
-    if lines >= 20 { return }
+    if b.limits.log_lines is .Some(most) {
+        if lines >= most { return }
+    }
     lines += 1
-    let line: str = std.text.from_utf8_lossy(if text.len() > 256 { text[0..256] } else { text })
+    let end: u64 = match b.limits.log_bytes { .Some(most) => std.num.min<u64>(most, text.len()), .None => text.len() }
+    let line: str = std.text.from_utf8_lossy(text[0..end])
     std.Log.log(level, b.app, line, [std.log.Field.Str("deployment", b.deployment.clone())])
 }
 
@@ -145,9 +149,16 @@ priv fn kv_put(mut x: wasm.Instance, b: Bounds, args: Vec<u64>) -> u64 needs { s
     let klen: u64 = args[1] & 4294967295
     let vlen: u64 = args[3] & 4294967295
     charge(mut x, 20000 + klen + vlen)?
-    if klen > 256 || vlen > b.limits.kv_value { return 1 }
+    if b.limits.kv_key is .Some(most) {
+        if klen > most { return 1 }
+    }
+    if b.limits.kv_value is .Some(most) {
+        if vlen > most { return 1 }
+    }
     let path: str = kv_path(b, read_mem(x, args[0], args[1])?)
-    if !std.sys.Fs.exists(path)? && std.sys.Fs.list(b.kv_dir)?.len() >= b.limits.kv_keys { return 2 }
+    if b.limits.kv_keys is .Some(most) {
+        if !std.sys.Fs.exists(path)? && std.sys.Fs.list(b.kv_dir)?.len() >= most { return 2 }
+    }
     std.sys.Fs.write(path, read_mem(x, args[2], args[3])?)?
     0
 }

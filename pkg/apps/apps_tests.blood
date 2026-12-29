@@ -188,6 +188,78 @@ test "ID-LIMIT-03 an app's requests at once are limited only when the operator s
     assert third("{\"apps\": {\"a\": {\"slots\": 2}}}", "b")? == .In
 }
 
+// What the guest is told, under the limits file `text`, when it puts 33 keys of one byte, then a
+// value of 4097 bytes, then a key of 300 bytes: the last of the 33 answers, then the other two.
+priv fn kv_puts(text: str) -> Vec<u64> needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, wasm.Fault } {
+    // A module of one page of memory and a `_start` that does nothing.
+    let module: [u8; 41] = [0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 5, 3, 1, 0, 1, 7, 10, 1, 6, 95, 115, 116, 97, 114, 116, 0, 0, 10, 4, 1, 2, 0, 11]
+    let x: wasm.Instance = wasm.instantiate(wasm.load(module)?, wasm.Limits { fuel: 10000000, max_pages: 1 })?
+    let b: Bounds = Bounds { app: "a", deployment: "d", limits: limits_of(parse_limits(text)?, "a"), kv_dir: "/kv", data_file: "/data.sqlite" }
+    std.sys.Fs.make_dir_all(b.kv_dir)?
+    let last: u64 = 0
+    for k in 0u64..33 {
+        x.mem[0] = k.to_u8()
+        last = kv_put(mut x, b, [0u64, 1, 1024, 1])?
+    }
+    [last, kv_put(mut x, b, [0u64, 1, 1024, 4097])?, kv_put(mut x, b, [0u64, 300, 1024, 1])?]
+}
+
+priv fn kv_told(text: str) -> Vec<u64> fails { std.json.Bad, std.sys.IoError, wasm.Fault } {
+    provide { std.sys.MemFs } { kv_puts(text)? }
+}
+
+// An example test because no sample app puts this much.
+test "ID-LIMIT-04 an app's store is limited only when the operator says so" {
+    assert kv_told("{}")? == [0u64, 0, 0]
+    assert kv_told("{\"default\": {\"kv_keys\": 32, \"kv_value\": 4096, \"kv_key\": 256}}")? == [2u64, 1, 1]
+    assert kv_told("{\"default\": {\"kv_keys\": 34, \"kv_value\": 4097, \"kv_key\": 300}}")? == [0u64, 0, 0]
+    assert kv_told("{\"default\": {\"kv_keys\": 0}}")? == [2u64, 2, 2]
+    assert kv_told("{\"default\": {\"kv_value\": 0}}")? == [1u64, 1, 1]
+    assert kv_told("{\"default\": {\"kv_key\": 0}}")? == [1u64, 1, 1]
+    assert kv_told("{\"default\": {\"kv_key\": 256}, \"apps\": {\"a\": {\"fuel\": 5}}}")? == [0u64, 0, 1]
+    assert kv_told("{\"default\": {\"kv_keys\": 0, \"kv_value\": 0, \"kv_key\": 0}, \"apps\": {\"a\": {\"kv_keys\": 40, \"kv_value\": 5000, \"kv_key\": 300}}}")? == [0u64, 0, 0]
+}
+
+// The bytes of each line logged, in order.
+priv service Heard { fn heard() -> Vec<u64> }
+
+priv layer Hear: std.Log, Heard {
+    let all: std.sync.Shared<std.sync.Mutex<Vec<u64>>> = std.sync.Shared.new_mutex<Vec<u64>>(Vec.new<u64>())
+
+    fn enabled(_level: std.log.Level, _target: str) -> bool { true }
+    fn emit(_level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, _fields: [std.log.Field]) {
+        std.sync.Shared.with_mutex<Vec<u64>, ()>(all, |mut v: Vec<u64>| -> () { v.push(msg.len()) })
+    }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
+        let _ = std.log.SpanOpen.into_parts(move open)
+    }
+    fn heard() -> Vec<u64> {
+        std.sync.Shared.with_mutex<Vec<u64>, Vec<u64>>(all, |mut v: Vec<u64>| -> Vec<u64> { v.clone() })
+    }
+}
+
+// What is logged, under the limits file `text`, of 21 lines of 300 bytes from one request.
+priv fn logged(text: str) -> Vec<u64> fails { std.json.Bad } {
+    let b: Bounds = Bounds { app: "a", deployment: "d", limits: limits_of(parse_limits(text)?, "a"), kv_dir: "/kv", data_file: "/data.sqlite" }
+    let line: [u8; 300] = [97; 300]
+    provide { Hear } {
+        let lines: u64 = 0
+        for _ in 0..21 { say(mut lines, b, .Info, line) }
+        Heard.heard()
+    }
+}
+
+// An example test because no sample app logs this much.
+test "ID-LIMIT-05 an app's log lines are cut or left out only when the operator says so" {
+    assert logged("{}")? == Vec.filled<u64>(21, 300)
+    assert logged("{\"default\": {\"log_lines\": 20, \"log_bytes\": 256}}")? == Vec.filled<u64>(20, 256)
+    assert logged("{\"default\": {\"log_lines\": 0}}")? == Vec.new<u64>()
+    assert logged("{\"default\": {\"log_bytes\": 0}}")? == Vec.filled<u64>(21, 0)
+    assert logged("{\"default\": {\"log_lines\": 2, \"log_bytes\": 3}, \"apps\": {\"a\": {\"fuel\": 5}}}")? == Vec.filled<u64>(2, 3)
+    assert logged("{\"default\": {\"log_lines\": 0, \"log_bytes\": 0}, \"apps\": {\"a\": {\"log_lines\": 21, \"log_bytes\": 300}}}")? == Vec.filled<u64>(21, 300)
+}
+
 // An example test because the waits add up to ten minutes and more, which no scenario can sit
 // through: ID-NATIVE-03 sees the first two in a running server.
 test "a crashed native app waits 10, 20, 40, 80, 160 and then 300 seconds, afresh after 10 minutes" {

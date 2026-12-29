@@ -12,8 +12,16 @@ pub struct Limits {
     pub fuel_per_sec: u64,
     /// Guest memory, in 64 KiB pages.
     pub max_pages: u64,
-    pub kv_keys: u64,
-    pub kv_value: u64,
+    /// The most keys in the app's store; unlimited when left out, and no new key at 0.
+    pub kv_keys: Option<u64>,
+    /// The most bytes in a stored value; unlimited when left out.
+    pub kv_value: Option<u64>,
+    /// The most bytes in a store key; unlimited when left out.
+    pub kv_key: Option<u64>,
+    /// The most log lines of one Wasm request that are logged; unlimited when left out.
+    pub log_lines: Option<u64>,
+    /// The most bytes of a Wasm app's log line that are logged; unlimited when left out.
+    pub log_bytes: Option<u64>,
     /// The largest Wasm module a deploy may send, in bytes; unlimited when left out.
     pub max_wasm: Option<u64>,
     /// The largest packed source of a native app a deploy may send, in bytes; unlimited when
@@ -29,8 +37,11 @@ pub const DEFAULTS: Limits = Limits {
     fuel: 20000000,
     fuel_per_sec: 100000000,
     max_pages: 64,
-    kv_keys: 32,
-    kv_value: 4096,
+    kv_keys: .None,
+    kv_value: .None,
+    kv_key: .None,
+    log_lines: .None,
+    log_bytes: .None,
     max_wasm: .None,
     max_native_source: .None,
     max_deployments: .None,
@@ -46,6 +57,9 @@ pub struct Change {
     pub slots: Option<u64>,
     pub kv_keys: Option<u64>,
     pub kv_value: Option<u64>,
+    pub kv_key: Option<u64>,
+    pub log_lines: Option<u64>,
+    pub log_bytes: Option<u64>,
     pub max_wasm: Option<u64>,
     pub max_native_source: Option<u64>,
     pub max_deployments: Option<u64>,
@@ -63,8 +77,11 @@ priv fn over(base: Limits, c: Change) -> Limits {
         fuel: c.fuel ?? base.fuel,
         fuel_per_sec: c.fuel_per_sec ?? base.fuel_per_sec,
         max_pages: c.max_pages ?? base.max_pages,
-        kv_keys: c.kv_keys ?? base.kv_keys,
-        kv_value: c.kv_value ?? base.kv_value,
+        kv_keys: match c.kv_keys { .Some(most) => .Some(most), .None => base.kv_keys },
+        kv_value: match c.kv_value { .Some(most) => .Some(most), .None => base.kv_value },
+        kv_key: match c.kv_key { .Some(most) => .Some(most), .None => base.kv_key },
+        log_lines: match c.log_lines { .Some(most) => .Some(most), .None => base.log_lines },
+        log_bytes: match c.log_bytes { .Some(most) => .Some(most), .None => base.log_bytes },
         max_wasm: match c.max_wasm { .Some(most) => .Some(most), .None => base.max_wasm },
         max_native_source: match c.max_native_source { .Some(most) => .Some(most), .None => base.max_native_source },
         max_deployments: match c.max_deployments { .Some(most) => .Some(most), .None => base.max_deployments },
