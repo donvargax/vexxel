@@ -1237,29 +1237,33 @@ fn sc_id_native_02(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     answers("/web/ana", 200, "two ana")?
     bdd_at = "pkg/vexxeld/features/native.feature:37: \"web\" lists 2 deployments"
     lists_deployments("web", 2)?
-    bdd_at = "pkg/vexxeld/features/native.feature:38: a native app that does not build is refused for \"web\" with 400 \"module.invalid\""
+    bdd_at = "pkg/vexxeld/features/native.feature:38: a native app whose main can fail, that says \"three\", is deployed to \"beta\""
+    native_deployed_failing("three", "beta")?
+    bdd_at = "pkg/vexxeld/features/native.feature:39: \"/beta/ana\" answers 200 with \"three ana\""
+    answers("/beta/ana", 200, "three ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:40: a native app that does not build is refused for \"web\" with 400 \"module.invalid\""
     native_refused("web", 400, "module.invalid")?
-    bdd_at = "pkg/vexxeld/features/native.feature:39: \"/web/boom\" answers 503 with \"the app's code trapped\""
+    bdd_at = "pkg/vexxeld/features/native.feature:41: \"/web/boom\" answers 503 with \"the app's code trapped\""
     answers("/web/boom", 503, "the app's code trapped")?
-    bdd_at = "pkg/vexxeld/features/native.feature:40: \"/alpha/bo\" answers 200 with \"hi bo\""
+    bdd_at = "pkg/vexxeld/features/native.feature:42: \"/alpha/bo\" answers 200 with \"hi bo\""
     answers("/alpha/bo", 200, "hi bo")?
-    bdd_at = "pkg/vexxeld/features/native.feature:41: \"/web/ana\" answers 200 with \"two ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:43: \"/web/ana\" answers 200 with \"two ana\""
     answers("/web/ana", 200, "two ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:42: \"web\" sends back a body of 3000000 bytes"
+    bdd_at = "pkg/vexxeld/features/native.feature:44: \"web\" sends back a body of 3000000 bytes"
     sends_back("web", 3000000)?
-    bdd_at = "pkg/vexxeld/features/native.feature:43: a native app that says \"large\" in 9000000 bytes of source is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/native.feature:45: a native app that says \"large\" in 9000000 bytes of source is deployed to \"web\""
     native_deployed_sized("large", 9000000, "web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:44: \"/web/ana\" answers 200 with \"large ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:46: \"/web/ana\" answers 200 with \"large ana\""
     answers("/web/ana", 200, "large ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:45: \"web\" is rolled back"
-    rolled_back("web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:46: \"/web/ana\" answers 200 with \"two ana\""
-    answers("/web/ana", 200, "two ana")?
     bdd_at = "pkg/vexxeld/features/native.feature:47: \"web\" is rolled back"
     rolled_back("web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:48: \"/web/ana\" answers 200 with \"one ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:48: \"/web/ana\" answers 200 with \"two ana\""
+    answers("/web/ana", 200, "two ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:49: \"web\" is rolled back"
+    rolled_back("web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:50: \"/web/ana\" answers 200 with \"one ana\""
     answers("/web/ana", 200, "one ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:49: \"/alpha/bo\" answers 200 with \"hi bo\""
+    bdd_at = "pkg/vexxeld/features/native.feature:51: \"/alpha/bo\" answers 200 with \"hi bo\""
     answers("/alpha/bo", 200, "hi bo")?
 }
 
@@ -1293,45 +1297,45 @@ test "ID-NATIVE-02 The server builds a native app from its source and serves it 
 }
 
 fn sc_id_native_03(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/native.feature:53: a running server"
+    bdd_at = "pkg/vexxeld/features/native.feature:55: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/native.feature:54: \"hello\" is deployed to \"alpha\""
+    bdd_at = "pkg/vexxeld/features/native.feature:56: \"hello\" is deployed to \"alpha\""
     deployed_to("hello", "alpha")?
-    bdd_at = "pkg/vexxeld/features/native.feature:55: a native app that says \"one\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/native.feature:57: a native app that says \"one\" is deployed to \"web\""
     native_deployed("one", "web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:56: \"/web/count\" answers 200 with \"1\""
+    bdd_at = "pkg/vexxeld/features/native.feature:58: \"/web/count\" answers 200 with \"1\""
     answers("/web/count", 200, "1")?
-    bdd_at = "pkg/vexxeld/features/native.feature:57: \"/web/count\" answers 200 with \"2\""
+    bdd_at = "pkg/vexxeld/features/native.feature:59: \"/web/count\" answers 200 with \"2\""
     answers("/web/count", 200, "2")?
-    bdd_at = "pkg/vexxeld/features/native.feature:58: \"/web/crash\" answers 503 with \"the app crashed\""
+    bdd_at = "pkg/vexxeld/features/native.feature:60: \"/web/crash\" answers 503 with \"the app crashed\""
     answers("/web/crash", 503, "the app crashed")?
-    bdd_at = "pkg/vexxeld/features/native.feature:59: the server has not been started again"
+    bdd_at = "pkg/vexxeld/features/native.feature:61: the server has not been started again"
     not_restarted()?
-    bdd_at = "pkg/vexxeld/features/native.feature:60: \"/alpha/bo\" answers 200 with \"hi bo\""
+    bdd_at = "pkg/vexxeld/features/native.feature:62: \"/alpha/bo\" answers 200 with \"hi bo\""
     answers("/alpha/bo", 200, "hi bo")?
-    bdd_at = "pkg/vexxeld/features/native.feature:61: \"/web/count\" answers 503 with \"restarts in 10 s\""
+    bdd_at = "pkg/vexxeld/features/native.feature:63: \"/web/count\" answers 503 with \"restarts in 10 s\""
     answers("/web/count", 503, "restarts in 10 s")?
-    bdd_at = "pkg/vexxeld/features/native.feature:62: 11 seconds pass"
+    bdd_at = "pkg/vexxeld/features/native.feature:64: 11 seconds pass"
     seconds_pass(11)
-    bdd_at = "pkg/vexxeld/features/native.feature:63: \"/web/count\" answers 200 with \"1\""
+    bdd_at = "pkg/vexxeld/features/native.feature:65: \"/web/count\" answers 200 with \"1\""
     answers("/web/count", 200, "1")?
-    bdd_at = "pkg/vexxeld/features/native.feature:64: \"/web/crash\" answers 503 with \"the app crashed\""
+    bdd_at = "pkg/vexxeld/features/native.feature:66: \"/web/crash\" answers 503 with \"the app crashed\""
     answers("/web/crash", 503, "the app crashed")?
-    bdd_at = "pkg/vexxeld/features/native.feature:65: \"/web/count\" answers 503 with \"restarts in 20 s\""
+    bdd_at = "pkg/vexxeld/features/native.feature:67: \"/web/count\" answers 503 with \"restarts in 20 s\""
     answers("/web/count", 503, "restarts in 20 s")?
-    bdd_at = "pkg/vexxeld/features/native.feature:66: a native app that says \"two\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/native.feature:68: a native app that says \"two\" is deployed to \"web\""
     native_deployed("two", "web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:67: \"/web/ana\" answers 200 with \"two ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:69: \"/web/ana\" answers 200 with \"two ana\""
     answers("/web/ana", 200, "two ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:68: \"web\" is rolled back"
+    bdd_at = "pkg/vexxeld/features/native.feature:70: \"web\" is rolled back"
     rolled_back("web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:69: \"/web/ana\" answers 200 with \"one ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:71: \"/web/ana\" answers 200 with \"one ana\""
     answers("/web/ana", 200, "one ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:70: \"/web/count\" answers 200 with \"1\""
+    bdd_at = "pkg/vexxeld/features/native.feature:72: \"/web/count\" answers 200 with \"1\""
     answers("/web/count", 200, "1")?
-    bdd_at = "pkg/vexxeld/features/native.feature:71: \"/alpha/bo\" answers 200 with \"hi bo\""
+    bdd_at = "pkg/vexxeld/features/native.feature:73: \"/alpha/bo\" answers 200 with \"hi bo\""
     answers("/alpha/bo", 200, "hi bo")?
-    bdd_at = "pkg/vexxeld/features/native.feature:72: the server has not been started again"
+    bdd_at = "pkg/vexxeld/features/native.feature:74: the server has not been started again"
     not_restarted()?
 }
 

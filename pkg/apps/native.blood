@@ -233,13 +233,15 @@ priv fn lay_out(work: str, files: Vec<SourceFile>) -> Result<str, str> needs { s
     let manifest_path: str = if dir.is_empty() { "package.blood" } else { "$dir/package.blood" }
     let prefix: str = if dir.is_empty() { "" } else { "$dir/" }
     let marked: bool = false
+    let returns: bool = true
     for f in files {
         let text: str = f.text.clone()
         for m in manifests {
             if m.path == f.path { text = if f.path == manifest_path { with_export_allowed(m.text) } else { m.text.clone() } }
         }
         if f.path.starts_with(prefix) && in_namespace(text, space) && with_main_kept(text) is .Some(kept) {
-            text = kept
+            returns = main_shape(text).returns
+            text = with_failure_caught(kept)
             marked = true
         }
         // The app's own workspace file is replaced by the build's.
@@ -263,7 +265,7 @@ priv fn lay_out(work: str, files: Vec<SourceFile>) -> Result<str, str> needs { s
     let granted: str = if approved.is_empty() { "" } else { ", grants: [\n${std.text.join(approved, "\n")}\n]" }
     std.sys.write_text("$work/workspace.blood", "Workspace { members: [$members]$granted }\n")?
     let at: str = if dir.is_empty() { "app" } else { "app/$dir" }
-    let export: str = "namespace $space\n\n@export(\"t_start\")\nfn t_start() -> u32 {\n    provide { std.sys.Host } { main().to_u32() }\n}\n"
+    let export: str = export_of(space, returns)
     std.sys.write_text("$work/$at/${programs[chosen].src}/vexxel.blood", export)?
     .Ok(at)
 }
@@ -324,6 +326,79 @@ priv fn in_namespace(text: str, space: str) -> bool {
         if line.trim() == "namespace $space" { return true }
     }
     false
+}
+
+/// Where the parts of the file's `main` are: its `fails`, when it has one, the brace that opens
+/// its body, and whether it returns a value.
+struct Shape { fails_at: u64, body_at: u64, returns: bool }
+
+priv fn main_shape(text: str) -> Shape {
+    let at: u64 = 0
+    let word: str = ""
+    let fails_at: u64 = 0
+    let body_at: u64 = 0
+    let returns: bool = false
+    let depth: u64 = 0
+    let from: u64 = 0
+    for line in text.split("\n") {
+        if line.starts_with("fn main(") || line.starts_with("pub fn main(") {
+            at = from
+            break
+        }
+        from += line.len() + 1
+    }
+    while body_at == 0 && at < text.len() {
+        let b: u8 = text.byte(at)
+        if b == '/' && at + 1 < text.len() && text.byte(at + 1) == '/' {
+            while at < text.len() && text.byte(at) != '\n' { at += 1 }
+            continue
+        }
+        if b == '-' && depth == 0 && at + 1 < text.len() && text.byte(at + 1) == '>' { returns = true }
+        if b == '{' {
+            // The row of `needs` or `fails` opens with a brace too; any other starts the body.
+            if depth == 0 && word != "needs" && word != "fails" { body_at = at }
+            depth += 1
+        }
+        if b == '}' && depth > 0 { depth -= 1 }
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' {
+            let start: u64 = at
+            while at < text.len() {
+                let c: u8 = text.byte(at)
+                if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') { break }
+                at += 1
+            }
+            word = text[start..at].clone()
+            if word == "fails" && depth == 0 { fails_at = start }
+            continue
+        }
+        at += 1
+    }
+    Shape { fails_at, body_at, returns }
+}
+
+/// The file with a `main` that fails made to catch it and end with 1, as `blood run` would; the
+/// file as it is when `main` cannot fail. The catch goes inside `main`: only a program's root may
+/// call `main`, and the export, which is one, cannot branch after a call that waits.
+priv fn with_failure_caught(text: str) -> str {
+    let shape: Shape = main_shape(text)
+    if shape.fails_at == 0 || shape.body_at == 0 { return text.clone() }
+    // The body ends at the first brace on a line of its own.
+    let at: u64 = shape.body_at
+    let close: u64 = 0
+    while close == 0 && at + 1 < text.len() {
+        if text.byte(at) == '\n' && text.byte(at + 1) == '}' { close = at + 1 }
+        at += 1
+    }
+    if close == 0 { return text.clone() }
+    let otherwise: str = if shape.returns { "1u8" } else { "()" }
+    "${text[0..shape.fails_at]}{\n    try {${text[shape.body_at + 1..close]}    } catch { _ => $otherwise }\n${text[close..text.len()]}"
+}
+
+/// The export the server enters: it only provides the machine, as a program's root must, and runs
+/// `main`.
+priv fn export_of(space: str, returns: bool) -> str {
+    let run: str = if returns { "main().to_u32()" } else { "main()\n        0u32" }
+    "namespace $space\n\n@export(\"t_start\")\nfn t_start() -> u32 {\n    provide { std.sys.Host } {\n        $run\n    }\n}\n"
 }
 
 /// The file with its `main` kept out of the server's export; none when it has no `main`. Inlined

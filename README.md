@@ -469,8 +469,13 @@ running version keeps answering.
 - The app may be one standalone package or a local workspace with one program in it, deployed
   unchanged: its `grants` apply, its `toolchain` pin is ignored, and its `.Blood` packages are the
   ones Vexxel ships.
-- For outgoing requests use `http.ClientFetch`. An app that uses `http.Client.Host` does not
-  build.
+- **Not every program that `blood build` takes builds here.** Deploy refuses one that uses a
+  function that can wait other than by calling it, such as a function passed as a value or
+  `http.Client.Host`, saying it "is used other than by a direct call". For outgoing requests use
+  `http.ClientFetch`.
+- A package's `unloaded` paths are read from the server's build folder, not from your workspace's,
+  so a package that names one is refused.
+- A `main` that fails ends the app's instance; what it failed with is not printed.
 - No third-party Git dependencies, and no `ffi` in the app's `package.blood`.
 - A `main` that fails to start shows at the first request, not at deploy.
 - What the app logs goes to the server's standard error, not to Devour.

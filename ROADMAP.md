@@ -15,6 +15,10 @@ limits, are in the [README](README.md#native-apps).
     resizing, mappings and `aligned_alloc`, which the rig's hooks missed.
 
   Once we can measure CPU and memory use per app, chart both over time on each app’s dashboard.
+- **More programs as they are.** Today a deploy refuses a function that can wait used as a value
+  (seen in real apps that bind their own server), a package with `unloaded` paths, `ffi`, and more
+  than one program. Apps that listen themselves with `listen_on` or `serve_on`, read arguments or
+  start their own program file are not served.
 - **Liveness and readiness checks.** The server learns that an app is broken only when a
   request crashes it.
 - **Hardware memory domains.** Keep one app's memory out of reach of another's, using what the

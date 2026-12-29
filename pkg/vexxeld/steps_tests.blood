@@ -1002,7 +1002,10 @@ pub layer Web: http.App {
         http.Response.text(200u16, move "$said $name")
     }
 }
+"###
 
+/// Its `main`, which cannot fail.
+priv const NATIVE_PLAIN_MAIN: str = r###"
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         provide { Web } {
@@ -1015,18 +1018,35 @@ pub fn main() -> u8 {
 }
 "###
 
-/// A native app's module: its package file and one source file.
-priv fn native_source(says: str, body: str) -> Vec<u8> { native_source_with(says, body, "") }
+/// A `main` that leaves its failures to whoever runs it, as many programs do.
+priv const NATIVE_FAILING_MAIN: str = r###"
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Host } fails { std.sys.IoError, http.RouteConflict } {
+    provide { Web } {
+        http.serve(3000)?
+        0u8
+    }
+}
+"###
 
-/// As `native_source`, with `more` after the program.
-priv fn native_source_with(says: str, body: str, more: str) -> Vec<u8> {
-    let main: str = "namespace demo.web\n\n// says $says\nfn page() -> str $body\n$NATIVE_MAIN$more"
-    std.bytes.of_str("//vexxel:native 1\n//vexxel:file ${NATIVE_PACKAGE.len()} package.blood\n$NATIVE_PACKAGE\n//vexxel:file ${main.len()} main.blood\n$main\n")
+/// A native app's module: its package file and one source file.
+priv fn native_source(says: str, body: str) -> Vec<u8> { native_source_with(says, body, NATIVE_PLAIN_MAIN) }
+
+/// As `native_source`, with `main` for its `main` and what follows it.
+priv fn native_source_with(says: str, body: str, main: str) -> Vec<u8> {
+    let source: str = "namespace demo.web\n\n// says $says\nfn page() -> str $body\n$NATIVE_MAIN$main"
+    std.bytes.of_str("//vexxel:native 1\n//vexxel:file ${NATIVE_PACKAGE.len()} package.blood\n$NATIVE_PACKAGE\n//vexxel:file ${source.len()} main.blood\n$source\n")
 }
 
 /// @step a native app that says {string} is deployed to {string}
 pub fn native_deployed(says: str, app: str) needs { Driver } fails { bdd.Failed } {
     let source: Vec<u8> = native_source(says, "{ \"$says\" }")
+    let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
+    bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
+}
+
+/// @step a native app whose main can fail, that says {string}, is deployed to {string}
+pub fn native_deployed_failing(says: str, app: str) needs { Driver } fails { bdd.Failed } {
+    let source: Vec<u8> = native_source_with(says, "{ \"$says\" }", NATIVE_FAILING_MAIN)
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
 }
@@ -1038,7 +1058,7 @@ pub fn native_deployed_sized(says: str, size: u64, app: str) needs { Driver } fa
     while filler.len() < size {
         for i in 0u64..line.len() { filler.push(line.byte(i)) }
     }
-    let source: Vec<u8> = native_source_with(says, "{ \"$says\" }", std.text.from_utf8_lossy(filler.view_of()))
+    let source: Vec<u8> = native_source_with(says, "{ \"$says\" }", "$NATIVE_PLAIN_MAIN${std.text.from_utf8_lossy(filler.view_of())}")
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
 }
