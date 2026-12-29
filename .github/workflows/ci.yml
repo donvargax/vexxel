@@ -5,9 +5,10 @@
 #     passed on this very tree with this Blood, neither the checks nor the tests it ran are run
 #     again.
 #   Push to main (the cd job), and a pull request that changes this file, .github/scripts or
-#     .github/actions: on Linux, every test against the built programs and in process. On macOS and
-#     Windows, where the server does not build, the vexxel command and its tests that need no
-#     server.
+#     .github/actions: on Linux, every test against the built programs and in process, those tagged
+#     native-compiler against the image's compiler, which the job builds or takes from the cache.
+#     On macOS and Windows, where the server does not build, the vexxel command and its tests that
+#     need no server.
 #   Both (the image job): the container image builds, running the live way's scenarios, and serves
 #     the README's quick start.
 # Nothing releases on its own: release.yml stays unused until a job here calls it.
@@ -142,7 +143,6 @@ jobs:
     defaults:
       run:
         shell: bash # Git for Windows' bash on windows
-    timeout-minutes: 30
     env:
       GITHUB_TOKEN: ${{ github.token }}
     steps:
@@ -167,6 +167,9 @@ jobs:
       - name: wasm-ld
         if: matrix.os == 'linux'
         run: command -v wasm-ld || { apt-get update && apt-get install -y --no-install-recommends lld; }
+      # For the tests tagged native-compiler.
+      - if: matrix.os == 'linux'
+        uses: ./.github/actions/native-compiler
       - name: Build and test
         run: bash .github/scripts/full-tests.sh
 
