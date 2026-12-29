@@ -354,8 +354,9 @@ priv fn head() -> str needs { Driver } fails { bdd.Failed } {
 }
 
 priv fn served(app: str) -> str needs { Driver } fails { bdd.Failed } {
-    let got: Got = Driver.send(false, false, false, "/$app", "")?
-    bdd.expect_eq("status of /$app (${got.body})", got.status, 200)?
+    // A path both `greet` and `notes` answer.
+    let got: Got = Driver.send(false, false, false, "/$app/ana", "")?
+    bdd.expect_eq("status of /$app/ana (${got.body})", got.status, 200)?
     got.deployment.clone()
 }
 
@@ -657,7 +658,7 @@ pub fn main_back() needs { Driver } fails { bdd.Failed } { publish_kept(notes_ma
 
 /// @step publishing a second serving loop is not deployed
 pub fn two_loops() needs { Driver } fails { bdd.Failed } {
-    let twice: str = NOTES_MAIN.replace("                http.serve(3000)?\n", "                scope {\n                    let a = fork { try { http.serve(3000)? } catch { _ => () } }\n                    let b = fork { try { http.serve(3001)? } catch { _ => () } }\n                }\n")
+    let twice: str = "pub fn main() -> u8 {\n    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {\n        provide { Web } {\n            scope {\n                let a = fork { try { http.serve(3000)? } catch { _ => () } }\n                let b = fork { try { http.serve(3001)? } catch { _ => () } }\n            }\n            0u8\n        }\n    }\n}\n"
     let got: Got = act("publish", notes_main(twice))?
     if got.status == 200 { fail bdd.Failed { msg: "two serving loops were deployed: ${got.body}" } }
     bdd.expect_contains("the refusal", got.body, "worker_violation")?
@@ -672,7 +673,7 @@ pub fn wait_published() needs { Driver } fails { bdd.Failed } {
         Op { kind: "create", file: "notes/main.blood", label: "", after: "fn pause", text: "$nap\n" },
         Op { kind: "create", file: "notes/main.blood", label: "", after: "fn pause", text: "$through\n" },
     ]
-    publish_kept(notes_change(move ops), 200)?
+    publish_kept(notes_change(ops), 200)?
 }
 
 /// @step the publish warns that a call holds a worker thread
