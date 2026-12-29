@@ -112,6 +112,10 @@ jobs do not: building the compiler takes more memory than their runners have.
 
 - The control door answers one request at a time, except a `try` on a runner, so other control
   requests wait while the writing compiler works. Public requests do not wait.
+- Blood's HTTPS server gives a connection 10 seconds to finish its handshake. One that is half way
+  when the control door gets busy for longer than that is reset, and the request has to be sent
+  again. A `try` on a runner does not keep the door busy.
+- A test case that runs longer than 30 seconds is stopped, by Blood's test runner.
 - A rollback moves what is served only. The store keeps the newer code, so the next publish
   ships it again.
 - A change that passes the check but then fails to build stays in the store while the old module
