@@ -6,7 +6,7 @@
 ///
 /// The server adds one file to the package, an export that calls `main`, and one manifest line.
 ///
-/// A call that will hold a worker thread for its wait is no refusal: the pass says so while the
+/// A wait through a function value, which the pass does not rewrite, is no refusal: the pass says so while the
 /// library links, and what it said is kept beside the library, so that every deploy of it says so.
 ///
 /// The module: the marker, then per file `//vexxel:file BYTES PATH`, a newline, the bytes and a

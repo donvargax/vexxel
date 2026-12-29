@@ -469,12 +469,12 @@ running version keeps answering.
 - The app may be one standalone package or a local workspace with one program in it, deployed
   unchanged: its `grants` apply, its `toolchain` pin is ignored, and its `.Blood` packages are the
   ones Vexxel ships.
-- **A function that can wait, used as a value, holds a thread.** Passed as a value and called
-  through it (`http.Client.Host` is one such use), it does not pause: its wait holds one of the
-  four shared serving threads, so other requests, of other apps too, can be slowed or, with all
-  four held, stopped until a wait ends. The deploy succeeds and warns, naming the function and
-  where it is used, as `warning` with `--json`. A call by name pauses. For outgoing requests use
-  `http.ClientFetch`.
+- **A waiting app holds a thread.** A wait holds one of the four shared serving threads until it
+  ends, so other requests, of other apps too, can be slowed or, with all four held, stopped. Only
+  the wait for the next request in `http.serve` frees its thread: a sleep or an outgoing request
+  holds it, also when called by name. Where a function that can wait is passed as a value and
+  called through it (`http.Client.Host` is one such use), the deploy succeeds and warns, naming
+  the function and where it is used, as `warning` with `--json`.
 - A package's `unloaded` paths are read from the server's build folder, not from your workspace's,
   so a package that names one is refused.
 - A `main` that fails ends the app's instance; what it failed with is not printed.
