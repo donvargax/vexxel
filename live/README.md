@@ -79,16 +79,21 @@ a row copied the file first and kept the row. No scenario covers it.
 ## Native apps
 
 A [native app](../README.md#native-apps) is an ordinary Blood web program that the server builds
-from source and runs in its own process. Name the native apps of a workspace in `vexxel.json`, at
-the root of the folder you import, each with its folders from that root:
+from source and runs in its own process. Say so once, on the app's first `deploy`:
 
-```json
-{"native":{"notes":["notes","noteslib"]}}
+```sh
+live deploy '{"app":"notes","file":"","label":"","dir":"","native":true}'
 ```
 
-`notes` is then made of those two packages: one with the program's `main`, the other shared code.
-Every package not listed stays a Wasm app, as above. A package listed under two apps is both's, and
-a change to it deploys both. [`testdata/notes`](testdata/notes) is an example.
+The server remembers it (`DATA/live/native-apps`), so later publishes and deploys of `notes`, after
+a restart too, build it natively. `"native": false` makes it a Wasm app again. An app not marked is
+a Wasm app, as above. No file of the project says it.
+
+The app is the package whose `name` is the app's name, with the packages of the store it depends
+on, directly or not (`deps` and `test_deps`). [`testdata/notes`](testdata/notes) is an example:
+`notes` has the program's `main` and depends on `noteslib`. A change to a package that two native
+apps have deploys both. Packages from Blood come with the server; others, from Git say, cannot be
+fetched, as for a pushed native app.
 
 `import`, `try`, `publish`, `deploy` and `vexxel rollback` work as for any app. The server needs
 `--native DIR` (the image has it) and, as `--compiler`, the compiler in that same folder. Without
@@ -103,10 +108,10 @@ native build will succeed. The answer says the version switched: a failure to st
 next request. Several apps switch one at a time, with no group rollback. A rollback changes what
 runs, not the store.
 
-The server gives the compiler its copy of the packages Blood ships, which it needs to check such an
-app without a network. They are in the compiler's working folder, never in the store. The import
-needs a `workspace.blood` with the grants the app needs. A first check of a workspace with a native
-app takes minutes and about 3 GiB of memory, for the writing compiler and for each runner.
+The server gives the compiler its copy of the packages Blood ships, to check without a network a
+workspace that takes any. They are in the compiler's working folder, never in the store. Such a
+workspace needs a `workspace.blood` with the grants its apps need. Its first check takes minutes
+and about 3 GiB of memory, for the writing compiler and for each runner.
 
 ## Runners
 

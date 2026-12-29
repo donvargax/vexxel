@@ -223,7 +223,8 @@ priv fn launch(bin: str, compiler: str, root: str, runners: str, native: bool, n
         try {
             let child: std.sys.IoChild = std.sys.spawn_io(cmd, options)?
             let said: std.bytes.Bytes = std.bytes.Bytes.new()
-            for _ in 0..300 {
+            // 180 s: a restarted server has stayed silent over 30 s on a loaded machine.
+            for _ in 0..1800 {
                 if started(std.text.from_utf8_lossy(said.view_of())) { break }
                 let _ = try { child.read_stderr_within(mut said, 100000000)? } catch { std.sys.IoError { .. } => 0 }
             }
@@ -331,6 +332,11 @@ priv fn act(op: str, body: str) -> Got needs { Driver } fails { bdd.Failed } {
 
 priv fn named(app: str, dir: str) -> str {
     "{\"app\":\"$app\",\"file\":\"\",\"label\":\"\",\"dir\":\"$dir\"}"
+}
+
+/// The first deploy of a native app.
+priv fn natively(app: str) -> str {
+    "{\"app\":\"$app\",\"file\":\"\",\"label\":\"\",\"dir\":\"\",\"native\":true}"
 }
 
 priv fn expect(got: Got, status: u64, text: str) fails { bdd.Failed } {
@@ -553,7 +559,7 @@ pub fn reimported_during(text: str) needs { Driver } fails { bdd.Failed } {
     expect(raced.tried, 200, "passed=1")?
 }
 
-// Native apps: `testdata/notes`, a native `notes` with its `noteslib`, beside the Wasm `greet`.
+// Native apps: `testdata/notes`, the app `notes` with its `noteslib`, beside the Wasm `greet`.
 
 priv fn notes_dir() -> str needs { Driver } { "${Driver.example()}/../../testdata/notes" }
 
@@ -591,10 +597,10 @@ pub fn notes_imported() needs { Driver } fails { bdd.Failed } {
     expect(act("import", named("", notes_dir()))?, 200, "imported")?
 }
 
-/// @step the notes workspace is imported and {string} is deployed
+/// @step the notes workspace is imported and {string} is deployed natively
 pub fn notes_deployed(app: str) needs { Driver } fails { bdd.Failed } {
     notes_imported()?
-    expect(act("deploy", named(app, ""))?, 200, "\"app\":\"$app\"")?
+    expect(act("deploy", natively(app))?, 200, "\"app\":\"$app\"")?
     expect(act("deploy", named("greet", ""))?, 200, "\"app\":\"greet\"")?
 }
 
@@ -681,14 +687,9 @@ pub fn warned() needs { Driver } fails { bdd.Failed } {
     bdd.expect_contains("the publish's answer", Driver.kept("published"), "shared worker threads")?
 }
 
-/// @step publishing the notes greeting {string} is refused with {string}
-pub fn notes_refused(text: str, why: str) needs { Driver } fails { bdd.Failed } {
-    expect(act("publish", notes_greeting(quoted(text)))?, 409, why)?
-}
-
-/// @step deploying {string} from the store is refused with {string}
+/// @step deploying {string} natively is refused with {string}
 pub fn deploy_refused(app: str, why: str) needs { Driver } fails { bdd.Failed } {
-    expect(act("deploy", named(app, ""))?, 409, why)?
+    expect(act("deploy", natively(app))?, 409, why)?
 }
 
 /// @step {string} is deployed and answers {string}

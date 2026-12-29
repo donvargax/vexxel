@@ -13,7 +13,8 @@ struct Op { kind: str, file: str, label: str, after: str, text: str }
 struct Change { base: str, ops: Vec<Op>, targets: Vec<str> }
 
 @derive(std.Json)
-struct Named { app: str, file: str, label: str, dir: str }
+/// `native` is for `deploy`: `true` makes the app native from then on, `false` Wasm again.
+struct Named { app: str, file: str, label: str, dir: str, native: Option<bool> }
 
 /// `edit_ms` is the check and the save, `pack_ms` the export and packing of native apps.
 @derive(std.Json)
@@ -80,12 +81,18 @@ priv fn app_of(package: str) -> str {
     if package.len() > 4u64 && package.ends_with("core") { package[0u64..package.len() - 4u64].clone() } else { package }
 }
 
-/// The first file no package holds, which the whole-program check would not cover, or "".
-priv fn unchecked(fd: u64, found: [NativeApp], c: Change) -> str needs { Pipe } fails { Gone } {
+/// The store's packages, as their manifests under `root` say.
+priv fn stored(fd: u64, root: str) -> Vec<Package> needs { Pipe, std.sys.Fs } fails { Gone, std.sys.IoError, std.Malformed } {
+    packages_in(root, package_dirs(ask(fd, "list\t\n")?.body).view_of())?
+}
+
+/// The first file no package holds, which the whole-program check would not cover, or "". A
+/// package deeper than the root's folders is one only for the native apps that have it.
+priv fn unchecked(packages: [Package], found: [NativeApp], c: Change) -> str {
     for op in c.ops {
-        let listed: str = listed_folder(found, op.file)
-        let package: str = if listed.is_empty() { package_of(op.file) } else { listed.clone() }
-        if (listed.is_empty() && !apps.valid_name(package)) || op.file.contains("\n") || op.file.contains("\t") || ask(fd, "list\t$package/package.blood\n")?.body.is_empty() { return op.file.clone() }
+        let held: bool = false
+        for p in packages { if op.file.starts_with("${p.dir}/") && (p.dir == package_of(op.file) && apps.valid_name(p.dir) || !owners(found, op.file).is_empty()) { held = true } }
+        if !held { return op.file.clone() }
     }
     ""
 }
@@ -108,8 +115,9 @@ priv fn current_of(fd: u64, c: Change) -> Vec<Op> needs { Pipe } fails { Gone } 
 /// tests of `targets` and puts the program back. Nothing enters the store, nothing is deployed.
 /// `revision` is the code the change is applied to, which the answer names: a try with an older
 /// `base` is applied over it, or refused. `home` holds this compiler's `db`.
-priv fn attempt(fd: u64, run: str, home: str, revision: str, c: Change) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, std.sys.IoError, std.json.Bad, std.Malformed } {
-    let outside: str = unchecked(fd, natives("$home/root")?.view_of(), c)?
+priv fn attempt(fd: u64, run: str, home: str, revision: str, c: Change) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, std.sys.IoError, std.Malformed } {
+    let packages: Vec<Package> = stored(fd, "$home/root")?
+    let outside: str = unchecked(packages.view_of(), natives(run, packages.view_of())?.view_of(), c)
     if !outside.is_empty() { return done(409, "unchecked_path: $outside") }
     let tried: Answer = ask(fd, framed("try", if c.base.is_empty() { revision.clone() } else { c.base.clone() }, c))?
     // The test programs it built are not kept.
@@ -121,7 +129,7 @@ priv fn attempt(fd: u64, run: str, home: str, revision: str, c: Change) -> vexxe
 }
 
 /// A try on a runner, once it has every write answered before the try came.
-priv fn attempt_on_runner(book: std.sync.Shared<std.sync.Mutex<Book>>, compiler: str, run: str, c: Change) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Gone, std.sys.IoError, std.json.Bad, std.Malformed } {
+priv fn attempt_on_runner(book: std.sync.Shared<std.sync.Mutex<Book>>, compiler: str, run: str, c: Change) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Gone, std.sys.IoError, std.Malformed } {
     let (slot, seed) = try { take_slot(book)? } catch { std.NotFound { .. } => { fail Gone {} } }
     defer give_back(book, move slot)
     let revision: str = catch_up(mut slot, seed, compiler, run)?
@@ -131,8 +139,9 @@ priv fn attempt_on_runner(book: std.sync.Shared<std.sync.Mutex<Book>>, compiler:
 /// Publishes the change: all of it or none, checked against the whole program, recorded, and each
 /// app it touches built.
 priv fn publish(fd: u64, run: str, native: bool, book: std.sync.Shared<std.sync.Mutex<Book>>, c: Change) -> vexxeld.Done needs { Pipe, std.sys.Fs, std.sys.Clock } fails { Gone, Unbuilt, std.sys.IoError, std.json.Bad, std.Malformed } {
-    let found: Vec<NativeApp> = natives("$run/root")?
-    let outside: str = unchecked(fd, found.view_of(), c)?
+    let packages: Vec<Package> = stored(fd, "$run/root")?
+    let found: Vec<NativeApp> = natives(run, packages.view_of())?
+    let outside: str = unchecked(packages.view_of(), found.view_of(), c)
     if !outside.is_empty() { return done(409, "unchecked_path: $outside") }
     let native_touched: Set<str> = Set.new<str>()
     let wasm_touched: Vec<str> = []
@@ -140,9 +149,10 @@ priv fn publish(fd: u64, run: str, native: bool, book: std.sync.Shared<std.sync.
     for op in c.ops {
         let held: Vec<str> = owners(found.view_of(), op.file)
         for app in held { let _ = native_touched.insert(app.clone()) }
-        if !held.is_empty() { continue }
         let app: str = app_of(package_of(op.file))
-        if !is_listed(found.view_of(), app) && seen.insert(app.clone()) { wasm_touched.push(app.clone()) }
+        // A package of a native app alone is no Wasm app of its own.
+        if is_listed(found.view_of(), app) || (!held.is_empty() && !is_program(packages.view_of(), app)) { continue }
+        if seen.insert(app.clone()) { wasm_touched.push(app.clone()) }
     }
     if !native_touched.is_empty() && !native { return done(409, NATIVE_OFF) }
     let start: u64 = std.sys.Clock.now()
@@ -186,7 +196,7 @@ priv fn act_on(fd: u64, run: str, compiler: str, native: bool, book: std.sync.Sh
         take_seed(book, run)?
         record(run, "act=import ok=${got.ok} dir=${n.dir}")?
         if got.ok {
-            if prepare("$run/root", compiler) is .Some(why) { return done(409, "${got.body}\n$why") }
+            if prepare("$run/root", compiler, package_dirs(ask(fd, "list\t\n")?.body).view_of()) is .Some(why) { return done(409, "${got.body}\n$why") }
         }
         return said(got)
     }
@@ -194,16 +204,21 @@ priv fn act_on(fd: u64, run: str, compiler: str, native: bool, book: std.sync.Sh
     if op == "read" { return said(ask(fd, "read\t${n.file}\t${n.label}\n")?) }
     if op == "deploy" {
         if !apps.valid_name(n.app) { return done(404, "no such app") }
-        let found: Vec<NativeApp> = natives("$run/root")?
         let revision: str = ask(fd, "head\n")?.body
         let out: vexxeld.Done = done(200, "built ${n.app}")
-        if is_listed(found.view_of(), n.app) {
+        if n.native ?? is_marked(run, n.app)? {
             if !native { return done(409, NATIVE_OFF) }
+            let packages: Vec<Package> = stored(fd, "$run/root")?
+            let dirs: Vec<str> = folders_of(packages.view_of(), n.app)
+            if dirs.is_empty() { return done(404, "no package named ${n.app}") }
+            mark(run, n.app, true)?
             let wanted: Set<str> = Set.new<str>()
             let _ = wanted.insert(n.app.clone())
+            let found: Vec<NativeApp> = [NativeApp { name: n.app.clone(), dirs: move dirs }]
             out.ship = native_modules(fd, run, revision, found.view_of(), wanted)?
         } else {
             out.ship.push(module_of(fd, run, revision, n.app)?)
+            mark(run, n.app, false)?
         }
         return move out
     }

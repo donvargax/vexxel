@@ -372,7 +372,7 @@ test "id-live-05 the live acts need the shared key [binary]" {
 fn sc_id_live_13(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/live/features/native.feature:7: a running native live server"
     a_native_server()?
-    bdd_at = "pkg/live/features/native.feature:8: the notes workspace is imported and \"notes\" is deployed"
+    bdd_at = "pkg/live/features/native.feature:8: the notes workspace is imported and \"notes\" is deployed natively"
     notes_deployed("notes")?
     bdd_at = "pkg/live/features/native.feature:9: \"/notes/ana\" answers 200 with \"hello ana\""
     answers("/notes/ana", 200, "hello ana")?
@@ -406,21 +406,23 @@ fn sc_id_live_13(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     deployed_again("notes")?
     bdd_at = "pkg/live/features/native.feature:24: \"/notes/ana\" answers 200 with \"welcome ana\""
     answers("/notes/ana", 200, "welcome ana")?
-    bdd_at = "pkg/live/features/native.feature:25: the server is restarted"
+    bdd_at = "pkg/live/features/native.feature:25: the dashboard page of \"greet\" says \"WebAssembly\" is its kind"
+    page_kind("greet", "WebAssembly")?
+    bdd_at = "pkg/live/features/native.feature:26: the server is restarted"
     restarted()?
-    bdd_at = "pkg/live/features/native.feature:26: \"/notes/ana\" answers 200 with \"welcome ana\""
+    bdd_at = "pkg/live/features/native.feature:27: \"/notes/ana\" answers 200 with \"welcome ana\""
     answers("/notes/ana", 200, "welcome ana")?
-    bdd_at = "pkg/live/features/native.feature:27: the notes greeting \"howdy\" is published"
+    bdd_at = "pkg/live/features/native.feature:28: the notes greeting \"howdy\" is published"
     notes_published("howdy")?
-    bdd_at = "pkg/live/features/native.feature:28: \"/notes/ana\" answers 200 with \"howdy ana\""
+    bdd_at = "pkg/live/features/native.feature:29: \"/notes/ana\" answers 200 with \"howdy ana\""
     answers("/notes/ana", 200, "howdy ana")?
-    bdd_at = "pkg/live/features/native.feature:29: \"/greet/ana\" answers 200 with \"hello, ana\""
+    bdd_at = "pkg/live/features/native.feature:30: \"/greet/ana\" answers 200 with \"hello, ana\""
     answers("/greet/ana", 200, "hello, ana")?
-    bdd_at = "pkg/live/features/native.feature:30: the server has counted requests for \"notes\""
+    bdd_at = "pkg/live/features/native.feature:31: the server has counted requests for \"notes\""
     counted("notes")?
-    bdd_at = "pkg/live/features/native.feature:31: the file \"apps/notes/audit.log\" has \"deploy id=\""
+    bdd_at = "pkg/live/features/native.feature:32: the file \"apps/notes/audit.log\" has \"deploy id=\""
     file_has("apps/notes/audit.log", "deploy id=")?
-    bdd_at = "pkg/live/features/native.feature:32: the file \"live/record.log\" has \"act=publish\""
+    bdd_at = "pkg/live/features/native.feature:33: the file \"live/record.log\" has \"act=publish\""
     file_has("live/record.log", "act=publish")?
 }
 
@@ -454,47 +456,47 @@ test "id-live-13 a definition changed through the store is served natively at th
 }
 
 fn sc_id_live_14(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
-    bdd_at = "pkg/live/features/native.feature:36: a running native live server with 0 runners"
+    bdd_at = "pkg/live/features/native.feature:37: a running native live server with 0 runners"
     a_native_server_with(0)?
-    bdd_at = "pkg/live/features/native.feature:37: the notes workspace is imported and \"notes\" is deployed"
+    bdd_at = "pkg/live/features/native.feature:38: the notes workspace is imported and \"notes\" is deployed natively"
     notes_deployed("notes")?
-    bdd_at = "pkg/live/features/native.feature:38: the served deployment of \"notes\" is noted"
+    bdd_at = "pkg/live/features/native.feature:39: the served deployment of \"notes\" is noted"
     note_served("notes")?
-    bdd_at = "pkg/live/features/native.feature:39: the store's head is noted"
+    bdd_at = "pkg/live/features/native.feature:40: the store's head is noted"
     note_head()?
-    bdd_at = "pkg/live/features/native.feature:40: publishing a notes greeting that returns a number is refused with \"type_mismatch\""
+    bdd_at = "pkg/live/features/native.feature:41: publishing a notes greeting that returns a number is refused with \"type_mismatch\""
     notes_number_refused("type_mismatch")?
-    bdd_at = "pkg/live/features/native.feature:41: the store's head has not moved"
+    bdd_at = "pkg/live/features/native.feature:42: the store's head has not moved"
     head_still()?
-    bdd_at = "pkg/live/features/native.feature:42: publishing a notes main the server cannot find is saved and not deployed"
+    bdd_at = "pkg/live/features/native.feature:43: publishing a notes main the server cannot find is saved and not deployed"
     lost_main()?
-    bdd_at = "pkg/live/features/native.feature:43: the store's head has moved"
+    bdd_at = "pkg/live/features/native.feature:44: the store's head has moved"
     head_moved()?
-    bdd_at = "pkg/live/features/native.feature:44: \"notes\" serves the noted deployment"
+    bdd_at = "pkg/live/features/native.feature:45: \"notes\" serves the noted deployment"
     serves_noted("notes")?
-    bdd_at = "pkg/live/features/native.feature:45: \"/notes/ana\" answers 200 with \"hello ana\""
+    bdd_at = "pkg/live/features/native.feature:46: \"/notes/ana\" answers 200 with \"hello ana\""
     answers("/notes/ana", 200, "hello ana")?
-    bdd_at = "pkg/live/features/native.feature:46: the notes main is published as it was"
+    bdd_at = "pkg/live/features/native.feature:47: the notes main is published as it was"
     main_back()?
-    bdd_at = "pkg/live/features/native.feature:47: publishing a second serving loop is not deployed"
+    bdd_at = "pkg/live/features/native.feature:48: publishing a second serving loop is not deployed"
     two_loops()?
-    bdd_at = "pkg/live/features/native.feature:48: \"/notes/ana\" answers 200 with \"hello ana\""
+    bdd_at = "pkg/live/features/native.feature:49: \"/notes/ana\" answers 200 with \"hello ana\""
     answers("/notes/ana", 200, "hello ana")?
-    bdd_at = "pkg/live/features/native.feature:49: a wait through a value is published"
+    bdd_at = "pkg/live/features/native.feature:50: a wait through a value is published"
     wait_published()?
-    bdd_at = "pkg/live/features/native.feature:50: the publish warns that a call holds a worker thread"
+    bdd_at = "pkg/live/features/native.feature:51: the publish warns that a call holds a worker thread"
     warned()?
-    bdd_at = "pkg/live/features/native.feature:51: \"notes\" is deployed again from the store"
+    bdd_at = "pkg/live/features/native.feature:52: \"notes\" is deployed again from the store"
     deployed_again("notes")?
-    bdd_at = "pkg/live/features/native.feature:52: the publish warns that a call holds a worker thread"
+    bdd_at = "pkg/live/features/native.feature:53: the publish warns that a call holds a worker thread"
     warned()?
-    bdd_at = "pkg/live/features/native.feature:53: \"/notes/wait\" answers 200 with \"1\""
+    bdd_at = "pkg/live/features/native.feature:54: \"/notes/wait\" answers 200 with \"1\""
     answers("/notes/wait", 200, "1")?
-    bdd_at = "pkg/live/features/native.feature:54: \"/notes/crash\" answers 503 with \"crashed\""
+    bdd_at = "pkg/live/features/native.feature:55: \"/notes/crash\" answers 503 with \"crashed\""
     answers("/notes/crash", 503, "crashed")?
-    bdd_at = "pkg/live/features/native.feature:55: 11 seconds pass"
+    bdd_at = "pkg/live/features/native.feature:56: 11 seconds pass"
     seconds_pass(11)
-    bdd_at = "pkg/live/features/native.feature:56: \"/notes/ana\" answers 200 with \"hello ana\""
+    bdd_at = "pkg/live/features/native.feature:57: \"/notes/ana\" answers 200 with \"hello ana\""
     answers("/notes/ana", 200, "hello ana")?
 }
 
@@ -528,20 +530,20 @@ test "id-live-14 a native app's failed publish leaves the old version serving [b
 }
 
 fn sc_id_live_15(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/live/features/native.feature:60: a running live server"
+    bdd_at = "pkg/live/features/native.feature:61: a running live server"
     a_live_server()?
-    bdd_at = "pkg/live/features/native.feature:61: the notes workspace is imported"
+    bdd_at = "pkg/live/features/native.feature:62: the notes workspace is imported"
     notes_imported()?
-    bdd_at = "pkg/live/features/native.feature:62: the store's head is noted"
+    bdd_at = "pkg/live/features/native.feature:63: the store's head is noted"
     note_head()?
-    bdd_at = "pkg/live/features/native.feature:63: publishing the notes greeting \"welcome\" is refused with \"native apps are off\""
-    notes_refused("welcome", "native apps are off")?
-    bdd_at = "pkg/live/features/native.feature:64: deploying \"notes\" from the store is refused with \"native apps are off\""
+    bdd_at = "pkg/live/features/native.feature:64: deploying \"notes\" natively is refused with \"native apps are off\""
     deploy_refused("notes", "native apps are off")?
     bdd_at = "pkg/live/features/native.feature:65: the store's head has not moved"
     head_still()?
     bdd_at = "pkg/live/features/native.feature:66: \"greet\" is deployed and answers \"hello, ana\""
     deployed_answers("greet", "hello, ana")?
+    bdd_at = "pkg/live/features/native.feature:67: deploying \"absent\" natively is refused with \"native apps are off\""
+    deploy_refused("absent", "native apps are off")?
 }
 
 @tag("id-live-15", "only-binary", "linux", "native-compiler", "binary")
