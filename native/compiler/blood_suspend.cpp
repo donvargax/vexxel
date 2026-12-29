@@ -11,8 +11,8 @@
 //     would block and, if so, suspends; the export returns with the request pending, and entering it
 //     again resumes. The original bodies stay for blocking callers (the runtime's own code).
 //
-// A function that can wait and is used as a value is called through a pointer, where nothing pauses:
-// that call runs the original body and keeps the worker thread for the wait. The link says so, one
+// A function that can wait and is used as a value is called through a pointer, which the pass does
+// not rewrite: that call runs the original body and keeps the worker thread for the wait. The link says so, one
 // `blood-suspend: warning: ` line a function, which the server passes on to whoever deploys.
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
@@ -514,8 +514,8 @@ void warnIndirect(const SetVector<Function *> &Set) {
     }
     if (Said.insert(Line).second)
       errs() << "blood-suspend: warning: " << Line
-             << ". That call does not pause: it holds one of the server's shared worker threads for "
-                "the whole wait, which can slow other requests and other apps. A call by name pauses.\n";
+             << ". That call holds one of the server's shared worker threads for the whole wait, which "
+                "can slow other requests and other apps.\n";
   }
 }
 

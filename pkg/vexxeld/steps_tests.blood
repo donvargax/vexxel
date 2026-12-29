@@ -1050,7 +1050,7 @@ pub fn native_deployed(says: str, app: str) needs { Driver } fails { bdd.Failed 
     Driver.keep("reply", got.body)
 }
 
-/// A wait the app reaches only through a value, so it holds its thread.
+/// A wait the app reaches only through a value, which the pass does not rewrite.
 priv const NATIVE_NAP: str = r###"
 fn nap() -> u32 {
     let flag: std.sync.WaitFlag = std.sync.WaitFlag.new()
