@@ -998,8 +998,8 @@ fn sc_id_limit_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     deployed_to("hello", "alpha")?
     bdd_at = "pkg/vexxeld/features/limits.feature:7: \"hog\" is deployed to \"beta\""
     deployed_to("hog", "beta")?
-    bdd_at = "pkg/vexxeld/features/limits.feature:11: \"/beta/spin\" answers 503 with \"instruction limit\""
-    answers("/beta/spin", 503, "instruction limit")?
+    bdd_at = "pkg/vexxeld/features/limits.feature:11: \"/beta/spin\" answers 503 with \"instruction limit\" from the current deployment of \"beta\""
+    answers_from("/beta/spin", 503, "instruction limit", "beta")?
     bdd_at = "pkg/vexxeld/features/limits.feature:12: \"/beta\" answers 429 with \"instruction budget spent\""
     answers("/beta", 429, "instruction budget spent")?
     bdd_at = "pkg/vexxeld/features/limits.feature:13: \"/alpha\" answers 200 with \"hi\""
@@ -1172,8 +1172,8 @@ fn sc_id_native_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     native_refused("web", 400, "module.invalid")?
     bdd_at = "pkg/vexxeld/features/native.feature:16: \"/web/ana\" answers 200 with \"two ana\""
     answers("/web/ana", 200, "two ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:17: \"/web/boom\" answers 503 with \"the app's code trapped\""
-    answers("/web/boom", 503, "the app's code trapped")?
+    bdd_at = "pkg/vexxeld/features/native.feature:17: \"/web/boom\" answers 503 with \"the app's code trapped\" from the current deployment of \"web\""
+    answers_from("/web/boom", 503, "the app's code trapped", "web")?
     bdd_at = "pkg/vexxeld/features/native.feature:18: \"/alpha/bo\" answers 200 with \"hi bo\""
     answers("/alpha/bo", 200, "hi bo")?
     bdd_at = "pkg/vexxeld/features/native.feature:19: \"/web/ana\" answers 200 with \"two ana\""
@@ -1251,8 +1251,8 @@ fn sc_id_native_02(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     answers("/beta/ana", 200, "three ana")?
     bdd_at = "pkg/vexxeld/features/native.feature:40: a native app that does not build is refused for \"web\" with 400 \"module.invalid\""
     native_refused("web", 400, "module.invalid")?
-    bdd_at = "pkg/vexxeld/features/native.feature:41: \"/web/boom\" answers 503 with \"the app's code trapped\""
-    answers("/web/boom", 503, "the app's code trapped")?
+    bdd_at = "pkg/vexxeld/features/native.feature:41: \"/web/boom\" answers 503 with \"the app's code trapped\" from the current deployment of \"web\""
+    answers_from("/web/boom", 503, "the app's code trapped", "web")?
     bdd_at = "pkg/vexxeld/features/native.feature:42: \"/alpha/bo\" answers 200 with \"hi bo\""
     answers("/alpha/bo", 200, "hi bo")?
     bdd_at = "pkg/vexxeld/features/native.feature:43: \"/web/ana\" answers 200 with \"two ana\""

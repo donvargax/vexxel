@@ -2217,7 +2217,7 @@ pub fn started_once(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails
 /// @step {string} crashes {string}, which is then held for {int} seconds
 pub fn crashes_and_is_held(path: str, app: str, seconds: u64) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
     let before: u64 = std.sys.Clock.now()
-    answers(path, 503, "the app crashed")?
+    answers_from(path, 503, "the app crashed", app)?
     let got: Answer = Driver.send(false, false, "/$app/count", Vec.new<u8>())?
     // What is left of the wait is rounded up, and is short by no more than the time since before
     // the crash. A wait of half as long would not pass unless these two requests took as long.
@@ -2314,11 +2314,23 @@ pub fn answers_bytes(path: str, bytes: str) needs { Driver } fails { bdd.Failed 
     bdd.expect_eq("bytes of $path", std.text.join(seen, " "), bytes)?
 }
 
-/// @step {string} answers {int} with {string}
-pub fn answers(path: str, status: u64, text: str) needs { Driver } fails { bdd.Failed } {
+priv fn checked_answer(path: str, status: u64, text: str) -> Answer needs { Driver } fails { bdd.Failed } {
     let got: Answer = Driver.send(false, false, path, Vec.new<u8>())?
     bdd.expect_eq("status of $path (${got.body})", got.status, status)?
     bdd.expect_contains("body of $path", got.body, text)?
+    move got
+}
+
+/// @step {string} answers {int} with {string}
+pub fn answers(path: str, status: u64, text: str) needs { Driver } fails { bdd.Failed } {
+    let _ = checked_answer(path, status, text)?
+}
+
+/// @step {string} answers {int} with {string} from the current deployment of {string}
+pub fn answers_from(path: str, status: u64, text: str, app: str) needs { Driver } fails { bdd.Failed } {
+    let (_, current) = listed(app)?
+    let got: Answer = checked_answer(path, status, text)?
+    bdd.expect_eq("x-deployment of $path", got.deployment, current)?
 }
 
 priv fn listed(app: str) -> (Vec<str>, str) needs { Driver } fails { bdd.Failed } {

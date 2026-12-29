@@ -8,7 +8,7 @@ Feature: One app over its limits does not stop another
 
   @ID-LIMIT-01 @smoke
   Scenario: An app that never ends is stopped, then refused while it owes
-    Then "/beta/spin" answers 503 with "instruction limit"
+    Then "/beta/spin" answers 503 with "instruction limit" from the current deployment of "beta"
     And "/beta" answers 429 with "instruction budget spent"
     And "/alpha" answers 200 with "hi"
 

@@ -14,7 +14,7 @@ Feature: Native apps are built from their source and served by version
     And "web" has 2 deployments and serves its latest
     And a native app that does not build is refused for "web" with 400 "module.invalid"
     And "/web/ana" answers 200 with "two ana"
-    And "/web/boom" answers 503 with "the app's code trapped"
+    And "/web/boom" answers 503 with "the app's code trapped" from the current deployment of "web"
     And "/alpha/bo" answers 200 with "hi bo"
     And "/web/ana" answers 200 with "two ana"
     And "web" sends back a body of 3000000 bytes
@@ -38,7 +38,7 @@ Feature: Native apps are built from their source and served by version
     When a native app whose main can fail, that says "three", is deployed to "beta"
     Then "/beta/ana" answers 200 with "three ana"
     And a native app that does not build is refused for "web" with 400 "module.invalid"
-    And "/web/boom" answers 503 with "the app's code trapped"
+    And "/web/boom" answers 503 with "the app's code trapped" from the current deployment of "web"
     And "/alpha/bo" answers 200 with "hi bo"
     And "/web/ana" answers 200 with "two ana"
     And "web" sends back a body of 3000000 bytes

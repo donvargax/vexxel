@@ -158,7 +158,7 @@ priv fn run_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>, on
     Stats.request(app, failed, ran.fuel, std.sys.Clock.now() - started, ran.memory)
     if !ran.fault.is_empty() {
         std.Log.log(.Error, app, "stopped: ${ran.fault}", [std.log.Field.Str("path", path.clone())])
-        return Got.Response(http.Response.text(503, "${ran.fault}\n"))
+        return Got.Response(http.Response.text(503, "${ran.fault}\n").with_header("x-deployment", id))
     }
     // An empty or unusable type from the app leaves the one set before it.
     Got.Response(http.Response.bytes(if ran.code == 0 { 200 } else { 500 }, ran.body.clone())
@@ -174,7 +174,7 @@ priv fn native_answer(app: str, id: str, path: str, got: apps.Reply, run: Option
     Stats.request(app, failed, 0, std.sys.Clock.now() - started, 0)
     if failed {
         std.Log.log(.Error, app, "stopped: ${got.fault}", [std.log.Field.Str("path", path.clone())])
-        return http.Response.text(503, "${got.fault}\n")
+        return http.Response.text(503, "${got.fault}\n").with_header("x-deployment", id)
     }
     // The app's own header lines, repeated ones too, and its content type or none.
     let res: http.Response = http.Response.bytes(got.status, got.body.clone())
