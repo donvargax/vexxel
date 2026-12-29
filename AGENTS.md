@@ -1,5 +1,10 @@
 # Rules for vexxel
 
+- Aim for top performance as efficiently as possible.
+- Measure before imposing any limit. Add no size, count, queue length, timeout or quota that can
+  refuse work unless the project owner asked for it. Measure candidate limits and put them on the
+  roadmap. At handover, name any number you picked as your own choice, what it protects and whose
+  work it could interrupt.
 - Run `blood guide` before writing Blood; `blood guide list` names every topic.
 - While working, run what your change touches: `blood check`, `blood test -k <name>`,
   `blood lint`. `mise run pr` is the checks and fake tests; `mise run ci` adds the built programs.
