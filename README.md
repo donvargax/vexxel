@@ -412,6 +412,11 @@ request whose client has gone still waits, still holds its memory and still runs
 waiting than the door has connections. A small waiting request cost about 5 KB in one measurement;
 a waiting body costs its size.
 
+On the control door of a server with the [live way](live/README.md), a `try` that finds every
+runner busy waits too, with no limit on the number unless you start the server with
+`--max-tries N`. N counts the tries running and waiting together, a try over it is answered 503, and
+0 takes none. With `--runners 0` there is no such queue and the setting does nothing.
+
 ### Native apps
 
 **For a real app, use a native app.** Until after the first release, the public door gives a Wasm
