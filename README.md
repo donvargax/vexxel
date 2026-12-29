@@ -405,8 +405,7 @@ version to go back to. [The command's example](#try-it) deploys two versions and
 
 `vexxeld --help` lists the options. It has two doors, each on its own address:
 
-- **Public** (`127.0.0.1:8080`): `GET /APP` and `GET /APP/PATH` run the app (a [native app](#native-apps)
-  also accepts other methods). The reply carries
+- **Public** (`127.0.0.1:8080`): a request for `/APP` or `/APP/PATH` runs the app. The reply carries
   `x-deployment`, the id of what served it. It is 500 when the app exits with an error, 503 when
   the server stops it (instructions, a fault), 429 when the app is over its limits and 404 when
   no app has the name.
@@ -431,11 +430,19 @@ JavaScript calls and redirects.
 
 An app is a Wasm module that the server interprets in its own process. Each request starts it
 afresh, and it can call only these, imported from `env` with `extern service`
-([the sample](examples/hello/main.blood) shows how):
+([the small sample](examples/hello/main.blood) and [the whole request and
+reply](examples/echo/main.blood) show how):
 
 | Function | What it does |
 | --- | --- |
-| `request_read` | Reads the path after the app's name. |
+| `request_read` | Reads the path after the app's name. Returns the bytes written. |
+| `request_method` | Reads the method, such as `POST`. |
+| `request_query` | Reads what follows `?`, as sent (not decoded). |
+| `request_header` | Reads the first header of a given name, in any case. Answers 4294967295 when the request has none. |
+| `request_headers` | Reads every header as `Name: value` lines ending in CRLF. `Content-Length` is the body's length. |
+| `request_body` | Reads the whole body. |
+| `response_status` | Sets the reply's status, 200 to 599; without it 200. Returns 1 and changes nothing for another number. An app that exits with a code other than 0 answers 500. |
+| `response_header` | Adds a header to the reply; the same name may be added again, as for `Set-Cookie`. Returns 1 for a name that is empty or has a colon, or a line break in either part. |
 | `respond` | Sets the reply's body. |
 | `content_type` | Sets the reply's `Content-Type`, such as `text/html; charset=utf-8`. A value that cannot be a header is ignored. |
 | `log_line`, `log_at` | Writes a log line, at info or at a level from 0 (debug) to 3 (error). Every line is logged whole unless `log_lines` or `log_bytes` ([limits](#limits-of-each-app)) says otherwise. |
@@ -443,16 +450,42 @@ afresh, and it can call only these, imported from `env` with `extern service`
 | `kv_get`, `kv_put` | A small store of the app's own. |
 | `db_query`, `db_exec` | One statement on the app's own [SQLite database](#an-apps-data). |
 
+The `request_*` calls other than `request_read` write what fits in the guest's buffer and return
+the whole length, so a call with an empty buffer asks how much room to make. The server writes
+`Content-Length` and `x-deployment` itself, and drops a reply's `Connection`, `Transfer-Encoding`,
+`Trailer` and `Upgrade` headers, its `Content-Length`, and lines that are not valid headers.
+
+A Wasm app is given `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `TRACE` and
+`QUERY`; one that reads only the path answers each of them the same way. The reply to a `HEAD`
+carries the headers and no body. No other method reaches an app: Blood's server answers `CONNECT`
+and methods it does not know (with `400` or `501`) before any route.
+
+With the sample built as in [Try it](#try-it):
+
+```sh
+./vexxel deploy examples/echo
+curl -i -H 'x-name: ana' --data 'hi there' 'http://127.0.0.1:8080/echo/things?color=red'
+```
+
+It answers `201` with the headers `x-echo: POST` and two `set-cookie`, and the line
+`POST path=things query=color=red name=ana body=hi there`.
+
+The body counts against the request's `fuel`, and the guest holds it in its own memory
+(`max_pages`). With the defaults the echo sample returned a body of 400,000 bytes and answered
+`503 instruction limit` at 600,000.
+
+All apps are served from one host and port, so a browser sends an app the cookies it holds for that
+host, whichever app set them, and an app can set cookies the others receive.
+
 It also gets WASI's `proc_exit` and `fd_write` (what it prints becomes log lines), and nothing
 else: a deploy that imports anything more is refused.
 
-**Blood's ordinary packages and services are not available to an app.** No `http`, no network,
-no files, no environment, no clock, no randomness, no tasks or threads, no `sql` package, no `log`
-package. It cannot read a request's method, headers, query or body, set a status or a header other than
-`Content-Type`, or call another app. A reply whose app names no type is sent as
+**Blood's ordinary packages and services are not available to an app.** No `http` package, no
+network, no files, no environment, no clock, no randomness, no tasks or threads, no `sql` package,
+no `log` package. It cannot call another app. A reply whose app names no type is sent as
 `text/plain; charset=utf-8` when it is UTF-8 with no NUL byte, and as `application/octet-stream`,
-which a browser saves, when it is not. Build it with `BLOOD_CPU=-mno-simd128`: the interpreter has no SIMD, and no
-floating-point arithmetic.
+which a browser saves, when it is not. Build it with `BLOOD_CPU=-mno-simd128`: the interpreter has
+no SIMD, and no floating-point arithmetic.
 
 ### An app's data
 
@@ -531,9 +564,9 @@ runner busy waits too, with no limit on the number unless you start the server w
 
 ### Native apps
 
-**For a real app, use a native app.** Until after the first release, the public door gives a Wasm
-app only `GET` requests. The public door forwards `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and
-`OPTIONS` to native apps. A `HEAD` response has no body. The server returns 501 for `PROPFIND`
+**For a real app, use a native app.** The public door forwards `GET`, `HEAD`, `POST`, `PUT`,
+`PATCH`, `DELETE` and `OPTIONS` to native apps; it answers them `405` for `TRACE` and `QUERY`,
+which only [Wasm apps](#what-a-hosted-app-can-do) take. A `HEAD` response has no body. The server returns 501 for `PROPFIND`
 before the app runs.
 
 **Early work, on x86-64 Linux.** A server started with

@@ -14,6 +14,9 @@ pub service Driver {
     /// The limits the next `start` is given for `app`.
     fn limit(app: str, setting: apps.Change)
     fn start(collector: bool) fails { bdd.Failed }
+    /// A request at the public door with any method and one header of its own, none when `name`
+    /// is empty; and the values of the reply's header `read`, joined by ` | `.
+    fn call(method: http.Method, path: str, name: str, value: str, body: Vec<u8>, read: str) -> (Answer, str) fails { bdd.Failed }
     /// A request at the control door with the key, or else at the public one.
     fn send(control: bool, post: bool, path: str, body: Vec<u8>) -> Answer fails { bdd.Failed }
     /// A request at the control door with this header only, none when `name` is empty.
@@ -97,7 +100,7 @@ pub fn guest_bytes(name: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails
 
 pub fn all_guests() -> Map<str, Vec<u8>> needs { std.sys.Env, std.sys.Fs } fails { bdd.Failed } {
     let out: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>()
-    for name in ["hello", "hog", "page", "notes1", "notes2", "notes3", "notesbad"] { out.insert(name.clone(), guest_bytes(name)?) }
+    for name in ["hello", "echo", "hog", "page", "notes1", "notes2", "notes3", "notesbad"] { out.insert(name.clone(), guest_bytes(name)?) }
     out
 }
 
@@ -530,6 +533,20 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
     fn keep(name: str, value: str) { put_kept(notes, name, value) }
     fn kept(name: str) -> str { get_kept(notes, name) }
 
+    fn call(method: http.Method, path: str, name: str, value: str, body: Vec<u8>, read: str) -> (Answer, str) fails { bdd.Failed } {
+        try {
+            let req: http.TestReq = http.TestReq.new(method, path).body_bytes(body.view_of())
+            if !name.is_empty() { req = req.header(name, value) }
+            let site: Site = site_of(limits)?
+            provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Public(site) } {
+                let res: http.TestRes = http.call_exchange(req, test_config())
+                let seen: Vec<str> = []
+                for h in res.headers { if h.0.eq_ignore_ascii_case(read) { seen.push(h.1.clone()) } }
+                (answer_of(res), std.text.join(seen, " | "))
+            }
+        } catch { _ => { fail bdd.Failed { msg: "request $path failed" } } }
+    }
+
     fn start_with_certificate() fails { bdd.Failed } { only_binary()? }
     fn restart() fails { bdd.Failed } { only_binary()? }
     fn stops() -> bool fails { bdd.Failed } { only_binary()?; false }
@@ -804,6 +821,21 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
             bdd.Failed { msg } => { fail bdd.Failed { msg } },
             _ => { fail bdd.Failed { msg: "request $url failed" } },
         }
+    }
+
+    fn call(method: http.Method, path: str, name: str, value: str, body: Vec<u8>, read: str) -> (Answer, str) fails { bdd.Failed } {
+        let url: str = "${running(run).public_url}$path"
+        try {
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                let req: http.ClientRequest = http.ClientRequest.new(method, url).with_bytes_body(body.clone())
+                if !name.is_empty() { req = req.with_header(name, value)? }
+                let res: http.ClientResponse = http.Client.execute(req)?
+                let id: str = match res.header("x-deployment") { .Some(v) => v.clone(), .None => "" }
+                let kind: str = std.text.join(res.headers.get_all("content-type"), " | ")
+                let seen: str = std.text.join(res.headers.get_all(read), " | ")
+                (Answer { status: res.status.to_u64(), body: std.text.from_utf8_lossy(res.body.view_of()), raw: res.body.clone(), kind, deployment: id, cookie: "" }, seen)
+            }
+        } catch { _ => { fail bdd.Failed { msg: "request $url failed" } } }
     }
 
     fn ask(post: bool, path: str, name: str, value: str, body: Vec<u8>) -> Answer fails { bdd.Failed } {
@@ -2319,6 +2351,78 @@ priv fn checked_answer(path: str, status: u64, text: str) -> Answer needs { Driv
     bdd.expect_eq("status of $path (${got.body})", got.status, status)?
     bdd.expect_contains("body of $path", got.body, text)?
     move got
+}
+
+priv fn method_of(name: str) -> http.Method fails { bdd.Failed } {
+    if name == "GET" { return .Get }
+    if name == "POST" { return .Post }
+    if name == "PUT" { return .Put }
+    if name == "PATCH" { return .Patch }
+    if name == "DELETE" { return .Delete }
+    if name == "OPTIONS" { return .Options }
+    if name == "HEAD" { return .Head }
+    if name == "TRACE" { return .Trace }
+    if name == "QUERY" { return .Query }
+    fail bdd.Failed { msg: "no method $name" }
+}
+
+/// @step a {string} of {string} with header {string} and body {string} answers {int} with {string}
+pub fn called(method: str, path: str, header: str, body: str, status: u64, text: str) needs { Driver } fails { bdd.Failed } {
+    let pair: Vec<str> = []
+    for part in std.text.split(header, ": ") { pair.push(part.clone()) }
+    let (name, value) = if pair.len() == 2 { (pair[0].clone(), pair[1].clone()) } else { ("", "") }
+    let (got, _) = Driver.call(method_of(method)?, path, name, value, std.bytes.of_str(body), "")?
+    bdd.expect_eq("status of $method $path (${got.body})", got.status, status)?
+    bdd.expect_eq("body of $method $path", got.body, text)?
+}
+
+/// @step a {string} of {string} is answered with the header {string} set to {string}
+pub fn replies_header(method: str, path: str, name: str, value: str) needs { Driver } fails { bdd.Failed } {
+    let (_, seen) = Driver.call(method_of(method)?, path, "", "", Vec.new<u8>(), name)?
+    bdd.expect_eq("$name of $method $path", seen, value)?
+}
+
+/// @step {string} with header {string} answers with a line {string}
+pub fn echoes_header(path: str, header: str, line: str) needs { Driver } fails { bdd.Failed } {
+    let pair: Vec<str> = []
+    for part in std.text.split(header, ": ") { pair.push(part.clone()) }
+    let (got, _) = Driver.call(.Get, path, pair[0].clone(), pair[1].clone(), Vec.new<u8>(), "")?
+    bdd.expect_contains("body of $path", got.body, "$line\r\n")?
+}
+
+/// @step a POST of {string} with {int} bytes of body answers {int} with all of them
+pub fn echoes_body(path: str, bytes: u64, status: u64) needs { Driver } fails { bdd.Failed } {
+    let body: Vec<u8> = Vec.filled<u8>(bytes, 120)
+    let text: str = std.text.from_utf8_lossy(body.view_of())
+    let (got, _) = Driver.call(.Post, path, "", "", body, "")?
+    bdd.expect_eq("status of POST $path", got.status, status)?
+    bdd.expect_eq("the body came back whole", got.body.ends_with("body=$text"), true)?
+}
+
+/// @step a {string} of {string} is refused as the door refuses a method it does not route
+pub fn not_routed(method: str, path: str) needs { Driver } fails { bdd.Failed } {
+    let (got, allowed) = Driver.call(method_of(method)?, path, "", "", Vec.new<u8>(), "allow")?
+    bdd.expect_eq("status of $method $path", got.status, 405)?
+    bdd.expect_eq("Allow of $method $path", allowed, "GET, HEAD, POST, PUT, DELETE, PATCH, OPTIONS")?
+    bdd.expect_eq("Content-Type of $method $path", got.kind, "text/plain")?
+    bdd.expect_eq("body of $method $path", got.body, "Method Not Allowed\n")?
+}
+
+/// Read off the socket: an HTTP client would not look for a body after a `HEAD`.
+/// @step the reply to a HEAD of {string} ends at its headers
+pub fn head_has_no_body(path: str) needs { Driver, std.sys.Net } fails { bdd.Failed } {
+    let port: u64 = Driver.public_port()?
+    let got: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port.to_u16()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, std.bytes.of_str("HEAD $path HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").view_of())?
+        while std.sys.Net.recv_upto(fd, mut got, 65536)? != 0 {}
+    } catch { std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot ask for $path" } } }
+    let text: str = std.text.from_utf8_lossy(got.view_of())
+    bdd.expect_contains("reply to HEAD $path", text, "x-echo: HEAD\r\n")?
+    // The sample's body does not end in a blank line, so a reply that does carries none.
+    bdd.expect_eq("nothing follows the headers: $text", text.ends_with("\r\n\r\n"), true)?
 }
 
 /// @step {string} answers {int} with {string}

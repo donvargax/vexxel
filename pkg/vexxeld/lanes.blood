@@ -163,9 +163,8 @@ priv fn turn_of(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u
         return .Some(move job)
     }
     ticket += 1
-    let get: bool = job.req.head.method is http.Method.Get
     let request: Vec<u8> = forwarded(job.req, app)
-    match started_app(site, app, path, get, request, .Some(On { lane, ticket })) {
+    match started_app(site, app, path, request, .Some(On { lane, ticket })) {
         .Answered(res) => lane_answered(all, job.conn, res.clone()),
         .Waiting(held) => waiting.insert(ticket, Waited { conn: job.conn, held }),
     }

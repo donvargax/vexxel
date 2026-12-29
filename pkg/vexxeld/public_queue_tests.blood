@@ -8,8 +8,8 @@ priv const WAITING: u64 = 300
 priv layer Answers: apps.Runner {
     fn check(_app: str, _module: [u8]) -> Option<str> { .None }
     fn stores(_module: [u8]) -> bool { false }
-    fn run(_module: [u8], _path: str, _bounds: apps.Bounds) -> apps.Ran {
-        apps.Ran { code: 0, body: std.bytes.of_str("ran"), kind: "", fault: "", fuel: 0, memory: 0 }
+    fn run(_module: [u8], _path: str, _request: [u8], _bounds: apps.Bounds) -> apps.Ran {
+        apps.Ran { code: 0, body: std.bytes.of_str("ran"), kind: "", status: 0, head: "", fault: "", fuel: 0, memory: 0 }
     }
 }
 
@@ -137,8 +137,8 @@ priv struct Seen { app: str, lane: u64, owner: u64 }
 priv layer Owned(owners: std.sync.Shared<std.sync.Mutex<Map<str, u64>>>, seen: std.sync.Shared<std.sync.Mutex<Vec<Seen>>>): apps.Runner {
     fn check(_app: str, _module: [u8]) -> Option<str> { .None }
     fn stores(_module: [u8]) -> bool { false }
-    fn run(_module: [u8], _path: str, _bounds: apps.Bounds) -> apps.Ran {
-        apps.Ran { code: 0, body: std.bytes.of_str("wasm"), kind: "", fault: "", fuel: 0, memory: 0 }
+    fn run(_module: [u8], _path: str, _request: [u8], _bounds: apps.Bounds) -> apps.Ran {
+        apps.Ran { code: 0, body: std.bytes.of_str("wasm"), kind: "", status: 0, head: "", fault: "", fuel: 0, memory: 0 }
     }
     fn claim(app: str, lane: u64) -> u64 {
         let owner: u64 = std.sync.Shared.with_mutex<Map<str, u64>, u64>(owners, |mut m: Map<str, u64>| -> u64 {

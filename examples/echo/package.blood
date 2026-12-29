@@ -1,0 +1,6 @@
+Package {
+    name: "echo"
+    entry: "echo.main"
+    caps: []
+    ffi: Ffi { symbols: ["request_read", "request_method", "request_query", "request_header", "request_headers", "request_body", "respond", "response_status", "response_header"], common: Link { ld_flags: ["--allow-undefined"] } }
+}
