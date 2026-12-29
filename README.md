@@ -724,8 +724,10 @@ then run `blood pkg lock`. Nothing else lists packages.
 
 CI and `mise run ci` find what they need by convention:
 
-- a package with `entry:` in its `package.blood` is a program: it is built, and its path is in
-  `<PACKAGE>_BIN` for the tests (`my-tool` gives `MY_TOOL_BIN`);
+- the test build scans `pkg/*/package.blood`, skipping directories ending in `gen`. For each
+  remaining `entry:`, it builds the program and exports its path in `<PACKAGE>_BIN`. The name
+  comes from the directory, uppercased with `.` and `-` replaced by `_` (`my-tool` gives
+  `MY_TOOL_BIN`).
 - a package whose name ends in `gen` writes another package's scenario tests:
   `mise run generate` runs it, and CI fails when what it writes is stale.
 
