@@ -123,7 +123,11 @@ Feature: Native apps are built from their source and served by version
     Given a running server
     When "hello" is deployed to "alpha"
     And a native app whose worker routes wait is deployed to "waits"
-    Then "waits" answers a second request while the first waits for a byte it holds
+    Then the reply does not warn of "demo.web.held_byte"
+    And the reply does not warn of "std.tasks.sleep"
+    And "waits" answers a second request while the first waits for a byte it holds
+    And "waits" answers a second request while the first waits in a function value
+    And "waits" runs a function value that never waits through that same call
     And "waits" answers a second request while the first sleeps its whole time
     And "waits" ends a sleep with Cancelled, once, when its scope is cancelled
     And "waits" ends a sleep with Cancelled, once, when a parent scope is cancelled
@@ -131,6 +135,8 @@ Feature: Native apps are built from their source and served by version
     And "waits" takes no request of its own while one waits holding a mutex, and "alpha" still answers
     And "waits" keeps an ordinary route's requests one at a time
     And "waits" answers a request wanting a held permit after its holder, and "alpha" still answers
+    And "waits" takes no request of its own while one waits in a function value holding a mutex, and "alpha" still answers
+    And "waits" answers a request wanting a permit held in a function value after its holder, and "alpha" still answers
     And "waits" was started once for all of these
     And the server stops when asked, while a request of "waits" holds a permit
 
@@ -141,3 +147,9 @@ Feature: Native apps are built from their source and served by version
     And a native app whose worker routes wait is deployed to "waits"
     Then "waits" answers two requests for one key in turn, and "alpha" still answers
     And the server stops when asked, while a request of "waits" leads a flight
+
+  @ID-NATIVE-11 @only-binary @linux @native-compiler
+  Scenario: A wait through a call that an ordinary route shares with a worker route still warns
+    Given a running server
+    When a native app whose worker and ordinary routes wait through one call is deployed to "mixed"
+    Then the reply warns of "in `demo.web.napped` (main.blood)"
