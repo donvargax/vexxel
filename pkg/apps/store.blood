@@ -73,6 +73,11 @@ priv fn module_path(data: str, app: str, id: str, native: bool) -> str {
     "${app_dir(data, app)}/deployments/$id.$kind"
 }
 
+/// Whether `id` is a native app's deployment.
+pub fn deployed_native(data: str, app: str, id: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    !id.is_empty() && std.sys.Fs.exists(module_path(data, app, id, true))?
+}
+
 pub fn module_of(data: str, app: str, id: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
     let source: str = module_path(data, app, id, true)
     std.sys.Fs.read(if std.sys.Fs.exists(source)? { source } else { module_path(data, app, id, false) })?

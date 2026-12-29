@@ -102,7 +102,7 @@ pub service Collected {
     fn holds(signal: str, app: str, text: str) -> bool
 }
 
-priv struct Posted { signal: str, body: str }
+priv struct Posted { signal: str, body: str, raw: Vec<u8> }
 
 @derive(std.Json)
 priv struct SentValue { stringValue: str }
@@ -172,9 +172,151 @@ priv fn services_sent(all: [Posted]) -> Vec<ServiceNumbers> {
     let failed: Vec<Newest> = newest_sent(all, "vexxel_failed_total")
     let out: Vec<ServiceNumbers> = []
     for n in newest_sent(all, "vexxel_requests_total") {
-        let row: ServiceNumbers = ServiceNumbers { service: n.app.clone(), requests: (n.value ?? 0.0).to_u64(), failed: 0, requests_per_second: .None, p50_ms_at_most: .None, p95_ms_at_most: .None, requests_by_slot: Vec.new<u64>() }
+        let row: ServiceNumbers = ServiceNumbers { service: n.app.clone(), requests: (n.value ?? 0.0).to_u64(), failed: 0, requests_per_second: .None, p50_ms_at_most: .None, p95_ms_at_most: .None, requests_by_slot: Vec.filled<u64>(60, 0), failed_by_slot: Vec.filled<u64>(60, 0) }
+        row.requests_by_slot[59] = row.requests
         for f in failed { if f.app == n.app { row.failed = (f.value ?? 0.0).to_u64() } }
+        row.failed_by_slot[59] = row.failed
         out.push(move row)
+    }
+    out
+}
+
+// The fake reads the OTLP protobuf the server sends for logs and traces, so that the pages are
+// made from what would reach Devour.
+
+/// One protobuf field: a number is in `number`, anything with a length in `bytes`.
+priv struct Proto { field: u64, number: u64, bytes: Vec<u8> }
+
+priv fn varint(data: [u8], mut at: u64) -> u64 {
+    let out: u64 = 0
+    let shift: u64 = 0
+    while at < data.len() && shift < 64 {
+        let b: u8 = data[at]
+        at += 1
+        out |= (b & 127u8).to_u64() << shift
+        if b < 128u8 { break }
+        shift += 7
+    }
+    out
+}
+
+priv fn proto(data: [u8]) -> Vec<Proto> {
+    let out: Vec<Proto> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let tag: u64 = varint(data, mut at)
+        let wire: u64 = tag & 7
+        let number: u64 = 0
+        let bytes: Vec<u8> = []
+        if wire == 0 {
+            number = varint(data, mut at)
+        } else if wire == 2 {
+            let len: u64 = varint(data, mut at)
+            for _ in 0..len {
+                if at >= data.len() { break }
+                bytes.push(data[at])
+                at += 1
+            }
+        } else {
+            let len: u64 = if wire == 1 { 8 } else { 4 }
+            for i in 0..len {
+                if at >= data.len() { break }
+                number |= data[at].to_u64() << (i * 8)
+                at += 1
+            }
+        }
+        out.push(Proto { field: tag >> 3, number, bytes })
+    }
+    out
+}
+
+/// Every message under `path` of field numbers.
+priv fn under(data: [u8], path: [u64]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = [data.to_vec()]
+    for field in path {
+        let next: Vec<Vec<u8>> = []
+        for one in out {
+            for p in proto(one.view_of()) { if p.field == field { next.push(p.bytes.clone()) } }
+        }
+        out = next
+    }
+    out
+}
+
+priv fn text_in(data: [u8], field: u64) -> str {
+    for p in proto(data) { if p.field == field { return std.text.from_utf8_lossy(p.bytes.view_of()) } }
+    ""
+}
+
+priv fn number_in(data: [u8], field: u64) -> u64 {
+    for p in proto(data) { if p.field == field { return p.number } }
+    0
+}
+
+priv fn hex_in(data: [u8], field: u64) -> str {
+    for p in proto(data) { if p.field == field { return std.enc.hex_str(p.bytes.view_of()) } }
+    ""
+}
+
+/// The `KeyValue`s in field `field`: a text or an integer value.
+priv fn fields_in(data: [u8], field: u64) -> Vec<Field> {
+    let out: Vec<Field> = []
+    for one in under(data, [field]) {
+        let value: std.json.Value = std.json.Value.Null
+        for any in under(one.view_of(), [2]) {
+            for p in proto(any.view_of()) {
+                if p.field == 1 {
+                    value = std.json.Value.Str { value: std.text.from_utf8_lossy(p.bytes.view_of()) }
+                } else {
+                    value = std.json.Value.Str { value: "${p.number}" }
+                }
+            }
+        }
+        out.push(Field { key: text_in(one.view_of(), 1), value })
+    }
+    out
+}
+
+/// The `service.name` of a `Resource*` message.
+priv fn service_of(resource: [u8]) -> str {
+    for r in under(resource, [1]) {
+        for f in fields_in(r.view_of(), 1) {
+            if f.key == "service.name" { if f.value is .Str { value } { return value.clone() } }
+        }
+    }
+    ""
+}
+
+/// Oldest first.
+priv fn logs_sent(all: [Posted]) -> Vec<LogLine> {
+    let out: Vec<LogLine> = []
+    for posted in all {
+        if posted.signal != "logs" { continue }
+        for resource in under(posted.raw.view_of(), [1]) {
+            let service: str = service_of(resource.view_of())
+            for r in under(resource.view_of(), [2, 2]) {
+                let body: str = ""
+                for any in under(r.view_of(), [5]) { body = text_in(any.view_of(), 1) }
+                out.push(LogLine { time_ns: "${number_in(r.view_of(), 1)}", severity: number_in(r.view_of(), 2), service: service.clone(), body, trace_id: hex_in(r.view_of(), 9), attributes: fields_in(r.view_of(), 6) })
+            }
+        }
+    }
+    out
+}
+
+/// Oldest first.
+priv fn spans_sent(all: [Posted]) -> Vec<SpanLine> {
+    let out: Vec<SpanLine> = []
+    for posted in all {
+        if posted.signal != "traces" { continue }
+        for resource in under(posted.raw.view_of(), [1]) {
+            let service: str = service_of(resource.view_of())
+            for r in under(resource.view_of(), [2, 2]) {
+                let status: u64 = 0
+                for st in under(r.view_of(), [15]) { status = number_in(st.view_of(), 3) }
+                out.push(SpanLine { start_ns: "${number_in(r.view_of(), 7)}", end_ns: "${number_in(r.view_of(), 8)}", name: text_in(r.view_of(), 5), status, service: service.clone(), trace_id: hex_in(r.view_of(), 1), span_id: hex_in(r.view_of(), 2), parent_id: hex_in(r.view_of(), 4), attributes: fields_in(r.view_of(), 9) })
+            }
+        }
     }
     out
 }
@@ -188,7 +330,7 @@ pub layer MemorySink(reachable: bool): Sink, Collected, Readings {
         if !reachable { return Delivery.Later }
         let text: str = std.text.from_utf8_lossy(body)
         std.sync.Shared.with_mutex<Vec<Posted>, ()>(all, |mut v: Vec<Posted>| -> () {
-            v.push(Posted { signal: signal.clone(), body: text.clone() })
+            v.push(Posted { signal: signal.clone(), body: text.clone(), raw: body.to_vec() })
         })
         Delivery.Taken
     }
@@ -203,13 +345,55 @@ pub layer MemorySink(reachable: bool): Sink, Collected, Readings {
         })
     }
 
-    fn services() -> Option<Vec<ServiceNumbers>> {
+    fn services(_since: str) -> Option<ServicePage> {
         if !reachable { return .None }
-        .Some(std.sync.Shared.with_mutex<Vec<Posted>, Vec<ServiceNumbers>>(all, |mut v: Vec<Posted>| -> Vec<ServiceNumbers> { services_sent(v.view_of()) }))
+        let services: Vec<ServiceNumbers> = std.sync.Shared.with_mutex<Vec<Posted>, Vec<ServiceNumbers>>(all, |mut v: Vec<Posted>| -> Vec<ServiceNumbers> { services_sent(v.view_of()) })
+        .Some(ServicePage { services, partial: false })
     }
 
     fn newest(name: str) -> Vec<Newest> {
         std.sync.Shared.with_mutex<Vec<Posted>, Vec<Newest>>(all, |mut v: Vec<Posted>| -> Vec<Newest> { newest_sent(v.view_of(), name) })
+    }
+
+    fn series(name: str) -> SeriesPage {
+        let out: Vec<AppSeries> = []
+        for n in std.sync.Shared.with_mutex<Vec<Posted>, Vec<Newest>>(all, |mut v: Vec<Posted>| -> Vec<Newest> { newest_sent(v.view_of(), name) }) {
+            out.push(AppSeries { app: n.app.clone(), points: [(n.at_ms, n.value)] })
+        }
+        SeriesPage { series: out, partial: false }
+    }
+
+    fn logs(q: LogQuery) -> Option<LogPage> {
+        if !reachable { return .None }
+        let found: Vec<LogLine> = std.sync.Shared.with_mutex<Vec<Posted>, Vec<LogLine>>(all, |mut v: Vec<Posted>| -> Vec<LogLine> { logs_sent(v.view_of()) })
+        let least: u64 = if q.severity == "info" { 9 } else if q.severity == "warn" { 13 } else if q.severity == "error" { 17 } else { 0 }
+        let lines: Vec<LogLine> = []
+        let more: bool = false
+        for i in 0..found.len() {
+            let line: LogLine = found[found.len() - 1 - i].clone()
+            if !q.service.is_empty() && line.service != q.service { continue }
+            if !q.contains.is_empty() && !line.body.contains(q.contains) { continue }
+            if line.severity < least { continue }
+            if lines.len() == q.limit {
+                more = true
+                break
+            }
+            lines.push(line)
+        }
+        .Some(LogPage { lines, more, partial: false })
+    }
+
+    fn spans(q: SpanQuery) -> Option<SpanPage> {
+        if !reachable { return .None }
+        let found: Vec<SpanLine> = std.sync.Shared.with_mutex<Vec<Posted>, Vec<SpanLine>>(all, |mut v: Vec<Posted>| -> Vec<SpanLine> { spans_sent(v.view_of()) })
+        let spans: Vec<SpanLine> = []
+        for i in 0..found.len() {
+            let span: SpanLine = found[found.len() - 1 - i].clone()
+            if !q.service.is_empty() && span.service != q.service { continue }
+            if !q.trace.is_empty() && span.trace_id != q.trace { continue }
+            if spans.len() < q.limit { spans.push(span) }
+        }
+        .Some(SpanPage { spans, more: false, partial: false })
     }
 }
 
@@ -1036,8 +1220,8 @@ priv fn body_for(path: str) -> Vec<u8> needs { Driver } fails { bdd.Failed } {
 
 /// The control door's reading and changing routes, all answering `want`.
 priv fn every_route(name: str, value: str, want: u64) needs { Driver } fails { bdd.Failed } {
-    for path in ["/", "/api/apps", "/metrics", "/control/apps", "/nowhere"] {
-        let status: u64 = if want == 200 && path == "/nowhere" { 404 } else { want }
+    for path in ["/", "/api/apps", "/apps/nobody", "/logs", "/traces", "/metrics", "/control/apps", "/nowhere"] {
+        let status: u64 = if want == 200 && (path == "/nowhere" || path == "/apps/nobody") { 404 } else { want }
         let got: Answer = Driver.ask(false, path, name, value, Vec.new<u8>())?
         bdd.expect_eq("status of GET $path (${got.body})", got.status, status)?
     }
@@ -1104,7 +1288,7 @@ pub fn cookie_is_guarded() needs { Driver } fails { bdd.Failed } {
 
 /// @step the browser reads the dashboard
 pub fn browser_reads() needs { Driver } fails { bdd.Failed } {
-    for path in ["/", "/api/apps"] {
+    for path in ["/", "/api/apps", "/apps/web", "/logs", "/traces"] {
         let got: Answer = Driver.ask(false, path, "Cookie", Driver.kept("cookie"), Vec.new<u8>())?
         bdd.expect_eq("status of $path", got.status, 200)?
         bdd.expect_contains("body of $path", got.body, "web")?
@@ -1200,9 +1384,52 @@ priv fn page() -> str needs { Driver } fails { bdd.Failed } {
     got.body.clone()
 }
 
+/// Devour takes a moment to hold what was sent to it.
+/// @step the page {string} comes to say {string}
+pub fn page_comes_to_say(path: str, text: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    let got: Answer = Driver.send(true, false, path, Vec.new<u8>())?
+    for _ in 0..100 {
+        if got.body.contains(text) { break }
+        std.sys.Clock.sleep(std.time.millis(100))
+        got = Driver.send(true, false, path, Vec.new<u8>())?
+    }
+    bdd.expect_eq("status of $path", got.status, 200)?
+    bdd.expect_contains(path, got.body, text)?
+}
+
+/// @step the page {string} answers {int}
+pub fn page_answers(path: str, status: u64) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("status of $path", Driver.send(true, false, path, Vec.new<u8>())?.status, status)?
+}
+
+/// @step the sign-in form fits a phone
+pub fn sign_in_fits() needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.ask(false, "/", "", "", Vec.new<u8>())?
+    bdd.expect_eq("status without the key", got.status, 401)?
+    bdd.expect_contains("sign-in page", got.body, "name=\"viewport\" content=\"width=device-width")?
+}
+
+/// @step every page comes in the theme the browser chose
+pub fn themes_served() needs { Driver } fails { bdd.Failed } {
+    for theme in ["light", "dark", "blood"] {
+        for path in ["/", "/apps/web", "/logs", "/traces"] {
+            let got: Answer = Driver.ask(false, path, "Cookie", "${Driver.kept("cookie")}; vexxel_theme=$theme", Vec.new<u8>())?
+            bdd.expect_eq("status of $path", got.status, 200)?
+            bdd.expect_contains("$path in $theme", got.body, "class=\"t-$theme\"")?
+        }
+    }
+}
+
 /// @step the dashboard page lists {string}
 pub fn page_lists(app: str) needs { Driver } fails { bdd.Failed } {
     bdd.expect_contains("dashboard", page()?, "data-app=\"$app\"")?
+}
+
+/// @step the dashboard page of {string} says {string} is its kind
+pub fn app_page_kind(app: str, kind: str) needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(true, false, "/apps/$app", Vec.new<u8>())?
+    bdd.expect_eq("status of the page of $app", got.status, 200)?
+    bdd.expect_contains("page of $app", got.body, "<span class=\"label\">Kind</span><span class=\"mono\">$kind</span>")?
 }
 
 /// @step the dashboard page says {string}

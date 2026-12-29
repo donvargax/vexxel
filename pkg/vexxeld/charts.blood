@@ -1,0 +1,99 @@
+/// The dashboard's charts as SVG in a 600 by 160 box that stretches to its card. A chart with
+/// nothing to draw is a plain sentence instead, never a flat line at zero.
+namespace vexxeld
+
+/// `x` to one decimal.
+pub fn tenths(x: f64) -> str {
+    let t: u64 = (x * 10.0 + 0.5).to_u64()
+    "${t / 10}.${t % 10}"
+}
+
+priv fn x_of(i: u64, n: u64) -> f64 { if n < 2 { 0.0 } else { i.to_f64() * 600.0 / (n - 1).to_f64() } }
+
+priv fn y_of(v: f64, top: f64) -> f64 { 158.0 - (if v > top { top } else { v }) * 154.0 / top }
+
+/// The top of a chart's scale: the largest value, or 1 when everything is below that.
+pub fn top_of(values: [Option<f64>]) -> f64 {
+    let top: f64 = 1.0
+    for v in values { if v is .Some(x) { if x > top { top = x } } }
+    top
+}
+
+/// A line through the values that are there; a gap starts a new piece.
+pub fn line_path(values: [Option<f64>], top: f64) -> str {
+    let out: str = ""
+    let drawing: bool = false
+    for i in 0..values.len() {
+        if values[i] is .Some(v) {
+            let x: str = tenths(x_of(i, values.len()))
+            let y: str = tenths(y_of(v, top))
+            if drawing { out.push("L$x,$y ") } else { out.push("M$x,$y ") }
+            drawing = true
+        } else {
+            drawing = false
+        }
+    }
+    out
+}
+
+/// A round dot for each value with none beside it, which a line cannot show. It is a path with no
+/// length: with round ends and a stroke that does not stretch, it is a circle of the stroke's width.
+pub fn dot_path(values: [Option<f64>], top: f64) -> str {
+    let out: str = ""
+    for i in 0..values.len() {
+        if values[i] is .Some(v) {
+            let before: bool = i > 0 && values[i - 1] is .Some(_)
+            let after: bool = i + 1 < values.len() && values[i + 1] is .Some(_)
+            if !before && !after { out.push("M${tenths(x_of(i, values.len()))},${tenths(y_of(v, top))}h0 ") }
+        }
+    }
+    out
+}
+
+/// One bar for each value over zero.
+pub fn bar_path(values: [Option<f64>], top: f64) -> str {
+    let out: str = ""
+    let width: f64 = 600.0 / values.len().to_f64()
+    let wide: str = tenths(if width > 3.0 { width - 2.0 } else { width })
+    for i in 0..values.len() {
+        let v: f64 = values[i] ?? 0.0
+        if v <= 0.0 { continue }
+        let tall: str = tenths(160.0 - y_of(v, top))
+        out.push("M${tenths(i.to_f64() * width + 1.0)},160 v-$tall h$wide v$tall z ")
+    }
+    out
+}
+
+/// Where the dashed marks stand, as parts of 600.
+priv fn marks_of(marks: [f64]) -> str {
+    let out: str = ""
+    for m in marks {
+        let x: str = tenths(m * 600.0)
+        out.push("<line class=\"mark\" x1=\"$x\" y1=\"0\" x2=\"$x\" y2=\"160\"/>")
+    }
+    out
+}
+
+/// The grid, what `body` draws and the deploy marks, with the scale's top written in the corner.
+/// The SVG is put together as text, since `html` drops fragments put inside an `<svg>`: every
+/// part of it must be a number or fixed words, never anything an app or a request named.
+pub fn plot(label: str, scale: str, marks: [f64], body: str) -> html.Html {
+    let drawing: str = "<svg role=\"img\" aria-label=\"$label\" viewBox=\"0 0 600 160\" preserveAspectRatio=\"none\"><path class=\"grid\" d=\"M0,1H600M0,54H600M0,107H600M0,159H600\"/>$body${marks_of(marks)}</svg>"
+    html"""
+        <div class="plot">${html.Html.raw_trusted(move drawing)}<span class="top">$scale</span></div>
+        """
+}
+
+/// The line of one series, in the colour `class` names.
+pub fn drawn(class: str, d: str) -> str { "<path class=\"$class\" d=\"$d\"/>" }
+
+/// A series' line and the dots of its lone values.
+pub fn traced(class: str, values: [Option<f64>], top: f64) -> str {
+    "${drawn(class, line_path(values, top))}${drawn("$class dot", dot_path(values, top))}"
+}
+
+pub fn nothing_to_draw(why: str) -> html.Html {
+    html"""
+        <div class="empty">$why</div>
+        """
+}

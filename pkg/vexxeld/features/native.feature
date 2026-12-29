@@ -9,6 +9,8 @@ Feature: Native apps are built from their source and served by version
     And "/alpha/bo" answers 200 with "hi bo"
     When a native app that says "two" is deployed to "web"
     Then "/web/ana" answers 200 with "two ana"
+    And the dashboard page of "web" says "Native" is its kind
+    And the dashboard page of "alpha" says "WebAssembly" is its kind
     And "web" has 2 deployments and serves its latest
     And a native app that does not build is refused for "web" with 400 "module.invalid"
     And "/web/ana" answers 200 with "two ana"

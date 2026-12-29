@@ -1,0 +1,226 @@
+/// What the dashboard asks of `devour web`, and how its JSON is read. `HttpReadings` asks a real
+/// one; the in-process fake, which reads the OTLP the server sent, is `MemorySink` in
+/// `steps_tests.blood`, and `sink_tests.blood` holds both to the same contracts. Devour keeps at
+/// most 240 points of a series, so only the last few minutes of a metric can be charted; charts
+/// over longer spans come from `/api/services`' 60 slots and from the spans.
+namespace vexxeld
+
+/// One app's row in Devour's `/api/services`. The slots are 60 equal parts of the asked time.
+@derive(std.Json)
+pub struct ServiceNumbers {
+    pub service: str,
+    pub requests: u64 = 0u64,
+    pub failed: u64 = 0u64,
+    pub requests_per_second: Option<f64>,
+    pub p50_ms_at_most: Option<f64>,
+    pub p95_ms_at_most: Option<f64>,
+    pub requests_by_slot: Vec<u64> = [],
+    pub failed_by_slot: Vec<u64> = [],
+}
+
+@derive(std.Json)
+priv struct Services { services: Vec<ServiceNumbers>, stopped_early: bool = false }
+
+/// `partial` in each page is Devour saying that its answer is not whole: it gave up searching
+/// (`stopped_early`) or left results out for their size (`left_out_for_size`). `more` only says
+/// that the question's `limit` cut it.
+pub struct ServicePage { pub services: Vec<ServiceNumbers>, pub partial: bool }
+
+pub struct SeriesPage { pub series: Vec<AppSeries>, pub partial: bool }
+
+/// The newest point of one app's series: a sum's is its rate a second, a gauge's its value.
+pub struct Newest { pub app: str, pub at_ms: f64, pub value: Option<f64> }
+
+/// The points Devour still holds of one app's series, oldest first: the time in ms and the value.
+pub struct AppSeries { pub app: str, pub points: Vec<(f64, Option<f64>)> }
+
+@derive(std.Json)
+priv struct Attribute { key: str, value: str = "" }
+
+@derive(std.Json)
+priv struct Series { points: Vec<Vec<Option<f64>>> = [], attributes: Vec<Attribute> = [] }
+
+@derive(std.Json)
+priv struct SeriesList { series: Vec<Series>, stopped_early: bool = false }
+
+/// A log record or span attribute, whose value may be text or a number.
+@derive(std.Json)
+pub struct Field { pub key: str, pub value: std.json.Value = std.json.Value.Null }
+
+/// One log line. `severity` is OpenTelemetry's number: 9 is info, 13 warn, 17 error.
+@derive(std.Json)
+pub struct LogLine {
+    pub time_ns: str,
+    pub severity: u64 = 0u64,
+    pub service: str = "",
+    pub body: str = "",
+    pub trace_id: str = "",
+    pub attributes: Vec<Field> = [],
+}
+
+@derive(std.Json)
+priv struct Logs { logs: Vec<LogLine>, more: bool = false, stopped_early: bool = false, left_out_for_size: u64 = 0u64 }
+
+/// One span. `status` 2 is an error; a root span has no `parent_id`.
+@derive(std.Json)
+pub struct SpanLine {
+    pub start_ns: str,
+    pub end_ns: str,
+    pub name: str,
+    pub status: u64 = 0u64,
+    pub service: str = "",
+    pub trace_id: str = "",
+    pub span_id: str = "",
+    pub parent_id: str = "",
+    pub attributes: Vec<Field> = [],
+}
+
+@derive(std.Json)
+priv struct Spans { spans: Vec<SpanLine>, more: bool = false, stopped_early: bool = false, left_out_for_size: u64 = 0u64 }
+
+/// Log lines of the last `since`, newest `limit` of them. An empty filter is no filter.
+/// `severity` is a name and means that level or higher.
+pub struct LogQuery { pub since: str, pub service: str, pub contains: str, pub severity: str, pub limit: u64 }
+
+/// Spans of the last `since`; with `trace`, one trace's.
+pub struct SpanQuery { pub since: str, pub service: str, pub trace: str, pub limit: u64 }
+
+/// Newest first; `more` says that older ones were left out.
+pub struct LogPage { pub lines: Vec<LogLine>, pub more: bool, pub partial: bool }
+
+/// Newest first; `more` says that older ones were left out.
+pub struct SpanPage { pub spans: Vec<SpanLine>, pub more: bool, pub partial: bool }
+
+/// `.None` is a Devour that is not there, did not answer or refused the question.
+pub shareable service Readings {
+    fn services(since: str) -> Option<ServicePage>
+    fn newest(name: str) -> Vec<Newest>
+    fn series(name: str) -> SeriesPage
+    fn logs(q: LogQuery) -> Option<LogPage>
+    fn spans(q: SpanQuery) -> Option<SpanPage>
+}
+
+priv fn asked(url: str) -> Option<str> needs { http.Client } {
+    let limit: http.ClientTimeout = http.ClientTimeout { connect_ms: 1000, headers_ms: 2000, total_ms: 2000, idle_ms: 2000 }
+    try {
+        let res: http.ClientResponse = http.Client.execute(http.ClientRequest.get(url).with_timeout(limit))?
+        if res.status != 200 { return .None }
+        .Some(std.text.from_utf8_lossy(res.body.view_of()))
+    } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => .None }
+}
+
+priv fn param(mut query: str, name: str, value: str) {
+    if value.is_empty() { return }
+    query.push("&$name=")
+    std.enc.push_percent(mut query, value, .Component)
+}
+
+priv fn series_of(list: SeriesList) -> Vec<AppSeries> {
+    let out: Vec<AppSeries> = []
+    for s in list.series {
+        for a in s.attributes {
+            if a.key == "app" {
+                let points: Vec<(f64, Option<f64>)> = []
+                for p in s.points { if p.len() == 2 { points.push((p[0] ?? 0.0, p[1])) } }
+                out.push(AppSeries { app: a.value.clone(), points })
+            }
+        }
+    }
+    out
+}
+
+priv fn newest_of(all: Vec<AppSeries>) -> Vec<Newest> {
+    let out: Vec<Newest> = []
+    for s in all {
+        if s.points.is_empty() { continue }
+        let last: (f64, Option<f64>) = s.points[s.points.len() - 1]
+        out.push(Newest { app: s.app.clone(), at_ms: last.0, value: last.1 })
+    }
+    out
+}
+
+/// Nanoseconds as Devour writes them, a decimal string; 0 when it is not one.
+pub fn ns_of(text: str) -> u64 {
+    let ns: Option<u64> = try std.num.parse_u64(text)
+    ns ?? 0
+}
+
+/// `.None` when the body is not Devour's.
+fn service_page_of(body: str) -> Option<ServicePage> {
+    try {
+        let got: Services = std.json.decode<Services>(body)?
+        .Some(ServicePage { services: got.services.clone(), partial: got.stopped_early })
+    } catch { std.json.Bad { .. } => .None }
+}
+
+fn series_page_of(body: str) -> SeriesPage {
+    try {
+        let got: SeriesList = std.json.decode<SeriesList>(body)?
+        let partial: bool = got.stopped_early
+        SeriesPage { series: series_of(got), partial }
+    } catch { std.json.Bad { .. } => SeriesPage { series: Vec.new<AppSeries>(), partial: false } }
+}
+
+fn log_page_of(body: str) -> Option<LogPage> {
+    try {
+        let got: Logs = std.json.decode<Logs>(body)?
+        let lines: Vec<LogLine> = got.logs.clone()
+        lines.sort_by({ a, b => ns_of(b.time_ns).cmp(ns_of(a.time_ns)) })
+        .Some(LogPage { lines, more: got.more, partial: got.stopped_early || got.left_out_for_size > 0 })
+    } catch { std.json.Bad { .. } => .None }
+}
+
+fn span_page_of(body: str) -> Option<SpanPage> {
+    try {
+        let got: Spans = std.json.decode<Spans>(body)?
+        let spans: Vec<SpanLine> = got.spans.clone()
+        spans.sort_by({ a, b => ns_of(b.start_ns).cmp(ns_of(a.start_ns)) })
+        .Some(SpanPage { spans, more: got.more, partial: got.stopped_early || got.left_out_for_size > 0 })
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// Asks the `devour web` at `url`.
+pub layer HttpReadings(url: str): Readings needs { http.Client } {
+    fn services(since: str) -> Option<ServicePage> {
+        let body: str = asked("$url/api/services?since=$since") ?? return .None
+        service_page_of(body)
+    }
+
+    fn newest(name: str) -> Vec<Newest> {
+        let body: str = asked("$url/api/series?since=1m&name=$name") ?? return Vec.new<Newest>()
+        newest_of(series_page_of(body).series.clone())
+    }
+
+    fn series(name: str) -> SeriesPage {
+        let body: str = asked("$url/api/series?since=1h&name=$name") ?? return SeriesPage { series: Vec.new<AppSeries>(), partial: false }
+        series_page_of(body)
+    }
+
+    fn logs(q: LogQuery) -> Option<LogPage> {
+        let query: str = "limit=${q.limit}"
+        param(mut query, "since", q.since)
+        param(mut query, "service", q.service)
+        param(mut query, "contains", q.contains)
+        param(mut query, "severity", q.severity)
+        let body: str = asked("$url/api/logs?$query") ?? return .None
+        log_page_of(body)
+    }
+
+    fn spans(q: SpanQuery) -> Option<SpanPage> {
+        let query: str = "limit=${q.limit}"
+        param(mut query, "since", q.since)
+        param(mut query, "service", q.service)
+        param(mut query, "trace", q.trace)
+        let body: str = asked("$url/api/spans?$query") ?? return .None
+        span_page_of(body)
+    }
+}
+
+/// For a server that was given no `--devour-api`.
+pub layer NoReadings: Readings {
+    fn services(_since: str) -> Option<ServicePage> { .None }
+    fn newest(_name: str) -> Vec<Newest> { Vec.new<Newest>() }
+    fn series(_name: str) -> SeriesPage { SeriesPage { series: Vec.new<AppSeries>(), partial: false } }
+    fn logs(_q: LogQuery) -> Option<LogPage> { .None }
+    fn spans(_q: SpanQuery) -> Option<SpanPage> { .None }
+}

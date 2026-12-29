@@ -165,6 +165,258 @@ test "ID-DASH-02 Without Devour the apps are listed and their numbers are not [b
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
+fn sc_id_dash_03(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:27: a running server with a collector"
+    a_server_with_collector()?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:28: \"hello\" is deployed to \"alpha\""
+    deployed_to("hello", "alpha")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:29: \"/alpha/ana\" answers 200 with \"hi ana\""
+    answers("/alpha/ana", 200, "hi ana")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:30: the page \"/apps/alpha\" comes to say \"Versions\""
+    page_comes_to_say("/apps/alpha", "Versions")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:31: the page \"/apps/alpha\" comes to say \"Serving\""
+    page_comes_to_say("/apps/alpha", "Serving")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:32: the page \"/apps/alpha\" comes to say \"requests, up to\""
+    page_comes_to_say("/apps/alpha", "requests, up to")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:33: the page \"/apps/alpha\" comes to say 'class=\"bars\"'"
+    page_comes_to_say("/apps/alpha", "class=\"bars\"")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:34: the page \"/apps/alpha\" comes to say 'class=\"two dot\" d=\"M'"
+    page_comes_to_say("/apps/alpha", "class=\"two dot\" d=\"M")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:35: the page \"/logs\" comes to say 'value=\"alpha\"'"
+    page_comes_to_say("/logs", "value=\"alpha\"")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:36: the page \"/logs\" comes to say \"hi ana\""
+    page_comes_to_say("/logs", "hi ana")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:37: the page \"/logs?q=hi+ana\" comes to say \"hi ana\""
+    page_comes_to_say("/logs?q=hi+ana", "hi ana")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:38: the page \"/logs?q=nothing+like+it\" comes to say \"No lines in the last 24 hours match.\""
+    page_comes_to_say("/logs?q=nothing+like+it", "No lines in the last 24 hours match.")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:39: the page \"/logs?level=error\" comes to say \"No lines in the last 24 hours match.\""
+    page_comes_to_say("/logs?level=error", "No lines in the last 24 hours match.")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:40: the page \"/traces\" comes to say \"GET /alpha/ana\""
+    page_comes_to_say("/traces", "GET /alpha/ana")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:41: the page \"/traces\" comes to say \"guest.run\""
+    page_comes_to_say("/traces", "guest.run")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:42: the page \"/\" comes to say \"alpha deployed\""
+    page_comes_to_say("/", "alpha deployed")?
+}
+
+@tag("id-dash-03", "linux", "in-process")
+test "ID-DASH-03 An app's page, the logs and the traces show what its requests did [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_dash_03(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-dash-03", "linux", "binary")
+test "ID-DASH-03 An app's page, the logs and the traces show what its requests did [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_dash_03(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_dash_04(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:46: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:47: \"hello\" is deployed to \"alpha\""
+    deployed_to("hello", "alpha")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:48: the page \"/apps/alpha\" comes to say \"Devour is not answering\""
+    page_comes_to_say("/apps/alpha", "Devour is not answering")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:49: the page \"/logs\" comes to say \"Devour is not answering\""
+    page_comes_to_say("/logs", "Devour is not answering")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:50: the page \"/traces\" comes to say \"Devour is not answering\""
+    page_comes_to_say("/traces", "Devour is not answering")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:51: the page \"/apps/nobody\" answers 404"
+    page_answers("/apps/nobody", 404)?
+}
+
+@tag("id-dash-04", "in-process")
+test "ID-DASH-04 Without Devour every page says it has nothing to show [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_dash_04(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-dash-04", "binary")
+test "ID-DASH-04 Without Devour every page says it has nothing to show [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_dash_04(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_dash_05(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:55: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:56: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:57: the sign-in form fits a phone"
+    sign_in_fits()?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:58: the browser signs in with the key"
+    signs_in()?
+    bdd_at = "pkg/vexxeld/features/dashboard.feature:59: every page comes in the theme the browser chose"
+    themes_served()?
+}
+
+@tag("id-dash-05", "in-process")
+test "ID-DASH-05 The sign-in form fits a phone, and each theme is served as chosen [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_dash_05(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-dash-05", "binary")
+test "ID-DASH-05 The sign-in form fits a phone, and each theme is served as chosen [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_dash_05(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
 fn sc_id_data_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/vexxeld/features/data.feature:5: a running server"
     a_server()?
@@ -902,33 +1154,37 @@ fn sc_id_native_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     native_deployed("two", "web")?
     bdd_at = "pkg/vexxeld/features/native.feature:11: \"/web/ana\" answers 200 with \"two ana\""
     answers("/web/ana", 200, "two ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:12: \"web\" has 2 deployments and serves its latest"
+    bdd_at = "pkg/vexxeld/features/native.feature:12: the dashboard page of \"web\" says \"Native\" is its kind"
+    app_page_kind("web", "Native")?
+    bdd_at = "pkg/vexxeld/features/native.feature:13: the dashboard page of \"alpha\" says \"WebAssembly\" is its kind"
+    app_page_kind("alpha", "WebAssembly")?
+    bdd_at = "pkg/vexxeld/features/native.feature:14: \"web\" has 2 deployments and serves its latest"
     has_deployments("web", 2)?
-    bdd_at = "pkg/vexxeld/features/native.feature:13: a native app that does not build is refused for \"web\" with 400 \"module.invalid\""
+    bdd_at = "pkg/vexxeld/features/native.feature:15: a native app that does not build is refused for \"web\" with 400 \"module.invalid\""
     native_refused("web", 400, "module.invalid")?
-    bdd_at = "pkg/vexxeld/features/native.feature:14: \"/web/ana\" answers 200 with \"two ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:16: \"/web/ana\" answers 200 with \"two ana\""
     answers("/web/ana", 200, "two ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:15: \"/web/boom\" answers 503 with \"the app's code trapped\""
+    bdd_at = "pkg/vexxeld/features/native.feature:17: \"/web/boom\" answers 503 with \"the app's code trapped\""
     answers("/web/boom", 503, "the app's code trapped")?
-    bdd_at = "pkg/vexxeld/features/native.feature:16: \"/alpha/bo\" answers 200 with \"hi bo\""
+    bdd_at = "pkg/vexxeld/features/native.feature:18: \"/alpha/bo\" answers 200 with \"hi bo\""
     answers("/alpha/bo", 200, "hi bo")?
-    bdd_at = "pkg/vexxeld/features/native.feature:17: \"/web/ana\" answers 200 with \"two ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:19: \"/web/ana\" answers 200 with \"two ana\""
     answers("/web/ana", 200, "two ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:18: \"web\" sends back a body of 3000000 bytes"
+    bdd_at = "pkg/vexxeld/features/native.feature:20: \"web\" sends back a body of 3000000 bytes"
     sends_back("web", 3000000)?
-    bdd_at = "pkg/vexxeld/features/native.feature:19: a native app that says \"large\" in 9000000 bytes of source is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/native.feature:21: a native app that says \"large\" in 9000000 bytes of source is deployed to \"web\""
     native_deployed_sized("large", 9000000, "web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:20: \"/web/ana\" answers 200 with \"large ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:22: \"/web/ana\" answers 200 with \"large ana\""
     answers("/web/ana", 200, "large ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:21: \"web\" is rolled back"
-    rolled_back("web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:22: \"/web/ana\" answers 200 with \"two ana\""
-    answers("/web/ana", 200, "two ana")?
     bdd_at = "pkg/vexxeld/features/native.feature:23: \"web\" is rolled back"
     rolled_back("web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:24: \"/web/ana\" answers 200 with \"one ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:24: \"/web/ana\" answers 200 with \"two ana\""
+    answers("/web/ana", 200, "two ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:25: \"web\" is rolled back"
+    rolled_back("web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:26: \"/web/ana\" answers 200 with \"one ana\""
     answers("/web/ana", 200, "one ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:25: \"/alpha/bo\" answers 200 with \"hi bo\""
+    bdd_at = "pkg/vexxeld/features/native.feature:27: \"/alpha/bo\" answers 200 with \"hi bo\""
     answers("/alpha/bo", 200, "hi bo")?
 }
 
@@ -967,43 +1223,43 @@ test "ID-NATIVE-01 A native app is deployed and rolled back beside a Wasm one [i
 }
 
 fn sc_id_native_02(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/native.feature:29: a running server"
+    bdd_at = "pkg/vexxeld/features/native.feature:31: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/native.feature:30: \"hello\" is deployed to \"alpha\""
+    bdd_at = "pkg/vexxeld/features/native.feature:32: \"hello\" is deployed to \"alpha\""
     deployed_to("hello", "alpha")?
-    bdd_at = "pkg/vexxeld/features/native.feature:31: a native app that says \"one\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/native.feature:33: a native app that says \"one\" is deployed to \"web\""
     native_deployed("one", "web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:32: \"/web/ana\" answers 200 with \"one ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:34: \"/web/ana\" answers 200 with \"one ana\""
     answers("/web/ana", 200, "one ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:33: a native app that says \"two\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/native.feature:35: a native app that says \"two\" is deployed to \"web\""
     native_deployed("two", "web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:34: \"/web/ana\" answers 200 with \"two ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:36: \"/web/ana\" answers 200 with \"two ana\""
     answers("/web/ana", 200, "two ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:35: \"web\" lists 2 deployments"
+    bdd_at = "pkg/vexxeld/features/native.feature:37: \"web\" lists 2 deployments"
     lists_deployments("web", 2)?
-    bdd_at = "pkg/vexxeld/features/native.feature:36: a native app that does not build is refused for \"web\" with 400 \"module.invalid\""
+    bdd_at = "pkg/vexxeld/features/native.feature:38: a native app that does not build is refused for \"web\" with 400 \"module.invalid\""
     native_refused("web", 400, "module.invalid")?
-    bdd_at = "pkg/vexxeld/features/native.feature:37: \"/web/boom\" answers 503 with \"the app's code trapped\""
+    bdd_at = "pkg/vexxeld/features/native.feature:39: \"/web/boom\" answers 503 with \"the app's code trapped\""
     answers("/web/boom", 503, "the app's code trapped")?
-    bdd_at = "pkg/vexxeld/features/native.feature:38: \"/alpha/bo\" answers 200 with \"hi bo\""
+    bdd_at = "pkg/vexxeld/features/native.feature:40: \"/alpha/bo\" answers 200 with \"hi bo\""
     answers("/alpha/bo", 200, "hi bo")?
-    bdd_at = "pkg/vexxeld/features/native.feature:39: \"/web/ana\" answers 200 with \"two ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:41: \"/web/ana\" answers 200 with \"two ana\""
     answers("/web/ana", 200, "two ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:40: \"web\" sends back a body of 3000000 bytes"
+    bdd_at = "pkg/vexxeld/features/native.feature:42: \"web\" sends back a body of 3000000 bytes"
     sends_back("web", 3000000)?
-    bdd_at = "pkg/vexxeld/features/native.feature:41: a native app that says \"large\" in 9000000 bytes of source is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/native.feature:43: a native app that says \"large\" in 9000000 bytes of source is deployed to \"web\""
     native_deployed_sized("large", 9000000, "web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:42: \"/web/ana\" answers 200 with \"large ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:44: \"/web/ana\" answers 200 with \"large ana\""
     answers("/web/ana", 200, "large ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:43: \"web\" is rolled back"
-    rolled_back("web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:44: \"/web/ana\" answers 200 with \"two ana\""
-    answers("/web/ana", 200, "two ana")?
     bdd_at = "pkg/vexxeld/features/native.feature:45: \"web\" is rolled back"
     rolled_back("web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:46: \"/web/ana\" answers 200 with \"one ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:46: \"/web/ana\" answers 200 with \"two ana\""
+    answers("/web/ana", 200, "two ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:47: \"web\" is rolled back"
+    rolled_back("web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:48: \"/web/ana\" answers 200 with \"one ana\""
     answers("/web/ana", 200, "one ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:47: \"/alpha/bo\" answers 200 with \"hi bo\""
+    bdd_at = "pkg/vexxeld/features/native.feature:49: \"/alpha/bo\" answers 200 with \"hi bo\""
     answers("/alpha/bo", 200, "hi bo")?
 }
 
@@ -1037,45 +1293,45 @@ test "ID-NATIVE-02 The server builds a native app from its source and serves it 
 }
 
 fn sc_id_native_03(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/native.feature:51: a running server"
+    bdd_at = "pkg/vexxeld/features/native.feature:53: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/native.feature:52: \"hello\" is deployed to \"alpha\""
+    bdd_at = "pkg/vexxeld/features/native.feature:54: \"hello\" is deployed to \"alpha\""
     deployed_to("hello", "alpha")?
-    bdd_at = "pkg/vexxeld/features/native.feature:53: a native app that says \"one\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/native.feature:55: a native app that says \"one\" is deployed to \"web\""
     native_deployed("one", "web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:54: \"/web/count\" answers 200 with \"1\""
+    bdd_at = "pkg/vexxeld/features/native.feature:56: \"/web/count\" answers 200 with \"1\""
     answers("/web/count", 200, "1")?
-    bdd_at = "pkg/vexxeld/features/native.feature:55: \"/web/count\" answers 200 with \"2\""
+    bdd_at = "pkg/vexxeld/features/native.feature:57: \"/web/count\" answers 200 with \"2\""
     answers("/web/count", 200, "2")?
-    bdd_at = "pkg/vexxeld/features/native.feature:56: \"/web/crash\" answers 503 with \"the app crashed\""
+    bdd_at = "pkg/vexxeld/features/native.feature:58: \"/web/crash\" answers 503 with \"the app crashed\""
     answers("/web/crash", 503, "the app crashed")?
-    bdd_at = "pkg/vexxeld/features/native.feature:57: the server has not been started again"
+    bdd_at = "pkg/vexxeld/features/native.feature:59: the server has not been started again"
     not_restarted()?
-    bdd_at = "pkg/vexxeld/features/native.feature:58: \"/alpha/bo\" answers 200 with \"hi bo\""
+    bdd_at = "pkg/vexxeld/features/native.feature:60: \"/alpha/bo\" answers 200 with \"hi bo\""
     answers("/alpha/bo", 200, "hi bo")?
-    bdd_at = "pkg/vexxeld/features/native.feature:59: \"/web/count\" answers 503 with \"restarts in 10 s\""
+    bdd_at = "pkg/vexxeld/features/native.feature:61: \"/web/count\" answers 503 with \"restarts in 10 s\""
     answers("/web/count", 503, "restarts in 10 s")?
-    bdd_at = "pkg/vexxeld/features/native.feature:60: 11 seconds pass"
+    bdd_at = "pkg/vexxeld/features/native.feature:62: 11 seconds pass"
     seconds_pass(11)
-    bdd_at = "pkg/vexxeld/features/native.feature:61: \"/web/count\" answers 200 with \"1\""
+    bdd_at = "pkg/vexxeld/features/native.feature:63: \"/web/count\" answers 200 with \"1\""
     answers("/web/count", 200, "1")?
-    bdd_at = "pkg/vexxeld/features/native.feature:62: \"/web/crash\" answers 503 with \"the app crashed\""
+    bdd_at = "pkg/vexxeld/features/native.feature:64: \"/web/crash\" answers 503 with \"the app crashed\""
     answers("/web/crash", 503, "the app crashed")?
-    bdd_at = "pkg/vexxeld/features/native.feature:63: \"/web/count\" answers 503 with \"restarts in 20 s\""
+    bdd_at = "pkg/vexxeld/features/native.feature:65: \"/web/count\" answers 503 with \"restarts in 20 s\""
     answers("/web/count", 503, "restarts in 20 s")?
-    bdd_at = "pkg/vexxeld/features/native.feature:64: a native app that says \"two\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/native.feature:66: a native app that says \"two\" is deployed to \"web\""
     native_deployed("two", "web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:65: \"/web/ana\" answers 200 with \"two ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:67: \"/web/ana\" answers 200 with \"two ana\""
     answers("/web/ana", 200, "two ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:66: \"web\" is rolled back"
+    bdd_at = "pkg/vexxeld/features/native.feature:68: \"web\" is rolled back"
     rolled_back("web")?
-    bdd_at = "pkg/vexxeld/features/native.feature:67: \"/web/ana\" answers 200 with \"one ana\""
+    bdd_at = "pkg/vexxeld/features/native.feature:69: \"/web/ana\" answers 200 with \"one ana\""
     answers("/web/ana", 200, "one ana")?
-    bdd_at = "pkg/vexxeld/features/native.feature:68: \"/web/count\" answers 200 with \"1\""
+    bdd_at = "pkg/vexxeld/features/native.feature:70: \"/web/count\" answers 200 with \"1\""
     answers("/web/count", 200, "1")?
-    bdd_at = "pkg/vexxeld/features/native.feature:69: \"/alpha/bo\" answers 200 with \"hi bo\""
+    bdd_at = "pkg/vexxeld/features/native.feature:71: \"/alpha/bo\" answers 200 with \"hi bo\""
     answers("/alpha/bo", 200, "hi bo")?
-    bdd_at = "pkg/vexxeld/features/native.feature:70: the server has not been started again"
+    bdd_at = "pkg/vexxeld/features/native.feature:72: the server has not been started again"
     not_restarted()?
 }
 
