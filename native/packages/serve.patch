@@ -412,19 +412,19 @@ index 68b3da8..e47eb24 100644
 +    }
 +}
 diff --git a/std/sync/semaphore.blood b/std/sync/semaphore.blood
-index f498407..1b7af8f 100644
+index f498407..0c20c5f 100644
 --- a/std/sync/semaphore.blood
 +++ b/std/sync/semaphore.blood
 @@ -59,6 +59,14 @@ pub struct Semaphore {
      priv poison_owner: Atomic<u64>,
  }
  
-+/// The permits went from `before` to `after`. A server that pauses requests keeps the count of the
-+/// ones each request holds: its compiler plugin replaces this body, matching the name. Both values
-+/// are read at run time, so the optimiser keeps them.
++/// The semaphore at `sem` went from `before` permits to `after`. A server that pauses requests
++/// keeps what each one holds of each semaphore: its compiler plugin replaces this body, matching
++/// the name. The values are read at run time, so the optimiser keeps them.
 +@inline(never)
-+priv fn vexxel_permits(before: u64, after: u64) {
-+    mutex_trap_unrecoverable(before == after)
++priv fn vexxel_permits(sem: u64, before: u64, after: u64) {
++    mutex_trap_unrecoverable(before == after || sem == 0u64)
 +}
 +
  priv fn sem_check_no_overflow(ok: bool) requires ok {}
@@ -434,7 +434,7 @@ index f498407..1b7af8f 100644
                  std.rt.mutex_unwind_leave(tok);
                  mutex_trap_unrecoverable(true);
              }
-+            vexxel_permits(cur, cur - n);
++            vexxel_permits(atomic_addr_of(s.permits), cur, cur - n);
              return (true, tok)
          }
          std.rt.mutex_unwind_leave(tok);
@@ -442,7 +442,7 @@ index f498407..1b7af8f 100644
          };
          let (prev, won) = s.permits.compare_exchange(cur, cur + n, Ordering.AcqRel, Ordering.Acquire);
          if won {
-+            vexxel_permits(cur, cur + n);
++            vexxel_permits(atomic_addr_of(s.permits), cur, cur + n);
              fence(Ordering.SeqCst);
              sem_wake(s);
              std.rt.mutex_unwind_leave(tok);

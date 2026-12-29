@@ -227,6 +227,7 @@ priv fn record_for(mut app: Hosted) -> u64 needs { Native } {
         put_at(call + 144, 0)
         // It holds no semaphore permit.
         put_at(call + 152, 0)
+        put_at(call + 160, 0)
     }
     call
 }
@@ -571,11 +572,10 @@ priv fn begun(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, starting: std.s
 /// `flush` takes a file sync that is to be made.
 /// Whether the call at `call`, suspended, holds a mutex or a semaphore permit. Its record's offset
 /// 144 heads Blood's chain of the locks it holds, each node the next one and, at 32, a word that
-/// only the locks of a semaphore or a single flight set. Offset 152 counts the permits it has
-/// taken less those it has given back.
+/// only the locks of a semaphore or a single flight set. The shim keeps at 152 how many semaphores
+/// it holds permits of, and marks 160 if they were ever too many to keep.
 priv fn holds_lock(call: u64) -> bool needs { Native } {
-    let permits: u64 = word_at(call + 152)
-    if permits != 0 && permits < 9223372036854775808u64 { return true }
+    if word_at(call + 152) != 0 || word_at(call + 160) != 0 { return true }
     let node: u64 = word_at(call + 144)
     while node != 0 {
         if word_at(node + 32) == 0 { return true }

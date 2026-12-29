@@ -275,33 +275,21 @@ struct Builder {
       Value *At = intrinsic(B, Intrinsic::threadlocal_address, {Tls}, {Ptr});
       exchange(B, B.CreateConstInBoundsGEP1_64(I8, At, 56), B.CreateConstInBoundsGEP1_64(I8, Call, 144));
     }
-    exchange(B, intrinsic(B, Intrinsic::threadlocal_address, {permits()}, {Ptr}),
-             B.CreateConstInBoundsGEP1_64(I8, Call, 152));
   }
 
-  // The thread's count of the semaphore permits the request running on it holds.
-  GlobalVariable *permits() {
-    if (GlobalVariable *G = M.getGlobalVariable("vexxel.permits", true))
-      return G;
-    return new GlobalVariable(M, I64, false, GlobalValue::InternalLinkage, ConstantInt::get(I64, 0),
-                              "vexxel.permits", nullptr, GlobalValue::GeneralDynamicTLSModel);
-  }
-
-  // `std.sync.vexxel_permits(before, after)`, the patched library's marker: adds what was taken,
-  // or takes away what was given back.
+  // `std.sync.vexxel_permits(sem, before, after)`, the patched library's marker: its body becomes a
+  // call to the shim, which keeps what the running request holds of each semaphore.
   bool countPermits() {
     bool Changed = false;
     for (Function &F : M) {
       if (F.isDeclaration() || !F.getName().contains("std.sync.vexxel_permits"))
         continue;
-      if (F.arg_size() != 2)
-        report_fatal_error("blood-suspend: vexxel_permits does not take two values");
+      if (F.arg_size() != 3)
+        report_fatal_error("blood-suspend: vexxel_permits does not take three values");
       F.deleteBody();
       F.setLinkage(GlobalValue::InternalLinkage);
       IRBuilder<> B(BasicBlock::Create(Cx, "count", &F));
-      Value *At = intrinsic(B, Intrinsic::threadlocal_address, {permits()}, {Ptr});
-      Value *Taken = B.CreateSub(F.getArg(0), F.getArg(1));
-      B.CreateStore(B.CreateAdd(B.CreateLoad(I64, At), Taken), At);
+      B.CreateCall(host("blood_sm_permits", Void, {I64, I64, I64}), {F.getArg(0), F.getArg(1), F.getArg(2)});
       if (F.getReturnType()->isVoidTy())
         B.CreateRetVoid();
       else

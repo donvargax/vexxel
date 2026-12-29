@@ -288,6 +288,51 @@ fn sync_result(fd: u64, datasync: u64) -> i32 { provide { std.Unsafe } { provide
     if datasync != 0 { Thread.fdatasync(fd.to_i32()) } else { Thread.fsync(fd.to_i32()) }
 } } }
 
+/// Where a record keeps the semaphores its request holds permits of: how many (152), whether there
+/// were ever more than there is room for (160), and from 256 an address and a count for each.
+priv const HELD: u64 = 152
+priv const HELD_OVER: u64 = 160
+priv const HELD_AT: u64 = 256
+priv const HELD_ROOM: u64 = 240
+
+/// The semaphore at `sem` went from `before` permits to `after`. What the running request has
+/// taken and not given back is kept for each semaphore, so giving one a permit, as a signal, does
+/// not give back another's. A release of what the request never took is not kept.
+@export("blood_sm_permits")
+fn permits(sem: u64, before: u64, after: u64) { provide { std.Unsafe } { provide { Thread } {
+    // Semaphores are used on the app's own threads too, which have no block.
+    if block() == 0 { return }
+    let call: u64 = running()
+    if call == 0 { return }
+    let n: u64 = get(call + HELD)
+    let i: u64 = 0
+    while i < n && get(call + HELD_AT + 16 * i) != sem { i = i + 1 }
+    let entry: u64 = call + HELD_AT + 16 * i
+    if before > after {
+        if i == n {
+            // Never refused: with no room left the request counts as holding until it ends.
+            if n == HELD_ROOM {
+                set_at(call + HELD_OVER, 1)
+                return
+            }
+            set_at(entry, sem)
+            set_at(entry + 8, 0)
+            set_at(call + HELD, n + 1)
+        }
+        set_at(entry + 8, get(entry + 8) + (before - after))
+    } else if i < n {
+        let held: u64 = get(entry + 8)
+        if after - before < held {
+            set_at(entry + 8, held - (after - before))
+        } else {
+            let last: u64 = call + HELD_AT + 16 * (n - 1)
+            set_at(entry, get(last))
+            set_at(entry + 8, get(last + 8))
+            set_at(call + HELD, n - 1)
+        }
+    }
+} } }
+
 /// The server has a request for `main` to hand on: its record. 0 between requests.
 @export("blood_sm_call_begin")
 fn call_begin() -> u64 { provide { std.Unsafe } { provide { Thread } { peek(80) } } }

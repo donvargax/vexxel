@@ -1352,6 +1352,7 @@ pub layer Api: http.Exchange needs { std.tasks.Tasks, std.sys.Clock } {
         b.add_with_plan(.Get, "/starts", 10, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/permit", 11, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/permitted", 12, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/signals", 13, .Worker { max_bytes: .None })?
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -1364,6 +1365,7 @@ pub layer Worker(noted: str): http.WorkerHandler needs { std.tasks.Tasks, std.sy
     let asked: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let notes: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(Vec.new<str>())
     let permit: std.sync.Semaphore = std.sync.Semaphore.new(1u64)
+    let signal: std.sync.Semaphore = std.sync.Semaphore.new(0u64)
     let fast: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -1444,6 +1446,13 @@ pub layer Worker(noted: str): http.WorkerHandler needs { std.tasks.Tasks, std.sy
             said = "starts $noted"
         } else if meta.route_id == 11u32 {
             permit.acquire(1u64)
+            try { std.tasks.sleep(std.time.millis(1500))? } catch { std.tasks.Cancelled => {} }
+            permit.release(1u64)
+            said = "permit done"
+        } else if meta.route_id == 13u32 {
+            // One permit taken, another semaphore given one: it still holds the first.
+            permit.acquire(1u64)
+            signal.release(1u64)
             try { std.tasks.sleep(std.time.millis(1500))? } catch { std.tasks.Cancelled => {} }
             permit.release(1u64)
             said = "permit done"
@@ -1764,6 +1773,8 @@ priv fn permit_holds(app: str, first: str, second: str, other: str) needs { Driv
 pub fn permit_holds_app(app: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
     permit_holds(app, "permit", "permitted", other)?
     permit_holds(app, "permitted", "permit", other)?
+    // Giving a permit to a second semaphore does not give back the first one's.
+    permit_holds(app, "signals", "permit", other)?
 }
 
 /// @step the server stops when asked, while a request of {string} holds a permit
