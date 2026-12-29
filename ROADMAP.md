@@ -61,8 +61,14 @@ is built, and its limits, are in the [README](README.md#what-works-today).
   regressions before merge.
 - **A default for `--max-tries`.** Waiting `try` requests have no limit unless the operator gives
   one. A default may return after measuring what a waiting try costs and how many wait in practice.
-- **A hostname for each app.** Serve an app at the root of `NAME.<domain>`, alongside `/APP/`, so
-  root-relative links and browser calls work unchanged.
+- **Certificates from Let's Encrypt.** Apps have hostnames over HTTPS
+  ([README](README.md#apps-at-their-own-hostnames)), signed by an authority of the server's own that
+  each browser has to be told to trust. For a public domain, get certificates every browser accepts
+  already, and renew them.
+- **Renewal of the server's own certificates.** They last a year by default. After that the operator
+  makes new ones by hand.
+- **Plain HTTP that leads to HTTPS.** `/APP/` stays on plain HTTP and does not redirect to the app's
+  hostname. Whether it should, and when, is open.
 - **Liveness and readiness checks for apps.** A liveness check would tell the server when to
   restart a stuck app. A readiness check would tell it when to send the app traffic. How to check a
   busy app without mistaking it for a stuck one is open.
