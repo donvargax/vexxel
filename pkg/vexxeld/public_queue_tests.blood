@@ -128,3 +128,130 @@ test "the public door answers every request, however many are waiting" {
         }
     }
 }
+
+/// What the fake runner saw of one request: the lane that asked whose the app is, and the owner.
+priv struct Seen { app: str, lane: u64, owner: u64 }
+
+/// Native apps that answer at once with their name, owned as `LoadedHost` owns them: each by the
+/// first lane that asks. Wasm apps answer as `Answers` does.
+priv layer Owned(owners: std.sync.Shared<std.sync.Mutex<Map<str, u64>>>, seen: std.sync.Shared<std.sync.Mutex<Vec<Seen>>>): apps.Runner {
+    fn check(_app: str, _module: [u8]) -> Option<str> { .None }
+    fn stores(_module: [u8]) -> bool { false }
+    fn run(_module: [u8], _path: str, _bounds: apps.Bounds) -> apps.Ran {
+        apps.Ran { code: 0, body: std.bytes.of_str("wasm"), kind: "", fault: "", fuel: 0, memory: 0 }
+    }
+    fn claim(app: str, lane: u64) -> u64 {
+        let owner: u64 = std.sync.Shared.with_mutex<Map<str, u64>, u64>(owners, |mut m: Map<str, u64>| -> u64 {
+            if m.lookup(app) is .Some(held) { return held }
+            m.insert(app.clone(), lane)
+            lane
+        })
+        std.sync.Shared.with_mutex<Vec<Seen>, ()>(seen, |mut all: Vec<Seen>| { all.push(Seen { app: app.clone(), lane, owner }) })
+        owner
+    }
+    fn begin(_lane: u64, _ticket: u64, _id: str, _request: [u8], bounds: apps.Bounds) -> apps.Turn {
+        apps.Turn.Done(apps.Reply { status: 200, head: "", body: std.bytes.of_str("native ${bounds.app}"), fault: "" })
+    }
+}
+
+/// The requests seen so far, which are then forgotten.
+priv fn seen_so_far(seen: std.sync.Shared<std.sync.Mutex<Vec<Seen>>>) -> Vec<Seen> {
+    std.sync.Shared.with_mutex<Vec<Seen>, Vec<Seen>>(seen, |mut all: Vec<Seen>| -> Vec<Seen> {
+        std.mem.replace<Vec<Seen>>(mut all, Vec.new<Seen>())
+    })
+}
+
+/// The whole reply on `fd`, which the server closes after it.
+priv fn whole_reply(move fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let got: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        while std.sys.Net.recv_upto(fd, mut got, 4096)? != 0 {}
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Net.close_quiet(move fd)
+            return "no reply"
+        },
+    }
+    std.sys.Net.close_quiet(move fd)
+    std.text.from_utf8_lossy(got.view_of())
+}
+
+priv fn reply_for(port: u64, app: str) -> str needs { std.sys.Net, std.sys.Clock } {
+    try { whole_reply(ask_for(port, "/$app")?) } catch { std.sys.IoError { .. } => "no reply" }
+}
+
+priv const APPS: [str; 3] = ["one", "two", "three"]
+
+/// Many requests for each app, all sent before any reply is read, then each reply its own app's.
+priv fn all_at_once(port: u64) needs { std.sys.Net, std.sys.Clock, std.test.Asserts } {
+    let asked: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+    for i in 0u64..150 {
+        try { asked.push_linear(ask_for(port, "/${APPS[i % 3]}")?) } catch {
+            std.sys.IoError { .. } => std.test.assert_msg(false, "cannot send a request"),
+        }
+    }
+    let i: u64 = 0
+    for fd in move asked {
+        let reply: str = whole_reply(move fd)
+        assert(reply.ends_with("native ${APPS[i % 3]}"))
+        i += 1
+    }
+}
+
+priv fn native_version(says: str) -> Vec<u8> { std.bytes.of_str("//vexxel:native 1\n$says") }
+
+@tag("smoke")
+@tag("linux")
+test "a native app's requests reach its owning lane with no other lane between, across version switches" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe } {
+        provide { std.sys.MemFs } {
+            let stop = std.sync.WaitFlag.new()
+            let owners = std.sync.Shared.new_mutex<Map<str, u64>>(Map.new<str, u64>())
+            let seen = std.sync.Shared.new_mutex<Vec<Seen>>(Vec.new<Seen>())
+            defer std.sync.Shared.release_mutex(move owners)
+            defer std.sync.Shared.release_mutex(move seen)
+            provide { Owned(owners, seen), apps.Gates, apps.Meters, Counters, apps.LoadedHost } {
+                try {
+                    let site: Site = Site { data: "/data", limits: apps.parse_limits("{\"default\":{\"slots\":1000}}")? }
+                    std.sys.Fs.make_dir_all("/data/apps")?
+                    for app in APPS { assert(deploy(site, app, native_version("v1").view_of())?.status == 200) }
+                    let port: u64 = free_port()?
+                    let o: Options = Options { data: "/data", public_at: Address { host: http.LOOPBACK, port: port.to_u16() }, control_at: Address { host: http.LOOPBACK, port: 0 }, devour: "", devour_api: "", limits: "", native: "", host: "", tls_cert: "", tls_key: "", max_tries: .None }
+                    scope {
+                        let server = fork {
+                            try { run_public(o, site, 0, stop)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
+                        }
+                        defer std.tasks.Task.join(move server)
+                        defer stop.notify_all()
+
+                        // Cold: each app's first request finds its owner.
+                        for app in APPS { assert(reply_for(port, app).ends_with("native $app")) }
+                        let _ = seen_so_far(seen)
+
+                        for _ in 0u64..10 {
+                            for app in APPS { assert(reply_for(port, app).ends_with("native $app")) }
+                        }
+                        all_at_once(port)
+                        let warm: Vec<Seen> = seen_so_far(seen)
+                        assert(warm.len() == 180)
+                        for s in warm { assert(s.lane == s.owner) }
+
+                        // Wasm over native, then native again: each next request runs the new one.
+                        assert(deploy(site, "one", std.bytes.of_str("module").view_of())?.status == 200)
+                        for _ in 0u64..5 { assert(reply_for(port, "one").ends_with("wasm")) }
+                        assert(seen_so_far(seen).is_empty())
+                        assert(deploy(site, "one", native_version("v2").view_of())?.status == 200)
+                        assert(reply_for(port, "one").ends_with("native one"))
+                        let _ = seen_so_far(seen)
+                        for _ in 0u64..5 { assert(reply_for(port, "one").ends_with("native one")) }
+                        let back: Vec<Seen> = seen_so_far(seen)
+                        assert(back.len() == 5)
+                        for s in back { assert(s.lane == s.owner) }
+                    }
+                } catch {
+                    std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => std.test.assert_msg(false, "the public door test could not run"),
+                }
+            }
+        }
+    }
+}
