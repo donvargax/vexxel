@@ -1,0 +1,49 @@
+/// The performance workflow's waiting app (.github/scripts/perf-measure.sh): `/sleep` waits 3 s on a
+/// worker route and `/fast` answers at once on the same worker.
+namespace perf.waits
+
+pub layer Api: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Get, "/sleep", 1, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/fast", 2, .Worker { max_bytes: .None })?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        http.Outcome.Reply(http.Response.text(404u16, "no such route"))
+    }
+}
+
+pub layer Worker: http.WorkerHandler needs { std.tasks.Tasks } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == 1u32 {
+            try { std.tasks.sleep(std.time.millis(3000))? } catch { std.tasks.Cancelled => {} }
+        }
+        http.Outcome.Reply(http.Response.text(201u16, "done"))
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { std.tasks.PoolTasks, Worker } {
+            try {
+                // Above the clients the workflow sends, so that the app refuses none of them.
+                let pool: http.WorkerPool = http.WorkerPool.new(http.WorkerConfig { workers: 1, offload: http.OffloadOptions { max_in_flight: 20001 } })?
+                defer pool.release()
+                let (server, door) = http.BoundServer.bind(http.ServerConfig { port: 18191 })?
+                defer door.release()
+                provide { http.SseHub.None } {
+                    scope {
+                        let workers = fork { pool.run() }
+                        defer pool.close()
+                        provide { http.WorkerLane.FromPool(pool), Api, http.Ticker.None, http.PipeLane.None } {
+                            try { server.run()? } catch { _ => std.sys.Stdio.eprintln("serving failed") }
+                        }
+                        pool.close()
+                        std.tasks.Task.join_ok<()>(move workers)
+                    }
+                }
+                0u8
+            } catch { _ => 1u8 }
+        }
+    }
+}

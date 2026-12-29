@@ -80,7 +80,6 @@ The same technique, for plain Blood programs, is published as an experiment at [
 ## Next
 
 - CPU and memory requests per app.
-- Performance measured in CI.
 - Liveness and readiness checks.
 - A hostname for each app.
 
@@ -873,6 +872,29 @@ or its scenario `@smoke` to run it on every pull request. With no fake tests tag
 manifests or the lock file change, a pull request runs every fake test.
 
 The jobs run on GitHub's runners.
+
+### Speed and memory
+
+`.github/workflows/perf.yml` runs on every pull request and every push to `main`. One job builds
+`main` (for a push, the commit before it) and the change, loads each server in turn with
+[wrk](https://github.com/wg/wrk), and writes both side by side in the run's summary: open the
+**Performance** check of a pull request, then **Summary**.
+
+| Load | Clients | What answers |
+| --- | ---: | --- |
+| Native app | 16 | `examples/todobackend`, reading one row from SQLite |
+| Wasm app | 16 | `testdata/page`, a small HTML page |
+| Waiting route | 1,000 | `testdata/perf-waits`, a 3 s wait on a worker route, with one quick request meanwhile |
+
+For each it shows requests a second, median and 99th percentile latency, the server process's peak
+memory and CPU, and failed requests. Each load runs 3 rounds of 16 s after 5 s of warm-up, the two
+sides taking turns, and a cell is the median with the lowest and highest round. The 3 s wait caps the
+waiting route at about 333 requests a second, so read its latency over 3,000 ms, memory and CPU.
+
+**It only reports.** Nothing fails a build or blocks a merge on these figures; what could not be
+measured is said in the summary. Shared runners are noisy, and how much two runs of one commit
+differ has not been measured here, so do not read a small change as real. The server measured is
+`vexxeld`, built with `--release`, not the image's live build.
 
 ## Licence
 
