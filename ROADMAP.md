@@ -19,7 +19,16 @@ limits, are in the [README](README.md#native-apps).
   thread while it waits (seen in real apps that bind their own server), and a deploy refuses `ffi`
   and more than one program. Apps that listen themselves in other ways than the README lists, read
   arguments or start their own program file are not served.
-- **Async.** Let a call that waits give up its thread wherever it is made from.
+- **Async.** Let a call that waits give up its thread wherever it is made from. Worker routes
+  do for socket waits, `std.tasks.sleep` and file flushes; ordinary routes and everything else
+  still hold theirs.
+- **Overlap on ordinary routes.** Needs a build-time check that the handler's layer holds nothing
+  two requests may not share.
+- **Other things held across a wait.** A request that waits on a worker route keeps its app's
+  other requests out only for a `std.sync.Mutex` or `Shared.with_mutex` it holds. Not tracked: a
+  semaphore permit, a `SingleFlight` leader, a SQL transaction (the lane's next request could
+  join an open SQLite transaction) and a hand-written `BEGIN`. A second request that waits on a
+  semaphore or follows a `SingleFlight` would hold the serving thread.
 - **Several serving loops.** An app has one; one that forks several is refused at deploy.
 - **Liveness and readiness checks.** The server learns that an app is broken only when a
   request crashes it.
