@@ -36,3 +36,8 @@ limits, are in the [README](README.md#native-apps).
   what it says it needs.
 - **Third-party Git dependencies.** A native app may only use the packages Vexxel ships. Fetching
   others at build time needs a threat model first.
+
+## The server
+
+- **A default for `--max-tries`.** Waiting `try` requests have no limit unless the operator gives
+  one. A default may return after measuring what a waiting try costs and how many wait in practice.

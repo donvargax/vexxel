@@ -120,7 +120,9 @@ wait for them. In the container, add it to the image's arguments: `docker run ..
   is applied over it, or refused.
 - A runner starts at its first try, from a copy of the store in `DATA/live/runners/`, and replays
   each later write before a try. An `import` starts it over.
-- Up to N tries run at once; more wait their turn. None is refused for waiting.
+- Up to N tries run at once; more wait their turn. None is refused for waiting, unless the server is
+  started with `--max-tries M` (no default): then M tries are taken at once, those waiting included,
+  and one over that is answered 503. 0 takes none. With `--runners 0` it does nothing.
 - Each runner holds its own compiler's memory and its own build cache. Its first try is slow.
 - A runner whose compiler dies answers 503 until the next `import` or a restart of the server.
 

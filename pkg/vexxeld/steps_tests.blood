@@ -51,7 +51,7 @@ priv fn new_limits() -> std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> {
 }
 
 priv fn change(fuel: u64, per_sec: u64) -> apps.Change {
-    apps.Change { fuel: .Some(fuel), fuel_per_sec: .Some(per_sec), max_pages: .None, slots: .None, kv_keys: .None, kv_value: .None, max_wasm: .None, max_native_source: .None, max_deployments: .None }
+    apps.Change { fuel: .Some(fuel), fuel_per_sec: .Some(per_sec), max_pages: .None, slots: .None, kv_keys: .None, kv_value: .None, kv_key: .None, log_lines: .None, log_bytes: .None, max_wasm: .None, max_native_source: .None, max_deployments: .None }
 }
 
 priv fn add_limit(all: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>, app: str, fuel: u64, per_sec: u64) {
