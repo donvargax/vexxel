@@ -1698,6 +1698,69 @@ pub fn main() -> u8 {
 }
 "###
 
+/// A native app with two worker routes: `/scoped` sleeps 600 ms in a task scope, and `/asleep` 1000 ms
+/// in none of its own. The times are this test's choices.
+priv const NATIVE_SCOPES: str = r###"namespace demo.web
+
+pub layer Api: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Get, "/scoped", 1, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/asleep", 2, .Worker { max_bytes: .None })?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        http.Outcome.Reply(http.Response.status(404u16))
+    }
+}
+
+pub layer Worker: http.WorkerHandler needs { std.tasks.Tasks, std.sys.Clock } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let began: u64 = std.sys.Clock.now()
+        let said: str = ""
+        if meta.route_id == 1u32 {
+            scope { said = nap(600) }
+        } else {
+            said = nap(1000)
+        }
+        http.Outcome.Reply(http.Response.text(201u16, "$said ${(std.sys.Clock.now() - began) / 1000000}"))
+    }
+}
+
+priv fn nap(millis: i64) -> str needs { std.tasks.Tasks } {
+    try { std.tasks.sleep(std.time.millis(millis))?; "slept" } catch { std.tasks.Cancelled => "cancelled" }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { std.tasks.PoolTasks, Worker } {
+            try {
+                let pool: http.WorkerPool = http.WorkerPool.new(http.WorkerConfig { workers: 1 })?
+                defer pool.release()
+                let (server, door) = http.BoundServer.bind(http.ServerConfig { port: 18194 })?
+                defer door.release()
+                provide { http.SseHub.None } {
+                    scope {
+                        let workers = fork { pool.run() }
+                        defer pool.close()
+                        provide { http.WorkerLane.FromPool(pool), Api, http.Ticker.None, http.PipeLane.None } {
+                            try { server.run()? } catch { _ => std.sys.Stdio.eprintln("serving failed") }
+                        }
+                        pool.close()
+                        std.tasks.Task.join_ok<()>(move workers)
+                    }
+                }
+                0u8
+            } catch { _ => 1u8 }
+        }
+    }
+}
+"###
+
+/// @step a native app with one worker route that sleeps in a task scope and one that sleeps in none is deployed to {string}
+pub fn native_scopes(app: str) needs { Driver } fails { bdd.Failed } {
+    deploys(app, native_module(NATIVE_PACKAGE, NATIVE_SCOPES))?
+}
+
 /// @step a native app whose worker routes wait is deployed to {string}
 pub fn native_waiting(app: str) needs { Driver } fails { bdd.Failed } {
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", native_module(NATIVE_PACKAGE, NATIVE_WAITS))?
@@ -1914,6 +1977,23 @@ pub fn cancels_in_parent(app: str) needs { Driver, std.sys.Net, std.sys.Clock } 
 
 /// @step {string} ends a sleep with Cancelled, once, when it is cancelled under Tasks.Deterministic
 pub fn cancels_deterministically(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } { cancels(app, "deterministic")? }
+
+/// @step {string} lets a request sleep on when the task scope of another, in which it began, ends
+pub fn scopes_are_apart(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let first: std.os.Fd = sent("/$app/scoped", "")?
+    std.sys.Clock.sleep(std.time.millis(200))
+    let (scoped, asleep) = also_sent(move first, "/$app/asleep")?
+    let ended: str = replied(move scoped)
+    let other: str = replied(move asleep)
+    bdd.expect_contains("the request with the scope", ended, "201 Created | slept")?
+    bdd.expect_contains("the request that began meanwhile", other, "201 Created | slept")?
+    bdd.expect_eq("it slept its 1000 ms ($other)", took(other)? >= 1000, true)?
+}
+
+/// The reply on `fd`, or why there is none.
+priv fn replied(move fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } {
+    try { reply_within(move fd, 20000)? } catch { bdd.Failed { msg } => msg }
+}
 
 /// Sends `route`, which waits holding the mutex of the notes, then asks for a note; `noted` is what
 /// the note's answer says.

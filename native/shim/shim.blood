@@ -4,12 +4,13 @@
 ///
 /// A block: the app's `main` (0), the request being run (80), the request to resume (88), the kept
 /// bytes' offset (16), the fault record (24), the mailbox's address (32), a descriptor to wait on
-/// (40), a zero time (48), the return value (64), and the kept bytes (128).
+/// (40), a zero time (48), the return value (64), where the thread keeps its cancel scope (96), and
+/// the kept bytes (128).
 ///
 /// A request has a record of its own, which the server maps: its machine (0), what it waits for
 /// (8), that wait's descriptors (16, 24) and deadline (32), a file sync's descriptor, kind, result
 /// and error (40, 48, 56, 64), a descriptor for an epoll wait (72), the reply (80, 88) and, for the
-/// link pass, the request's own runtime cells (96 and up).
+/// link pass, the request's own runtime cells (96 to 151). From 152 on: see `SCOPE` and `HELD`.
 ///
 /// Waits of a request suspend it, and the server resumes it. Waits of `main`, at set-up and at the
 /// end, are made here on the serving thread; only its wait for a request suspends it.
@@ -333,9 +334,39 @@ fn permits(sem: u64, before: u64, after: u64) { provide { std.Unsafe } { provide
     }
 } } }
 
-/// The server has a request for `main` to hand on: its record. 0 between requests.
+/// In a block, where this thread's runtime keeps the scope whose cancellation reaches the code it
+/// runs, two words; 0 for a library an earlier server built, which does not say. In a record, a
+/// request's own two words, or `main`'s while the request runs.
+priv const SCOPE_AT: u64 = 96
+priv const SCOPE: u64 = 168
+
+/// `main` says where the scope is before it waits for a request.
+@export("blood_sm_vx_scope_at")
+fn scope_at(at: u64) { provide { std.Unsafe } { provide { Thread } {
+    if block() != 0 && running() == 0 { poke(SCOPE_AT, at) }
+} } }
+
+/// Exchanges the thread's cancel scope with the one in the record at `call`. Without it a request
+/// would start, or go on, in the scope of whichever ran before it, and be cancelled with that one.
+priv fn swap_scope(call: u64) needs { Thread, std.Unsafe } {
+    let at: u64 = peek(SCOPE_AT)
+    if at == 0 { return }
+    for i in 0u64..2 {
+        let mine: u64 = get(at + 8 * i)
+        set_at(at + 8 * i, get(call + SCOPE + 8 * i))
+        set_at(call + SCOPE + 8 * i, mine)
+    }
+}
+
+/// The server has a request for `main` to hand on: its record. 0 between requests. It starts in the
+/// cancel scope `main` is in.
 @export("blood_sm_call_begin")
-fn call_begin() -> u64 { provide { std.Unsafe } { provide { Thread } { peek(80) } } }
+fn call_begin() -> u64 { provide { std.Unsafe } { provide { Thread } {
+    let call: u64 = peek(80)
+    let at: u64 = peek(SCOPE_AT)
+    if call != 0 && at != 0 { for i in 0u64..2 { set_at(call + SCOPE + 8 * i, get(at + 8 * i)) } }
+    call
+} } }
 
 /// The record of the request the server wants resumed, once; 0 when it wants `main` entered.
 @export("blood_sm_call_take")
@@ -344,6 +375,7 @@ fn call_take() -> u64 { provide { std.Unsafe } { provide { Thread } {
     if call != 0 {
         poke(88, 0)
         poke(80, call)
+        swap_scope(call)
     }
     call
 } } }
@@ -354,6 +386,7 @@ fn call_end(machine: u64, done: u8) { provide { std.Unsafe } { provide { Thread 
     let call: u64 = peek(80)
     if call != 0 {
         set_at(call, if done != 0 { 0u64 } else { machine })
+        swap_scope(call)
     }
     poke(80, 0)
 } } }

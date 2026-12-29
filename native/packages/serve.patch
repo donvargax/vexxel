@@ -383,10 +383,10 @@ index 89ca10c..07c4cce 100644
  }
 \ No newline at end of file
 diff --git a/std/os.blood b/std/os.blood
-index 68b3da8..e47eb24 100644
+index 68b3da8..d52f2e1 100644
 --- a/std/os.blood
 +++ b/std/os.blood
-@@ -682,3 +682,36 @@ pub fn std.os.shell_quote(x: str) -> str {
+@@ -682,3 +682,39 @@ pub fn std.os.shell_quote(x: str) -> str {
      let len = out.len()
      text_into_str(out.into_buf(), len)
  }
@@ -402,6 +402,7 @@ index 68b3da8..e47eb24 100644
 +    fn until(nanos: u64) -> u64 = "blood_vx_until";
 +    fn cancelled() = "blood_vx_cancelled";
 +    fn reply(@ptr bytes: [u8], len: u64) = "blood_vx_reply";
++    fn scope_at(at: u64) = "blood_vx_scope_at";
 +}
 +
 +/// The monotonic time `nanos` from now.
@@ -419,10 +420,26 @@ index 68b3da8..e47eb24 100644
 +}
 +
 +pub fn std.os.vexxel_wait(mut box: [u8]) {
++    // Each request has a cancel scope of its own, which the shim puts here while it runs.
++    provide { VexxelHost } { VexxelHost.scope_at(std.rt.vexxel_scope_at()) }
 +    provide { VexxelPoll } {
 +        let _ = VexxelPoll.poll(mut box, std.ffi.CNfds.from_u64(1), -1i32)
 +    }
 +}
+diff --git a/std/rt/mem.blood b/std/rt/mem.blood
+index 3ed314a..0c836c7 100644
+--- a/std/rt/mem.blood
++++ b/std/rt/mem.blood
+@@ -453,6 +453,9 @@ pub const JOB_ID_STRIDE: u64 = 1024u64;
+ 
+ priv fn rt_tls_addr<T>() -> u64 = @intrinsic("rt_tls_addr");
+ 
++/// Vexxel: where this thread keeps [[TLS_CANCEL_CELL]] and, next to it, [[TLS_CANCEL_HUB]].
++pub fn vexxel_scope_at() -> u64 { rt_tls_addr<RtTls>() + TLS_CANCEL_CELL }
++
+ // compat: expires: 2027-01-20 (#4205) delete once .github/release/seed.json includes compiler-side TLS_FLAG_EXT_512 removal (seed > v0.0.22)
+ /// Merges caller-controlled `TLS_FLAGS` bits from `val` while keeping [[TLS_FLAG_EXT_512]] equal
+ /// to `old`'s bit. Kept only while the pinned `v0.0.22` seed still emits bit-32 checks (#4205).
 diff --git a/std/sync/flight.blood b/std/sync/flight.blood
 index 29ac531..0f71258 100644
 --- a/std/sync/flight.blood

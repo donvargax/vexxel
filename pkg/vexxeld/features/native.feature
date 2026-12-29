@@ -166,3 +166,10 @@ Feature: Native apps are built from their source and served by version
     And "/pool-signals/work" answers 201 with "worked"
     And "/alone-run/work" answers 200 with "inline"
     And "/alone-signals/work" answers 200 with "inline"
+
+  @ID-NATIVE-14 @only-binary @linux @native-compiler
+  Scenario: A request that begins while another is in a task scope is not cancelled with it
+    Given a running server
+    When a native app with one worker route that sleeps in a task scope and one that sleeps in none is deployed to "scopes"
+    Then "scopes" lets a request sleep on when the task scope of another, in which it began, ends
+    And the server has not been started again
