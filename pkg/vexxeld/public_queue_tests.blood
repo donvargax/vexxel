@@ -93,7 +93,7 @@ test "the public door answers every request, however many are waiting" {
                     std.sys.Fs.make_dir_all("/data/apps")?
                     assert(deploy(site, "slow", std.bytes.of_str("module").view_of())?.status == 200)
                     let port: u64 = free_port()?
-                    let o: Options = Options { data: "/data", public_at: Address { host: http.LOOPBACK, port: port.to_u16() }, control_at: Address { host: http.LOOPBACK, port: 0 }, devour: "", devour_api: "", limits: "", native: "", host: "", tls_cert: "", tls_key: "" }
+                    let o: Options = Options { data: "/data", public_at: Address { host: http.LOOPBACK, port: port.to_u16() }, control_at: Address { host: http.LOOPBACK, port: 0 }, devour: "", devour_api: "", limits: "", native: "", host: "", tls_cert: "", tls_key: "", max_tries: .None }
                     scope {
                         let server = fork {
                             try { run_public(o, site, 0, stop)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
