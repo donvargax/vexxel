@@ -96,6 +96,10 @@ struct Parked {
     folder: str,
     call: u64,
     ticket: u64,
+    /// Only a file sync can change while parked. Cache the other waits until the next suspension.
+    kind: u64,
+    due: u64,
+    cancelled: u64,
     /// Its file sync is with a helper.
     sent: bool,
 }
@@ -104,10 +108,16 @@ struct Parked {
 struct Lane {
     wake: i32,
     parked: Vec<Parked>,
-    /// Answers that are ready without a turn: the calls of an app that crashed.
+    /// At most one suspended call per app can hold locks. Only that call can run until it lets go.
+    holders: Map<str, u64>,
+    /// Answers to return from the next wait, including those of a failed app.
     ready: Vec<Ready>,
     /// The cancellations seen.
     cancelled: u64,
+}
+
+priv fn empty_lane(wake: i32) -> Lane {
+    Lane { wake, parked: Vec.new<Parked>(), holders: Map.new<str, u64>(), ready: Vec.new<Ready>(), cancelled: 0 }
 }
 
 /// One file sync to make.
@@ -194,25 +204,15 @@ priv fn put_at(at: u64, value: u64) needs { Native } {
 
 /// The app's entry, made when it is new. Only its lane takes it, so nothing else changes it
 /// between this and `give_back`.
-priv fn take(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, folder: str) -> Hosted {
-    std.sync.Shared.with_mutex<Vec<Hosted>, Hosted>(all, |mut apps: Vec<Hosted>| -> Hosted {
-        for i in 0u64..apps.len() {
-            if apps[i].folder == folder { return hosted_copy(apps[i]) }
-        }
-        apps.push(Hosted { folder: folder.clone(), library: "", block: 0, start: 0, trap: 0, running: false, record: 0, stack: 0, stack_bytes: 0, dead: false, crashes: 0, wake_ns: 0, since_ns: 0, crashed: Vec.new<str>(), spare: Vec.new<u64>() })
-        hosted_copy(apps[apps.len() - 1])
+priv fn take(all: std.sync.Shared<std.sync.Mutex<Map<str, Hosted>>>, folder: str) -> Hosted {
+    std.sync.Shared.with_mutex<Map<str, Hosted>, Hosted>(all, |mut apps: Map<str, Hosted>| -> Hosted {
+        apps.remove(folder) ?? Hosted { folder: folder.clone(), library: "", block: 0, start: 0, trap: 0, running: false, record: 0, stack: 0, stack_bytes: 0, dead: false, crashes: 0, wake_ns: 0, since_ns: 0, crashed: Vec.new<str>(), spare: Vec.new<u64>() }
     })
 }
 
-priv fn hosted_copy(a: Hosted) -> Hosted {
-    Hosted { folder: a.folder.clone(), library: a.library.clone(), block: a.block, start: a.start, trap: a.trap, running: a.running, record: a.record, stack: a.stack, stack_bytes: a.stack_bytes, dead: a.dead, crashes: a.crashes, wake_ns: a.wake_ns, since_ns: a.since_ns, crashed: a.crashed.clone(), spare: a.spare.clone() }
-}
-
-priv fn give_back(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, app: Hosted) {
-    std.sync.Shared.with_mutex<Vec<Hosted>, ()>(all, |mut apps: Vec<Hosted>| {
-        for i in 0u64..apps.len() {
-            if apps[i].folder == app.folder { apps[i] = hosted_copy(app) }
-        }
+priv fn give_back(all: std.sync.Shared<std.sync.Mutex<Map<str, Hosted>>>, move app: Hosted) {
+    std.sync.Shared.with_mutex<Map<str, Hosted>, ()>(all, |mut apps: Map<str, Hosted>| {
+        apps.insert(app.folder.clone(), move app)
     })
 }
 
@@ -516,21 +516,20 @@ priv fn reply_of(bytes: Vec<u8>) -> Reply {
     Reply { status, head, body, fault: "" }
 }
 
-/// Ends every suspended call of an app that cannot go on, with why.
+/// Mark ended calls with the null record. Keep indices stable through the poll and resume passes,
+/// even when one call fails its whole app. A record of a failed app is never reused.
 priv fn fail_parked(mut lane: Lane, folder: str, why: str) {
-    let kept: Vec<Parked> = Vec.new<Parked>()
-    for p in lane.parked {
-        if p.folder == folder {
-            lane.ready.push(Ready { ticket: p.ticket, reply: no_reply(why) })
-        } else {
-            kept.push(Parked { folder: p.folder.clone(), call: p.call, ticket: p.ticket, sent: p.sent })
+    let _ = lane.holders.remove(folder)
+    for i in 0u64..lane.parked.len() {
+        if lane.parked[i].call != 0 && lane.parked[i].folder == folder {
+            lane.ready.push(Ready { ticket: lane.parked[i].ticket, reply: no_reply(why) })
+            lane.parked[i].call = 0
         }
     }
-    lane.parked = kept
 }
 
 /// One request for the app, on its lane: started if it is not running, and run to its first wait.
-priv fn begun(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, starting: std.sync.Shared<std.sync.Mutex<bool>>, mut lane: Lane, ticket: u64, library: str, folder: str, request: [u8]) -> Turn needs { Native, std.sys.Clock, std.sys.Fs } {
+priv fn begun(all: std.sync.Shared<std.sync.Mutex<Map<str, Hosted>>>, starting: std.sync.Shared<std.sync.Mutex<bool>>, mut lane: Lane, ticket: u64, library: str, folder: str, request: [u8]) -> Turn needs { Native, std.sys.Clock, std.sys.Fs } {
     let app: Hosted = take(all, folder)
     let why: Option<str> = match ready(mut app, library) {
         .Some(why) => .Some(why),
@@ -539,12 +538,12 @@ priv fn begun(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, starting: std.s
     if why is .Some(said) {
         app.running = false
         fail_parked(mut lane, folder, said)
-        give_back(all, app)
+        give_back(all, move app)
         return Turn.Done(no_reply(said))
     }
     let call: u64 = record_for(mut app)
     if call == 0 {
-        give_back(all, app)
+        give_back(all, move app)
         return Turn.Done(no_reply("the server has no memory for the request"))
     }
     let turn: Turn = match hand(mut app, call, request) {
@@ -555,7 +554,7 @@ priv fn begun(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, starting: std.s
             Turn.Done(no_reply(said))
         },
         .None => if word_at(call) != 0 {
-            lane.parked.push(Parked { folder: folder.clone(), call, ticket, sent: false })
+            lane.parked.push(suspended(mut lane.holders, folder, call, ticket, lane.cancelled))
             Turn.Parked
         } else {
             let answer: Reply = reply_in(call)
@@ -563,12 +562,10 @@ priv fn begun(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, starting: std.s
             Turn.Done(answer)
         },
     }
-    give_back(all, app)
+    give_back(all, move app)
     turn
 }
 
-/// Sleeps until the lane is woken or a suspended call of its can go on, and runs those that can.
-/// `flush` takes a file sync that is to be made.
 /// Whether the call at `call`, suspended, holds a mutex or a semaphore permit, or leads a single
 /// flight. Its record's offset
 /// 144 heads Blood's chain of the locks it holds, each node the next one and, at 32, a word that
@@ -584,39 +581,59 @@ priv fn holds_lock(call: u64) -> bool needs { Native } {
     false
 }
 
-/// Whether a suspended call of the app in `folder`, other than `call`, holds a mutex,
-/// a permit or a flight.
-priv fn held_by_another(lane: Lane, folder: str, call: u64) -> bool needs { Native } {
-    for p in lane.parked {
-        if p.call != call && p.folder == folder && holds_lock(p.call) { return true }
-    }
-    false
+/// Only a running call can change its locks. Check each time it parks, including after a
+/// resume, before the lane can start or resume another request.
+priv fn suspended(mut holders: Map<str, u64>, folder: str, call: u64, ticket: u64, cancelled: u64) -> Parked needs { Native } {
+    if holds_lock(call) { holders.insert(folder.clone(), call) }
+    let kind: u64 = word_at(call + 8)
+    let due: u64 = if kind == WAIT_FDS || kind == WAIT_TIME { word_at(call + 32) } else { std.u64.MAX }
+    Parked { folder: folder.clone(), call, ticket, kind, due, cancelled, sent: false }
 }
 
-priv fn turned(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, mut lane: Lane, work: u64, block: bool, flush: |u64| -> ()) -> Vec<Ready> needs { Native, std.sys.Clock } {
+priv fn blocked(holders: Map<str, u64>, p: Parked) -> bool {
+    if holders.is_empty() { return false }
+    match holders.lookup(p.folder) { .Some(holder) => holder != p.call, .None => false }
+}
+
+/// Whether the wait ended. A sleeper held back by a lock must still see cancellations once
+/// the holder lets go. Only the helper can change a file sync to WAIT_SYNCED.
+priv fn can_resume(p: Parked, fds: u64, first: u64, end: u64, after: u64, cancelled: u64) -> bool needs { Native } {
+    if p.kind == WAIT_TIME { return p.cancelled != cancelled || p.due <= after }
+    if p.kind == WAIT_FDS {
+        if first == end || p.due <= after { return true }
+        for k in first..end {
+            if (word_at(fds + 8 * k) >> 48) != 0 { return true }
+        }
+        return false
+    }
+    word_at(p.call + 8) == WAIT_SYNCED
+}
+
+/// Sleeps until the lane is woken or a suspended call of its can go on, and runs those that can.
+/// `flush` takes a file sync that is to be made.
+priv fn turned(all: std.sync.Shared<std.sync.Mutex<Map<str, Hosted>>>, mut lane: Lane, work: u64, block: bool, flush: |u64| -> ()) -> Vec<Ready> needs { Native, std.sys.Clock } {
     // The lane's own pages: its descriptors, then a time and a `timespec`.
     let time: u64 = work
     let limit: u64 = work + 16
     let fds: u64 = work + 64
     let room: u64 = 65536 / 8 - 16
-    let slots: Vec<(u64, u64)> = []
+    let slots: Vec<Option<(u64, u64)>> = []
     put_at(fds, (lane.wake.to_u64() & 4294967295) | (1u64 << 32))
     let n: u64 = 1
     let due: u64 = std.u64.MAX
     let at_once: bool = !block || !lane.ready.is_empty()
     for i in 0u64..lane.parked.len() {
         let call: u64 = lane.parked[i].call
-        let kind: u64 = word_at(call + 8)
-        let first: u64 = n
-        // While a call of its app holds a mutex, a permit or a flight, only that one is watched and resumed.
-        if held_by_another(lane, lane.parked[i].folder, call) {
-            if kind == WAIT_SYNC && !lane.parked[i].sent {
-                lane.parked[i].sent = true
-                flush(call)
-            }
-            slots.push((first, first))
+        let kind: u64 = lane.parked[i].kind
+        if call != 0 && kind == WAIT_SYNC && !lane.parked[i].sent {
+            lane.parked[i].sent = true
+            flush(call)
+        }
+        if call == 0 || blocked(lane.holders, lane.parked[i]) {
+            slots.push(.None)
             continue
         }
+        let first: u64 = n
         if kind == WAIT_FDS {
             let from: u64 = word_at(call + 16)
             let count: u64 = word_at(call + 24)
@@ -628,13 +645,10 @@ priv fn turned(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, mut lane: Lane
                 at_once = true
             }
         }
-        if kind == WAIT_FDS || kind == WAIT_TIME { due = std.num.min<u64>(due, word_at(call + 32)) }
-        if kind == WAIT_SYNC && !lane.parked[i].sent {
-            lane.parked[i].sent = true
-            flush(call)
-        }
-        if kind == WAIT_SYNCED { at_once = true }
-        slots.push((first, n))
+        due = std.num.min<u64>(due, lane.parked[i].due)
+        if kind == WAIT_TIME && lane.parked[i].cancelled != lane.cancelled { at_once = true }
+        if kind == WAIT_SYNC && word_at(call + 8) == WAIT_SYNCED { at_once = true }
+        slots.push(.Some((first, n)))
     }
     let now: u64 = now_at(time)
     let left: u64 = if at_once { 0 } else if due <= now { 0 } else { due - now }
@@ -644,45 +658,17 @@ priv fn turned(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, mut lane: Lane
     let _ = Native.ppoll(fds, n, if forever { 0 } else { limit }, 0)
     let _ = Native.read(lane.wake, time, 8)
     // The counter is in the shim's page, which is there whenever a call is suspended.
-    let cancels: u64 = if slots.is_empty() { lane.cancelled } else { word_at(CANCELLED_AT) }
-    let cancelled: bool = cancels != lane.cancelled
-    lane.cancelled = cancels
+    if !slots.is_empty() { lane.cancelled = word_at(CANCELLED_AT) }
     let after: u64 = now_at(time)
-    // Which can go on, told before any is run: running one changes the list.
-    let go: Vec<(u64, str)> = []
     for i in 0u64..slots.len() {
+        let .Some((first, end)) = slots[i] else { continue }
         let call: u64 = lane.parked[i].call
-        let kind: u64 = word_at(call + 8)
-        let can: bool = false
-        if held_by_another(lane, lane.parked[i].folder, call) {
-            can = false
-        } else if kind == WAIT_FDS {
-            let (first, end) = slots[i]
-            for k in first..end {
-                if (word_at(fds + 8 * k) >> 48) != 0 { can = true }
-            }
-            if first == end || word_at(call + 32) <= after { can = true }
-        } else if kind == WAIT_TIME {
-            can = cancelled || word_at(call + 32) <= after
-        } else if kind == WAIT_SYNCED {
-            can = true
-        }
-        if can { go.push((call, lane.parked[i].folder.clone())) }
-    }
-    let done: Vec<Ready> = []
-    for r in lane.ready { done.push(Ready { ticket: r.ticket, reply: reply_copy(r.reply) }) }
-    lane.ready.clear()
-    for (call, folder) in go {
-        // One run before it may have ended its app.
-        let found: u64 = std.u64.MAX
-        for i in 0u64..lane.parked.len() {
-            if lane.parked[i].call == call { found = i }
-        }
-        if found == std.u64.MAX { continue }
-        // One run before it may have taken a mutex and been suspended.
-        if held_by_another(lane, folder, call) { continue }
-        let ticket: u64 = lane.parked[found].ticket
-        lane.parked[found].sent = false
+        // An earlier resume may have failed the app or suspended while holding a lock.
+        if call == 0 || blocked(lane.holders, lane.parked[i]) { continue }
+        if !can_resume(lane.parked[i], fds, first, end, after, lane.cancelled) { continue }
+        let folder: str = lane.parked[i].folder.clone()
+        let ticket: u64 = lane.parked[i].ticket
+        let _ = lane.holders.remove(folder)
         let app: Hosted = take(all, folder)
         let _ = Native.pthread_setspecific((word_at(KEY_AT) & 4294967295).to_u32(), app.block)
         match resume(mut app, call) {
@@ -691,20 +677,17 @@ priv fn turned(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, mut lane: Lane
                 fail_parked(mut lane, folder, why)
             },
             .None => if word_at(call) == 0 {
-                done.push(Ready { ticket, reply: reply_in(call) })
+                lane.ready.push(Ready { ticket, reply: reply_in(call) })
                 app.spare.push(call)
-                let kept: Vec<Parked> = Vec.new<Parked>()
-                for p in lane.parked {
-                    if p.call != call { kept.push(Parked { folder: p.folder.clone(), call: p.call, ticket: p.ticket, sent: p.sent }) }
-                }
-                lane.parked = kept
+                lane.parked[i].call = 0
+            } else {
+                lane.parked[i] = suspended(mut lane.holders, folder, call, ticket, lane.cancelled)
             },
         }
-        give_back(all, app)
+        give_back(all, move app)
     }
-    for r in lane.ready { done.push(Ready { ticket: r.ticket, reply: reply_copy(r.reply) }) }
-    lane.ready.clear()
-    done
+    if !lane.ready.is_empty() { lane.parked.retain { p => p.call != 0 } }
+    std.mem.replace<Vec<Ready>>(mut lane.ready, Vec.new<Ready>())
 }
 
 priv fn reply_copy(r: Reply) -> Reply { Reply { status: r.status, head: r.head.clone(), body: r.body.clone(), fault: r.fault.clone() } }
@@ -734,7 +717,7 @@ struct LaneAt { wake: i32, work: u64 }
 
 /// Runs libraries in this process.
 pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock, std.sys.Fs } {
-    let all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>> = std.sync.Shared.new_mutex<Vec<Hosted>>(Vec.new<Hosted>())
+    let all: std.sync.Shared<std.sync.Mutex<Map<str, Hosted>>> = std.sync.Shared.new_mutex<Map<str, Hosted>>(Map.new<str, Hosted>())
     /// Held while a `main` sets up, when the process works in that app's folder.
     let starting: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
     /// Which lane has each app.
@@ -742,7 +725,7 @@ pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock, std.sys.Fs } {
     /// Each lane's own state; only its thread takes it out.
     let lanes: std.sync.Shared<std.sync.Mutex<Map<u64, Lane>>> = std.sync.Shared.new_mutex<Map<u64, Lane>>(Map.new<u64, Lane>())
     let at: std.sync.Shared<std.sync.Mutex<Map<u64, LaneAt>>> = std.sync.Shared.new_mutex<Map<u64, LaneAt>>(Map.new<u64, LaneAt>())
-    let flushes: std.sync.Shared<std.sync.Mutex<Vec<Flush>>> = std.sync.Shared.new_mutex<Vec<Flush>>(Vec.new<Flush>())
+    let flushes: std.sync.Shared<std.sync.Mutex<std.VecDeque<Flush>>> = std.sync.Shared.new_mutex<std.VecDeque<Flush>>(std.VecDeque.new<Flush>())
     /// A count of the syncs to make, one helper woken for each; made with the first lane.
     let flushing: std.sync.Shared<std.sync.Mutex<i32>> = std.sync.Shared.new_mutex<i32>(-1i32)
     let stopping: std.sync.WaitFlag = std.sync.WaitFlag.new()
@@ -757,9 +740,8 @@ pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock, std.sys.Fs } {
     }
 
     fn call(library: str, folder: str, request: [u8]) -> Reply {
-        let lane: Lane = Lane { wake: -1i32, parked: Vec.new<Parked>(), ready: Vec.new<Ready>(), cancelled: 0 }
+        let lane: Lane = empty_lane(Native.eventfd(0, 0x800))
         let work: u64 = mapped(65536)
-        lane.wake = Native.eventfd(0, 0x800)
         let answer: Reply = match begun(all, starting, mut lane, 0, library, folder, request) {
             .Done(reply) => reply,
             .Parked => {
@@ -789,7 +771,7 @@ pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock, std.sys.Fs } {
         if used != new { let _ = Native.close(new) }
         if used < 0 { return false }
         std.sync.Shared.with_mutex<Map<u64, LaneAt>, ()>(at, |mut m: Map<u64, LaneAt>| { m.insert(lane, LaneAt { wake, work }) })
-        std.sync.Shared.with_mutex<Map<u64, Lane>, ()>(lanes, |mut m: Map<u64, Lane>| { m.insert(lane, Lane { wake, parked: Vec.new<Parked>(), ready: Vec.new<Ready>(), cancelled: 0 }) })
+        std.sync.Shared.with_mutex<Map<u64, Lane>, ()>(lanes, |mut m: Map<u64, Lane>| { m.insert(lane, empty_lane(wake)) })
         // The shim wakes the lanes when a scope is cancelled; without it nothing sleeps on one.
         if loaded.wait_timeout(0) { put_at(WAKES_AT + 8 * lane, wake.to_u64()) }
         true
@@ -804,10 +786,10 @@ pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock, std.sys.Fs } {
     }
 
     fn locked(lane: u64, folder: str) -> bool {
-        let state: Lane = lane_out(lanes, lane)
-        let held: bool = held_by_another(state, folder, 0)
-        lane_in(lanes, lane, state)
-        held
+        std.sync.Shared.with_mutex<Map<u64, Lane>, bool>(lanes, |mut m: Map<u64, Lane>| -> bool {
+            let .Some(state) = m.get_view(lane) else { return false }
+            state.holders.contains(folder)
+        })
     }
 
     fn start(lane: u64, ticket: u64, library: str, folder: str, request: [u8]) -> Turn {
@@ -822,7 +804,7 @@ pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock, std.sys.Fs } {
         let state: Lane = lane_out(lanes, lane)
         let helper: i32 = std.sync.Shared.with_mutex<i32, i32>(flushing, |mut fd: i32| -> i32 { fd })
         let done: Vec<Ready> = turned(all, mut state, work, block, |call: u64| {
-            std.sync.Shared.with_mutex<Vec<Flush>, ()>(flushes, |mut q: Vec<Flush>| { q.push(Flush { call, lane }) })
+            std.sync.Shared.with_mutex<std.VecDeque<Flush>, ()>(flushes, |mut q: std.VecDeque<Flush>| { q.push_back(Flush { call, lane }) })
             signal(helper)
         })
         lane_in(lanes, lane, state)
@@ -840,15 +822,12 @@ pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock, std.sys.Fs } {
             let _ = Native.ppoll(work, 1, 0, 0)
             // Another helper may have taken the count this one woke for.
             if Native.read(helper, work + 8, 8) != 8i64 { continue }
-            let next: Option<(u64, u64)> = std.sync.Shared.with_mutex<Vec<Flush>, Option<(u64, u64)>>(flushes, |mut q: Vec<Flush>| -> Option<(u64, u64)> {
-                if q.is_empty() { return .None }
-                let one: Flush = try { q.remove(0)? } catch { std.NotFound => return .None }
-                .Some((one.call, one.lane))
+            let next: Option<Flush> = std.sync.Shared.with_mutex<std.VecDeque<Flush>, Option<Flush>>(flushes, |mut q: std.VecDeque<Flush>| -> Option<Flush> {
+                q.pop_front()
             })
             if next is .Some(one) {
-                let (call, lane) = one
-                synced(call)
-                signal(lane_at(at, lane).wake)
+                synced(one.call)
+                signal(lane_at(at, one.lane).wake)
             }
         }
         let _ = Native.munmap(work, 4096)
@@ -867,7 +846,7 @@ priv fn lane_at(at: std.sync.Shared<std.sync.Mutex<Map<u64, LaneAt>>>, lane: u64
 
 priv fn lane_out(lanes: std.sync.Shared<std.sync.Mutex<Map<u64, Lane>>>, lane: u64) -> Lane {
     std.sync.Shared.with_mutex<Map<u64, Lane>, Lane>(lanes, |mut m: Map<u64, Lane>| -> Lane {
-        m.remove(lane) ?? Lane { wake: -1i32, parked: Vec.new<Parked>(), ready: Vec.new<Ready>(), cancelled: 0 }
+        m.remove(lane) ?? empty_lane(-1i32)
     })
 }
 

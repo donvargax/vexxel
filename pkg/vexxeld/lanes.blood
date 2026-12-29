@@ -12,8 +12,8 @@ priv struct Job { conn: http.ConnId, meta: http.RequestMeta, req: http.Request, 
 
 priv struct Board {
     /// For any lane, and each lane's own.
-    any: Vec<Job>,
-    own: Map<u64, Vec<Job>>,
+    any: std.VecDeque<Job>,
+    own: Vec<std.VecDeque<Job>>,
     /// The lane of each native app the door queues for directly.
     homes: Map<str, u64>,
     arrived: u64,
@@ -24,23 +24,33 @@ priv struct Board {
     closed: bool,
 }
 
-priv fn board() -> Board { Board { any: Vec.new<Job>(), own: Map.new<u64, Vec<Job>>(), homes: Map.new<str, u64>(), arrived: 0, idle: Vec.new<u64>(), done: Vec.new<http.OffloadResult<http.Outcome>>(), door: .None, out: 0, closed: false } }
+priv fn board() -> Board {
+    let own: Vec<std.VecDeque<Job>> = []
+    for _ in 0u64..apps.LANES { own.push(std.VecDeque.new<Job>()) }
+    Board { any: std.VecDeque.new<Job>(), own, homes: Map.new<str, u64>(), arrived: 0, idle: Vec.new<u64>(), done: Vec.new<http.OffloadResult<http.Outcome>>(), door: .None, out: 0, closed: false }
+}
 
 priv fn released(move b: Board) {
     let Board { any: _, own: _, homes: _, arrived: _, idle: _, done: _, door, out: _, closed: _ } = move b
     match move door { .Some(wake) => wake.release(), .None => () }
 }
 
-/// The next job for `lane`: the older of its own first and the first for any lane, so that neither
-/// queue can hold the other back for good; with none, the lane counts as idle.
+/// Merge the two queues by arrival. Neither has priority over older work.
+priv fn oldest(mut own: std.VecDeque<Job>, mut any: std.VecDeque<Job>) -> Option<Job> {
+    let mine: bool = match own.front() {
+        .None => false,
+        .Some(first) => match any.front() {
+            .None => true,
+            .Some(other) => first.at < other.at,
+        },
+    }
+    if mine { own.pop_front() } else { any.pop_front() }
+}
+
+/// Check for work and register an idle lane under the same lock the door uses to submit.
 priv fn taken(all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64) -> Option<Job> {
     std.sync.Shared.with_mutex<Board, Option<Job>>(all, |mut b: Board| -> Option<Job> {
-        let mine: Vec<Job> = b.own.remove(lane) ?? Vec.new<Job>()
-        let next: Option<Job> = .None
-        try {
-            if !mine.is_empty() && (b.any.is_empty() || mine[0].at < b.any[0].at) { next = .Some(mine.remove(0)?) } else if !b.any.is_empty() { next = .Some(b.any.remove(0)?) }
-        } catch { std.NotFound => { next = .None } }
-        b.own.insert(lane, move mine)
+        let next: Option<Job> = oldest(mut b.own[lane], mut b.any)
         if next is .None && !b.idle.contains(lane) { b.idle.push(lane) }
         move next
     })
@@ -56,58 +66,82 @@ priv fn lane_answered(all: std.sync.Shared<std.sync.Mutex<Board>>, conn: http.Co
 /// A request its app's lane is to run.
 priv fn passed(all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64, move job: Job) needs { apps.NativeHost } {
     std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| {
-        let theirs: Vec<Job> = b.own.remove(lane) ?? Vec.new<Job>()
-        theirs.push(move job)
-        b.own.insert(lane, move theirs)
+        b.own[lane].push_back(move job)
     })
     apps.NativeHost.wake(lane)
 }
 
-priv struct Waited { ticket: u64, conn: http.ConnId, held: Pending }
+priv struct Waited { conn: http.ConnId, held: Pending }
+
+/// Check suspended calls and shutdown between batches, even with a continuously busy door.
+/// This only schedules a turn. Any jobs left in the queues are taken on the next one.
+priv const ADMISSIONS_PER_TURN: u64 = 64
+
+/// Try the oldest job of each closed or locked app. If it still cannot run, leave that whole
+/// queue alone until the next turn. Only work that went ahead spends the admission budget.
+priv fn retry_shut(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64, mut shut: Map<str, std.VecDeque<Job>>, mut ticket: u64, mut waiting: Map<u64, Waited>) -> u64 needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+    let left: u64 = ADMISSIONS_PER_TURN
+    for app in shut.keys() {
+        let queue: std.VecDeque<Job> = shut.remove(app) ?? std.VecDeque.new<Job>()
+        while left > 0 {
+            let .Some(job) = queue.pop_front() else { break }
+            if turn_of(site, all, lane, move job, mut ticket, mut waiting) is .Some(held) {
+                queue.push_front(move held)
+                break
+            }
+            left -= 1
+        }
+        if !queue.is_empty() { shut.insert(app.clone(), move queue) }
+        if left == 0 { break }
+    }
+    left
+}
 
 /// Runs one lane until the door closes.
 priv fn lane_loop(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64) needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
-    let waiting: Vec<Waited> = Vec.new<Waited>()
-    // Requests that cannot start yet, for a closed or a locked app, tried again at each turn.
-    let shut: Vec<Job> = Vec.new<Job>()
+    let waiting: Map<u64, Waited> = Map.new<u64, Waited>()
+    // One FIFO per locked or closed app. Retry its head before letting newer arrivals through.
+    let shut: Map<str, std.VecDeque<Job>> = Map.new<str, std.VecDeque<Job>>()
     let ticket: u64 = 0
     while !std.sync.Shared.with_mutex<Board, bool>(all, |mut b: Board| -> bool { b.closed }) {
-        let retry: Vec<Job> = move shut
-        shut = Vec.new<Job>()
-        for job in move retry { ticket = turn_of(site, all, lane, move job, ticket, mut waiting, mut shut) }
-        let next: Option<Job> = taken(all, lane)
-        let block: bool = next is .None
-        if next is .Some(job) { ticket = turn_of(site, all, lane, job, ticket, mut waiting, mut shut) }
-        for ready in apps.NativeHost.wait(lane, block) {
-            let kept: Vec<Waited> = Vec.new<Waited>()
-            for w in move waiting {
-                if w.ticket == ready.ticket {
-                    lane_answered(all, w.conn, finished_app(w.held, ready.reply))
-                } else {
-                    kept.push(move w)
-                }
+        let left: u64 = retry_shut(site, all, lane, mut shut, mut ticket, mut waiting)
+        // Take one at a time so other lanes can still take shared work. Only an empty take
+        // registers us as idle under the board lock and makes it safe to sleep.
+        let block: bool = for _ in 0u64..left {
+            let .Some(job) = taken(all, lane) else { break true }
+            let app: str = job.req.param(0) ?? ""
+            if shut.remove(app) is .Some(queue) {
+                queue.push_back(move job)
+                shut.insert(app.clone(), move queue)
+            } else if turn_of(site, all, lane, move job, mut ticket, mut waiting) is .Some(held) {
+                let queue: std.VecDeque<Job> = std.VecDeque.new<Job>()
+                queue.push_back(move held)
+                shut.insert(app.clone(), move queue)
             }
-            waiting = move kept
+        } else { false }
+        for ready in apps.NativeHost.wait(lane, block) {
+            if waiting.remove(ready.ticket) is .Some(w) {
+                lane_answered(all, w.conn, finished_app(w.held, ready.reply))
+            }
         }
-        std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| {
-            let still: Vec<u64> = Vec.new<u64>()
-            for one in b.idle { if one != lane { still.push(one) } }
-            b.idle = move still
-        })
+        if block {
+            std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| {
+                b.idle.retain { one => one != lane }
+            })
+        }
     }
 }
 
-/// Starts one request on this lane, or passes it on; the last ticket used.
-priv fn turn_of(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64, move job: Job, last: u64, mut waiting: Vec<Waited>, mut shut: Vec<Job>) -> u64 needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+/// Starts one request on this lane, passes it on, or returns it to retry when the app opens.
+priv fn turn_of(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64, move job: Job, mut ticket: u64, mut waiting: Map<u64, Waited>) -> Option<Job> needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     let app: str = job.req.param(0) ?? ""
     let path: str = job.req.param(1) ?? ""
     if no_app(site, app) is .Some(res) {
         lane_answered(all, job.conn, res.clone())
-        return last
+        return .None
     }
     if !apps.Gate.try_enter(app) {
-        shut.push(move job)
-        return last
+        return .Some(move job)
     }
     match lane_of(site, app, lane) {
         .Some(owner) => {
@@ -115,7 +149,7 @@ priv fn turn_of(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u
             if owner != lane {
                 apps.Gate.leave(app)
                 passed(all, owner, move job)
-                return last
+                return .None
             }
         },
         // No longer native: any lane can run it again.
@@ -123,20 +157,19 @@ priv fn turn_of(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u
             std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| { let _ = b.homes.remove(app) })
         },
     }
-    // A suspended call holds a mutex this request could ask for: it starts when that one is let go.
+    // A suspended call holds a mutex, permit or flight. Only the holder can run.
     if held_off(app, lane) {
         apps.Gate.leave(app)
-        shut.push(move job)
-        return last
+        return .Some(move job)
     }
-    let ticket: u64 = last + 1
+    ticket += 1
     let get: bool = job.req.head.method is http.Method.Get
     let request: Vec<u8> = forwarded(job.req, app)
     match started_app(site, app, path, get, request, .Some(On { lane, ticket })) {
         .Answered(res) => lane_answered(all, job.conn, res.clone()),
-        .Waiting(held) => waiting.push(Waited { ticket, conn: job.conn, held }),
+        .Waiting(held) => waiting.insert(ticket, Waited { conn: job.conn, held }),
     }
-    ticket
+    .None
 }
 
 /// The door's side of the lanes.
@@ -162,16 +195,12 @@ pub layer Lanes(all: std.sync.Shared<std.sync.Mutex<Board>>): http.WorkerLane ne
             b.arrived += 1
             let at: u64 = b.arrived
             if b.homes.lookup(app) is .Some(lane) {
-                let theirs: Vec<Job> = b.own.remove(lane) ?? Vec.new<Job>()
-                theirs.push(Job { conn, meta, req: move req, at, homed: true })
-                b.own.insert(lane, move theirs)
+                b.own[lane].push_back(Job { conn, meta, req: move req, at, homed: true })
                 if !b.idle.contains(lane) { return .None }
-                let rest: Vec<u64> = Vec.new<u64>()
-                for one in b.idle { if one != lane { rest.push(one) } }
-                b.idle = move rest
+                b.idle.retain { one => one != lane }
                 return .Some(lane)
             }
-            b.any.push(Job { conn, meta, req: move req, at, homed: false })
+            b.any.push_back(Job { conn, meta, req: move req, at, homed: false })
             let one: Option<u64> = try { .Some(b.idle.remove(0)?) } catch { std.NotFound => .None }
             one
         })

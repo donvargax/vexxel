@@ -1,0 +1,73 @@
+/// The two queues a lane draws from must act like a single FIFO. Keep the arrival history in
+/// the model so exploration tries every split between the two, including refills between takes.
+namespace vexxeld
+
+@derive(Copy)
+enum QueueAction { Own, Any, Take }
+
+@derive(Eq, Hash)
+struct Order { arrivals: str, last: u64 }
+
+@derive(Copy)
+struct OneQueue { arrivals: u64 }
+
+impl verify.Model<Order, QueueAction> for OneQueue {
+    fn init(m: Self, mut out: Vec<Order>) { out.push(Order { arrivals: "", last: 0 }) }
+    fn actions(m: Self, s: Order, mut out: Vec<QueueAction>) {
+        if s.arrivals.len() < m.arrivals {
+            out.push(.Own)
+            out.push(.Any)
+        }
+        out.push(.Take)
+    }
+    fn step(m: Self, s: Order, a: QueueAction) -> Option<Order> {
+        match a {
+            .Own => .Some(Order { arrivals: "${s.arrivals}o", last: s.last }),
+            .Any => .Some(Order { arrivals: "${s.arrivals}a", last: s.last }),
+            .Take => if s.last == s.arrivals.len() { .None } else { .Some(Order { arrivals: s.arrivals.clone(), last: s.last + 1 }) },
+        }
+    }
+}
+
+impl verify.Named<QueueAction> for OneQueue {
+    fn action_name(m: Self, a: QueueAction) -> str {
+        match a { .Own => "own", .Any => "any", .Take => "take" }
+    }
+}
+
+struct TwoQueues { own: std.VecDeque<Job>, any: std.VecDeque<Job>, arrivals: str, last: u64 }
+
+priv fn empty_queues() -> TwoQueues {
+    TwoQueues { own: std.VecDeque.new<Job>(), any: std.VecDeque.new<Job>(), arrivals: "", last: 0 }
+}
+
+impl verify.Sut<Order, QueueAction> for TwoQueues {
+    fn reset(mut sut: Self) { sut = empty_queues() }
+    fn apply(mut sut: Self, a: QueueAction) fails { verify.Refused } {
+        if a is .Take {
+            let .Some(job) = oldest(mut sut.own, mut sut.any) else { fail verify.Refused {} }
+            sut.last = job.at
+            return
+        }
+        let own: bool = a is .Own
+        sut.arrivals.push(if own { "o" } else { "a" })
+        let wire: str = "GET /app HTTP/1.1\r\nHost: x\r\n\r\n"
+        let head: http.RequestHead = try { http.parse_head(wire, wire.len())? } catch {
+            http.Rejected { .. } => { fail verify.Refused {} },
+        }
+        let req: http.Request = http.Request { head, body_span: std.bytes.Span { off: 0, len: 0 }, rx: std.bytes.Bytes.new() }
+        let job: Job = Job { conn: http.ConnId { slot: 0, gen: 0 }, meta: http.RequestMeta {}, req, at: sut.arrivals.len(), homed: own }
+        if own { sut.own.push_back(move job) } else { sut.any.push_back(move job) }
+    }
+    fn observe(sut: Self) -> Order { Order { arrivals: sut.arrivals.clone(), last: sut.last } }
+}
+
+@tag("smoke")
+test "a lane takes its own and shared requests in arrival order" {
+    // Four arrivals allow two in each queue, or a refill of either after a take.
+    let spec = verify.spec<OneQueue, Order, QueueAction>(OneQueue { arrivals: 4 })
+    let found = spec.try_explore(.{ name: "lane order" })
+    found.verdict.assert_proved()
+    let real: TwoQueues = empty_queues()
+    spec.conform(found.space, mut real, .{ name: "lane order" })
+}

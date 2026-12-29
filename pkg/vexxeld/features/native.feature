@@ -173,3 +173,21 @@ Feature: Native apps are built from their source and served by version
     When a native app with one worker route that sleeps in a task scope and one that sleeps in none is deployed to "scopes"
     Then "scopes" lets a request sleep on when the task scope of another, in which it began, ends
     And the server has not been started again
+
+  @ID-NATIVE-13 @only-binary @linux @native-compiler
+  Scenario: A worker that takes a mutex after resuming holds back both old and new requests
+    Given a running server
+    When a native app whose worker routes wait is deployed to "waits"
+    Then while a resumed worker of "waits" holds a mutex, neither a ready worker nor a new request runs
+
+  @ID-NATIVE-16 @only-binary @linux @native-compiler
+  Scenario: Requests queued on a busy native lane start in arrival order
+    Given a running server
+    When a native app whose worker routes wait is deployed to "waits"
+    Then "waits" starts 129 queued requests in order
+
+  @ID-NATIVE-15 @only-binary @linux @native-compiler
+  Scenario: A quick request reaches the same app while many workers sleep
+    Given a running server
+    When a native app whose worker routes wait is deployed to "waits"
+    Then "waits" counts 1000 sleeping workers before any of them finishes and answers them all

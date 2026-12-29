@@ -1446,6 +1446,8 @@ pub layer Api: http.Exchange needs { std.tasks.Tasks, std.sys.Clock } {
         b.add_with_plan(.Get, "/handed-plain", 17, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/handed-locked", 18, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/handed-permit", 19, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/relock", 20, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/sleepers", 21, .Worker { max_bytes: .None })?
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -1459,6 +1461,7 @@ pub layer Worker(noted: str, flights: std.sync.Shared<std.sync.SingleFlight<u64,
     let notes: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(Vec.new<str>())
     let permit: std.sync.Semaphore = std.sync.Semaphore.new(1u64)
     let signal: std.sync.Semaphore = std.sync.Semaphore.new(0u64)
+    let asleep: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let fast: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -1466,11 +1469,22 @@ pub layer Worker(noted: str, flights: std.sync.Shared<std.sync.SingleFlight<u64,
         let said: str = ""
         if meta.route_id == 1u32 {
             said = held_byte(asked_port(req.header("x-port") ?? ""))
+        } else if meta.route_id == 20u32 {
+            let port: u16 = asked_port(req.header("x-port") ?? "")
+            let before: str = held_byte(port)
+            notes.with { mut v =>
+                v.push(held_byte(port))
+                said = "$before ${v[0]} fast ${fast.load(.SeqCst)}"
+            }
+        } else if meta.route_id == 21u32 {
+            said = "asleep ${asleep.load(.SeqCst)}"
         } else if meta.route_id == 2u32 {
+            let _ = asleep.fetch_add(1u64, .SeqCst)
             try {
                 std.tasks.sleep(std.time.millis(3000))?
                 said = "slept"
             } catch { std.tasks.Cancelled => { said = "cancelled" } }
+            let _ = asleep.fetch_sub(1u64, .SeqCst)
         } else if meta.route_id == 3u32 {
             scope {
                 let tok: std.tasks.CancelToken = std.tasks.scope_token()
@@ -1675,7 +1689,9 @@ pub fn main() -> u8 {
         defer std.sync.Shared.release_with(move flights) { move v => std.sync.SingleFlight.release<u64, u64, u64>(move v) }
         provide { std.tasks.PoolTasks, Worker(noted, flights) } {
             try {
-                let pool: http.WorkerPool = http.WorkerPool.new(http.WorkerConfig { workers: 1 })?
+                // Allow as many sleeping workers in the test app as the public door has connections.
+                let clients: u64 = 10000
+                let pool: http.WorkerPool = http.WorkerPool.new(http.WorkerConfig { workers: 1, offload: http.OffloadOptions { max_in_flight: clients } })?
                 defer pool.release()
                 let (server, door) = http.BoundServer.bind(http.ServerConfig { port: 18191 })?
                 defer door.release()
@@ -1993,6 +2009,89 @@ pub fn scopes_are_apart(app: str) needs { Driver, std.sys.Net, std.sys.Clock } f
 /// The reply on `fd`, or why there is none.
 priv fn replied(move fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } {
     try { reply_within(move fd, 20000)? } catch { bdd.Failed { msg } => msg }
+}
+
+priv fn held_workers(app: str) -> (bool, bool, str, str, str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let (listener, port) = try { holding()? } catch {
+        std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot listen" } },
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    let header: str = "x-port: $port\r\n"
+    let (first, before) = connected(listener, sent("/$app/relock", header)?)?
+    defer std.sys.Net.close_quiet(move before)
+    errdefer std.sys.Net.close_quiet(move first)
+    let (parked, peer) = connected(listener, sent("/$app/socket", header)?)?
+    defer std.sys.Net.close_quiet(move peer)
+    errdefer std.sys.Net.close_quiet(move parked)
+    // The first byte lets the holder take the mutex. Its second connection proves it has it.
+    bdd.expect_eq("the holder resumed", byte_sent(before), true)?
+    let held: std.os.Fd = try { std.sys.Net.accept(listener)? } catch {
+        std.sys.IoError { .. } => { fail bdd.Failed { msg: "the holder did not reconnect" } },
+    }
+    defer std.sys.Net.close_quiet(move held)
+    bdd.expect_eq("the parked request became ready", byte_sent(peer), true)?
+    let fresh: std.os.Fd = sent("/$app/fast", "")?
+    std.sys.Clock.sleep(std.time.millis(200))
+    let excluded: bool = silent(parked) && silent(fresh)
+    let sent_last: bool = byte_sent(held)
+    let answer: str = seen_on(move fresh, "/$app/fast")
+    let earlier: str = seen_on(move parked, "/$app/socket")
+    let holder: str = seen_on(move first, "/$app/relock")
+    (excluded, sent_last, answer, earlier, holder)
+}
+
+/// @step while a resumed worker of {string} holds a mutex, neither a ready worker nor a new request runs
+pub fn resumed_mutex(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let (excluded, sent_last, answer, earlier, holder) = held_workers(app)?
+    bdd.expect_eq("both stayed out", excluded, true)?
+    bdd.expect_eq("the holder was released", sent_last, true)?
+    bdd.expect_contains("the holder saw no fast request", holder, "socket got 1 socket got 1 fast 0 ")?
+    bdd.expect_contains("the ready worker resumed", earlier, "socket got 1")?
+    bdd.expect_contains("the queued request started", answer, "fast 0 ")?
+}
+
+/// Send all the requests before reading any. For an order check, a 404 from the door between
+/// sends lets it read each request before the next connection is made.
+priv fn queued_requests(port: u64, path: str, count: u64, ordered: bool) -> Vec<std.os.Fd> needs { std.sys.Net, std.sys.Clock } {
+    let sent: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+    for _ in 0u64..count {
+        try { sent.push_linear(begun_get(port, path, "")?) } catch { std.sys.IoError { .. } => break }
+        if ordered && !reply_for(port, "").contains("404") { break }
+    }
+    move sent
+}
+
+/// @step {string} starts {int} queued requests in order
+pub fn queued_in_order(app: str, count: u64) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let port: u64 = Driver.public_port()?
+    // Establish the owning lane, then keep it busy in an ordinary handler as the queue fills.
+    let _ = quick(app, "starts")?
+    let busy: std.os.Fd = sent("/$app/ordinary", "")?
+    let jobs: Vec<std.os.Fd> = queued_requests(port, "/$app/fast", count, true)
+    let queued: bool = silent(busy)
+    let ordinary: str = try { reply_within(move busy, 20000)? } catch { bdd.Failed { msg } => msg }
+    let n: u64 = 0
+    for fd in move jobs {
+        // Each connection must receive its own position from the handler's counter.
+        if seen_on(move fd, "/$app/fast").contains(" fast $n ") { n += 1 }
+    }
+    bdd.expect_eq("the lane stayed busy while the requests queued", queued, true)?
+    bdd.expect_contains("the first answer", ordinary, "ordinary done")?
+    bdd.expect_eq("requests started in order", n, count)?
+}
+
+/// @step {string} counts {int} sleeping workers before any of them finishes and answers them all
+pub fn many_sleepers(app: str, count: u64) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let port: u64 = Driver.public_port()?
+    let _ = quick(app, "starts")?
+    let jobs: Vec<std.os.Fd> = queued_requests(port, "/$app/sleep", count, false)
+    let probe: str = seen(app, "sleepers")
+    let slept: u64 = 0
+    for fd in move jobs {
+        if seen_on(move fd, "/$app/sleep").contains(" slept ") { slept += 1 }
+    }
+    bdd.expect_contains("the quick request saw all workers asleep", probe, " asleep $count ")?
+    bdd.expect_eq("workers that answered", slept, count)?
 }
 
 /// Sends `route`, which waits holding the mutex of the notes, then asks for a note; `noted` is what
