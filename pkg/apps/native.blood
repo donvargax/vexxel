@@ -68,12 +68,31 @@ pub shareable service NativeCompiler {
     fn build(module: [u8], library: str) -> Option<str>
 }
 
+/// What came of a request handed to a lane: its answer, or its call suspended.
+pub enum Turn { Done(Reply), Parked }
+
+/// The answer of a suspended call, under the number it was handed over with.
+pub struct Ready { pub ticket: u64, pub reply: Reply }
+
 pub shareable service NativeHost {
     /// Makes ready to run libraries, with the shim at `shim`; why not, when it could not.
     fn open(_shim: str) -> Option<str> { .None }
     /// One HTTP/1.1 request for the version whose library is `library`; `folder` is the app's own,
     /// where its `main` runs.
     fn call(library: str, folder: str, request: [u8]) -> Reply
+    /// Makes ready one of the lanes, the threads that serve requests; false when it cannot.
+    fn open_lane(_lane: u64) -> bool { false }
+    /// The lane that has the app in `folder`: `lane`, when none did.
+    fn claim(_folder: str, lane: u64) -> u64 { lane }
+    /// Hands the app's lane a request and runs it until it ends or waits. `ticket` names it.
+    fn start(lane: u64, ticket: u64, library: str, folder: str, request: [u8]) -> Turn
+    /// Sleeps until the lane is woken or a suspended call of its can go on; those that ended.
+    /// Without `block` it does not sleep.
+    fn wait(_lane: u64, _block: bool) -> Vec<Ready> { [] }
+    fn wake(_lane: u64) {}
+    /// Makes apps' file syncs, on a thread of its own, until `shutdown`.
+    fn help() {}
+    fn shutdown() {}
 }
 
 priv fn library_of(data: str, app: str, id: str) -> str { "${app_dir(data, app)}/native/$id.so" }
@@ -119,6 +138,14 @@ pub layer NativeRunner(data: str): Runner needs { NativeCompiler, NativeHost, st
     fn run(module: [u8], path: str, bounds: Bounds) -> Ran {
         if !is_native(module) { return wasm_run(module, path, bounds) }
         Ran { code: 0, body: [], kind: "", fault: "a native app takes a whole request", fuel: 0, memory: 0 }
+    }
+
+    fn claim(app: str, lane: u64) -> u64 { NativeHost.claim("${app_dir(data, app)}/files", lane) }
+
+    fn begin(lane: u64, ticket: u64, module: [u8], request: [u8], bounds: Bounds) -> Turn {
+        let folder: str = "${app_dir(data, bounds.app)}/files"
+        try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { .. } => return Turn.Done(no_reply("the app's storage failed")) }
+        NativeHost.start(lane, ticket, library_of(data, bounds.app, hex(module)), folder, request)
     }
 
     fn answer(module: [u8], request: [u8], bounds: Bounds) -> Reply {

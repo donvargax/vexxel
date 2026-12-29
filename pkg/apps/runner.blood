@@ -39,6 +39,10 @@ pub shareable service Runner {
     fn run(module: [u8], path: str, bounds: Bounds) -> Ran
     /// A whole HTTP/1.1 request for a native app.
     fn answer(_module: [u8], _request: [u8], _bounds: Bounds) -> Reply { no_reply("this server takes no native apps") }
+    /// The lane that has a native app's running copy: `lane`, when none did.
+    fn claim(_app: str, lane: u64) -> u64 { lane }
+    /// As `answer`, on a lane: the call may be left suspended, to be ended by `NativeHost.wait`.
+    fn begin(_lane: u64, _ticket: u64, _module: [u8], _request: [u8], _bounds: Bounds) -> Turn { Turn.Done(no_reply("this server takes no native apps")) }
 }
 
 /// The host functions and their (params, results).

@@ -920,27 +920,35 @@ pub layer FakeCompiler: apps.NativeCompiler needs { std.sys.Fs } {
     }
 }
 
+/// What the fake host's app answers.
+priv fn faked(library: str, request: [u8]) -> apps.Reply needs { std.sys.Fs } {
+    let says: str = ""
+    try {
+        for line in std.sys.Fs.read_text(library)?.split("\n") {
+            if line.starts_with("// says ") { says = line["// says ".len()..line.len()].clone() }
+        }
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } => { return apps.no_reply("no library") } }
+    let words: Vec<str> = std.text.from_utf8_lossy(request).split(" ")
+    let asked: str = if words.len() > 1 { words[1].clone() } else { "" }
+    if asked == "/boom" { return apps.no_reply("the app's code trapped") }
+    if asked == "/echo" {
+        let at: u64 = 0
+        while at + 4 <= request.len() && std.text.from_utf8_lossy(request[at..at + 4]) != "\r\n\r\n" { at += 1 }
+        return apps.Reply { status: 200, head: "", body: request[at + 4..request.len()].to_vec(), fault: "" }
+    }
+    let name: str = if asked.starts_with("/") { asked[1..asked.len()].clone() } else { asked }
+    apps.Reply { status: 200, head: "Content-Type: text/plain\r\n", body: std.bytes.of_str("$says $name"), fault: "" }
+}
+
 /// Stands in for where libraries run: it answers what the library it is routed to says and the
 /// path it was asked, and traps on `/boom` as the real app of these scenarios does.
 pub layer FakeHost: apps.NativeHost needs { std.sys.Fs } {
-    fn call(library: str, _folder: str, request: [u8]) -> apps.Reply {
-        let says: str = ""
-        try {
-            for line in std.sys.Fs.read_text(library)?.split("\n") {
-                if line.starts_with("// says ") { says = line["// says ".len()..line.len()].clone() }
-            }
-        } catch { std.sys.IoError { .. } | std.Malformed { .. } => { return apps.no_reply("no library") } }
-        let words: Vec<str> = std.text.from_utf8_lossy(request).split(" ")
-        let asked: str = if words.len() > 1 { words[1].clone() } else { "" }
-        if asked == "/boom" { return apps.no_reply("the app's code trapped") }
-        if asked == "/echo" {
-            let at: u64 = 0
-            while at + 4 <= request.len() && std.text.from_utf8_lossy(request[at..at + 4]) != "\r\n\r\n" { at += 1 }
-            return apps.Reply { status: 200, head: "", body: request[at + 4..request.len()].to_vec(), fault: "" }
-        }
-        let name: str = if asked.starts_with("/") { asked[1..asked.len()].clone() } else { asked }
-        apps.Reply { status: 200, head: "Content-Type: text/plain\r\n", body: std.bytes.of_str("$says $name"), fault: "" }
+    // The fake's apps never wait, so a request ends where it starts.
+    fn start(_lane: u64, _ticket: u64, library: str, folder: str, request: [u8]) -> apps.Turn {
+        apps.Turn.Done(faked(library, request))
     }
+
+    fn call(library: str, _folder: str, request: [u8]) -> apps.Reply { faked(library, request) }
 }
 
 priv const NATIVE_PACKAGE: str = r###"Package {

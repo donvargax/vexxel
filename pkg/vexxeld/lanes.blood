@@ -1,0 +1,169 @@
+/// The public door's serving threads, its lanes. The door hands a request to a lane through
+/// `WorkerLane`, as it would to Blood's pool; a lane runs it and gives back the answer. A native
+/// app's call that waits is left suspended on its lane, which takes other requests meanwhile
+/// (`apps.LoadedHost`). A native app belongs to one lane, so its requests are forwarded there.
+/// The door refuses no request for how many are outstanding.
+namespace vexxeld
+
+priv struct Job { conn: http.ConnId, meta: http.RequestMeta, req: http.Request }
+
+priv struct Board {
+    /// For any lane, and each lane's own.
+    any: Vec<Job>,
+    own: Map<u64, Vec<Job>>,
+    idle: Vec<u64>,
+    done: Vec<http.OffloadResult<http.Outcome>>,
+    door: Option<http.OffloadWake>,
+    out: u64,
+    closed: bool,
+}
+
+priv fn board() -> Board { Board { any: Vec.new<Job>(), own: Map.new<u64, Vec<Job>>(), idle: Vec.new<u64>(), done: Vec.new<http.OffloadResult<http.Outcome>>(), door: .None, out: 0, closed: false } }
+
+priv fn released(move b: Board) {
+    let Board { any: _, own: _, idle: _, done: _, door, out: _, closed: _ } = move b
+    match move door { .Some(wake) => wake.release(), .None => () }
+}
+
+/// The next job for `lane`, its own first; with none, the lane counts as idle.
+priv fn taken(all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64) -> Option<Job> {
+    std.sync.Shared.with_mutex<Board, Option<Job>>(all, |mut b: Board| -> Option<Job> {
+        let mine: Vec<Job> = b.own.remove(lane) ?? Vec.new<Job>()
+        let next: Option<Job> = .None
+        try {
+            if !mine.is_empty() { next = .Some(mine.remove(0)?) } else if !b.any.is_empty() { next = .Some(b.any.remove(0)?) }
+        } catch { std.NotFound => () }
+        b.own.insert(lane, move mine)
+        if next is .None && !b.idle.contains(lane) { b.idle.push(lane) }
+        move next
+    })
+}
+
+priv fn lane_answered(all: std.sync.Shared<std.sync.Mutex<Board>>, conn: http.ConnId, move res: http.Response) {
+    std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| {
+        b.done.push(http.OffloadResult<http.Outcome> { conn, value: http.Outcome.Reply(move res) })
+        if b.door is .Some(wake) { wake.signal() }
+    })
+}
+
+/// A request its app's lane is to run.
+priv fn passed(all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64, move job: Job) needs { apps.NativeHost } {
+    std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| {
+        let theirs: Vec<Job> = b.own.remove(lane) ?? Vec.new<Job>()
+        theirs.push(move job)
+        b.own.insert(lane, move theirs)
+    })
+    apps.NativeHost.wake(lane)
+}
+
+priv struct Waited { ticket: u64, conn: http.ConnId, held: Held }
+
+/// Runs one lane until the door closes.
+priv fn lane_loop(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64) needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+    let waiting: Vec<Waited> = Vec.new<Waited>()
+    // Requests for an app a deploy or a rollback has closed, tried again at each turn.
+    let shut: Vec<Job> = Vec.new<Job>()
+    let ticket: u64 = 0
+    while !std.sync.Shared.with_mutex<Board, bool>(all, |mut b: Board| -> bool { b.closed }) {
+        let retry: Vec<Job> = move shut
+        shut = Vec.new<Job>()
+        for job in move retry { ticket = turn_of(site, all, lane, move job, ticket, mut waiting, mut shut) }
+        let next: Option<Job> = taken(all, lane)
+        let block: bool = next is .None
+        if next is .Some(job) { ticket = turn_of(site, all, lane, job, ticket, mut waiting, mut shut) }
+        for ready in apps.NativeHost.wait(lane, block) {
+            let kept: Vec<Waited> = Vec.new<Waited>()
+            for w in move waiting {
+                if w.ticket == ready.ticket {
+                    lane_answered(all, w.conn, finished_app(w.held, ready.reply))
+                } else {
+                    kept.push(move w)
+                }
+            }
+            waiting = move kept
+        }
+        std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| {
+            let still: Vec<u64> = Vec.new<u64>()
+            for one in b.idle { if one != lane { still.push(one) } }
+            b.idle = move still
+        })
+    }
+}
+
+/// Starts one request on this lane, or passes it on; the last ticket used.
+priv fn turn_of(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64, move job: Job, last: u64, mut waiting: Vec<Waited>, mut shut: Vec<Job>) -> u64 needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+    let app: str = job.req.param(0) ?? ""
+    let path: str = job.req.param(1) ?? ""
+    if no_app(site, app) is .Some(res) {
+        lane_answered(all, job.conn, res.clone())
+        return last
+    }
+    if !apps.Gate.try_enter(app) {
+        shut.push(move job)
+        return last
+    }
+    let owner: u64 = lane_of(site, app, lane)
+    if owner != lane {
+        apps.Gate.leave(app)
+        passed(all, owner, move job)
+        return last
+    }
+    let ticket: u64 = last + 1
+    let get: bool = job.req.head.method is http.Method.Get
+    let request: Vec<u8> = forwarded(job.req, app)
+    match started_app(site, app, path, get, request, .Some(On { lane, ticket })) {
+        .Answered(res) => lane_answered(all, job.conn, res.clone()),
+        .Waiting(held) => waiting.push(Waited { ticket, conn: job.conn, held }),
+    }
+    ticket
+}
+
+/// The door's side of the lanes.
+pub layer Lanes(all: std.sync.Shared<std.sync.Mutex<Board>>): http.WorkerLane needs { apps.NativeHost } {
+    fn is_active() -> bool { true }
+    fn is_closed() -> bool { std.sync.Shared.with_mutex<Board, bool>(all, |mut b: Board| -> bool { b.closed }) }
+    fn max_response_bytes() -> u64 { std.u32.MAX.to_u64() }
+    fn claim_reactor(_reactor_id: u64, move wake: http.OffloadWake) -> bool {
+        std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| {
+            if std.mem.replace<Option<http.OffloadWake>>(mut b.door, .Some(move wake)) is .Some(old) { old.release() }
+        })
+        true
+    }
+    fn release_reactor(_reactor_id: u64) {
+        std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| {
+            if std.mem.replace<Option<http.OffloadWake>>(mut b.door, .None) is .Some(wake) { wake.release() }
+        })
+    }
+    fn try_submit(_reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move _body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        let idle: Option<u64> = std.sync.Shared.with_mutex<Board, Option<u64>>(all, |mut b: Board| -> Option<u64> {
+            b.any.push(Job { conn, meta, req: move req })
+            b.out += 1
+            let one: Option<u64> = try { .Some(b.idle.remove(0)?) } catch { std.NotFound => .None }
+            one
+        })
+        if idle is .Some(lane) { apps.NativeHost.wake(lane) }
+        .Ok(())
+    }
+    fn drain_into(_reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+        std.sync.Shared.with_mutex<Board, u64>(all, |mut b: Board| -> u64 {
+            let ready: Vec<http.OffloadResult<http.Outcome>> = std.mem.replace<Vec<http.OffloadResult<http.Outcome>>>(mut b.done, Vec.new<http.OffloadResult<http.Outcome>>())
+            let n: u64 = ready.len()
+            b.out -= n
+            for one in move ready { out.push(move one) }
+            n
+        })
+    }
+    fn in_flight() -> u64 { std.sync.Shared.with_mutex<Board, u64>(all, |mut b: Board| -> u64 { b.out }) }
+}
+
+/// Opens or shuts the gate as `Gates` does, and wakes the lanes when an app opens again, for the
+/// requests they hold back.
+pub layer WokenGates: apps.Gate needs { apps.Gate, apps.NativeHost } {
+    fn try_enter(app: str) -> bool { apps.Gate.try_enter(app) }
+    fn leave(app: str) { apps.Gate.leave(app) }
+    fn try_close(app: str) -> bool { apps.Gate.try_close(app) }
+    fn open(app: str) {
+        apps.Gate.open(app)
+        for lane in 0u64..apps.LANES { apps.NativeHost.wake(lane) }
+    }
+}

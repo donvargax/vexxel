@@ -11,6 +11,11 @@
 //     would block and, if so, suspends; the export returns with the request pending, and entering it
 //     again resumes. The original bodies stay for blocking callers (the runtime's own code).
 //
+// Requests overlap. `serve` hands each to a function whose name starts `http.vexxel_call_`; that
+// call is not awaited. It runs until its first wait and the loop goes back for the next request,
+// while the server resumes it later through the same export. Each request has its own values of the
+// runtime's per-thread cells (the region arena, the task scope), swapped in while it runs.
+//
 // A function that can wait and is used as a value is called through a pointer, which the pass does
 // not rewrite: that call runs the original body and keeps the worker thread for the wait. The link says so, one
 // `blood-suspend: warning: ` line a function, which the server passes on to whoever deploys.
@@ -45,7 +50,10 @@ using namespace llvm;
 
 namespace {
 
-enum class Wait { None, Fsync, Fdatasync, Poll, EpollWait, EpollPwait2, Sleep };
+enum class Wait { None, Fsync, Fdatasync, Poll, EpollWait, EpollPwait2, Sleep, Park };
+
+// A request's own function: see the head of this file.
+bool isRequest(const Function &F) { return F.getName().starts_with("blood$http.vexxel_call_"); }
 
 // The runtime's own waits are lock back-off and thread parking: they keep the thread.
 bool isRuntime(const Function &F) {
@@ -71,6 +79,9 @@ Wait waitOf(const CallBase &C) {
     return Wait::Sleep;
   if (!G->isDeclaration())
     return Wait::None;
+  // `std.tasks.sleep`, as the patched library waits in it.
+  if (N == "blood_vx_park")
+    return Wait::Park;
   if (N == "fsync")
     return Wait::Fsync;
   if (N == "fdatasync")
@@ -134,50 +145,74 @@ struct Builder {
     return Tail;
   }
 
-  // call @wait(...)  ->  if (blood_sm_wait_*(...)) suspend; then the non-blocking form of the call.
+  // call @wait(...)  ->  ask blood_sm_wait_*(...); 0: make the non-blocking form of the call;
+  // 1: suspend and ask again; 2: suspend, then make it.
   void rewriteWait(Frame &Fr, CallInst *C, Wait W) {
     IRBuilder<> B(Cx);
+    BasicBlock *Head = C->getParent();
     BasicBlock *Tail = splitOpen(B, C);
+    BasicBlock *Ask = BasicBlock::Create(Cx, "sm.ask", Fr.F);
+    B.SetInsertPoint(Head);
+    B.CreateBr(Ask);
+    B.SetInsertPoint(Ask);
     Value *Would = nullptr;
     auto A = [&](unsigned I) { return C->getArgOperand(I); };
     auto wide = [&](Value *V) { return V->getType()->isPointerTy() ? V : B.CreateSExtOrTrunc(V, I64); };
     switch (W) {
     case Wait::Fsync:
     case Wait::Fdatasync:
-      Would = B.CreateCall(host("blood_sm_wait_sync", I1, {I64, I64}),
+      Would = B.CreateCall(host("blood_sm_wait_sync", I8, {I64, I64}),
                            {wide(A(0)), B.getInt64(W == Wait::Fdatasync)});
       break;
     case Wait::Poll:
-      Would = B.CreateCall(host("blood_sm_wait_poll", I1, {Ptr, I64, I64}), {A(0), wide(A(1)), wide(A(2))});
+      Would = B.CreateCall(host("blood_sm_wait_poll", I8, {Ptr, I64, I64}), {A(0), wide(A(1)), wide(A(2))});
       break;
     case Wait::EpollWait:
-      Would = B.CreateCall(host("blood_sm_wait_epoll", I1, {I64, I64}), {wide(A(0)), wide(A(3))});
+      Would = B.CreateCall(host("blood_sm_wait_epoll", I8, {I64, I64}), {wide(A(0)), wide(A(3))});
       break;
     case Wait::EpollPwait2: {
       Value *Ts = A(4);
       if (!Ts->getType()->isPointerTy())
         Ts = B.CreateIntToPtr(Ts, Ptr);
-      Would = B.CreateCall(host("blood_sm_wait_epoll2", I1, {I64, Ptr}), {wide(A(1)), Ts});
+      Would = B.CreateCall(host("blood_sm_wait_epoll2", I8, {I64, Ptr}), {wide(A(1)), Ts});
       break;
     }
     case Wait::Sleep:
-      Would = B.CreateCall(host("blood_sm_wait_sleep", I1, {I64}), {wide(A(1))});
+      Would = B.CreateCall(host("blood_sm_wait_sleep", I8, {I64}), {wide(A(1))});
+      break;
+    case Wait::Park:
+      Would = B.CreateCall(host("blood_sm_wait_park", I8, {I64}), {wide(A(0))});
       break;
     case Wait::None:
       llvm_unreachable("not a wait");
     }
-    BasicBlock *Susp = BasicBlock::Create(Cx, "sm.wait", Fr.F);
-    B.CreateCondBr(Would, Susp, Tail);
-    B.SetInsertPoint(Susp);
+    BasicBlock *Again = BasicBlock::Create(Cx, "sm.wait", Fr.F);
+    BasicBlock *Once = BasicBlock::Create(Cx, "sm.wait.once", Fr.F);
+    SwitchInst *Sw = B.CreateSwitch(Would, Tail, 2);
+    Sw->addCase(B.getInt8(1), Again);
+    // A park says 2 for "not a request": its caller reads that, so nothing suspends.
+    if (W != Wait::Park)
+      Sw->addCase(B.getInt8(2), Once);
+    B.SetInsertPoint(Again);
     suspend(B, Fr);
-    B.CreateBr(Tail);
+    // A park's caller looks again itself, at its scope too.
+    BasicBlock *Parked = B.GetInsertBlock();
+    B.CreateBr(W == Wait::Park ? Tail : Ask);
+    B.SetInsertPoint(Once);
+    if (W == Wait::Park) {
+      B.CreateUnreachable();
+    } else {
+      suspend(B, Fr);
+      B.CreateBr(Tail);
+    }
 
     // After the wait the original call must not block again.
     B.SetInsertPoint(C);
     switch (W) {
     case Wait::Fsync:
     case Wait::Fdatasync: {
-      Value *R = B.CreateCall(host("blood_sm_sync_result", I32, {I64}), {wide(A(0))});
+      Value *R = B.CreateCall(host("blood_sm_sync_result", I32, {I64, I64}),
+                              {wide(A(0)), B.getInt64(W == Wait::Fdatasync)});
       C->replaceAllUsesWith(B.CreateSExtOrTrunc(R, C->getType()));
       C->eraseFromParent();
       break;
@@ -197,8 +232,152 @@ struct Builder {
     case Wait::Sleep:
       C->setArgOperand(1, ConstantInt::get(A(1)->getType(), 0));
       break;
+    case Wait::Park: {
+      // The hook's answer, or 1 after the suspension it asked for.
+      PHINode *R = PHINode::Create(I8, 2, "sm.parked", Tail->begin());
+      R->addIncoming(Would, Ask);
+      R->addIncoming(B.getInt8(1), Parked);
+      C->replaceAllUsesWith(R);
+      C->eraseFromParent();
+      break;
+    }
     case Wait::None:
       break;
+    }
+  }
+
+  // The runtime's per-thread cells a request has its own of, in the order its record keeps them.
+  SmallVector<GlobalVariable *, 6> ownCells() {
+    SmallVector<GlobalVariable *, 6> Cells;
+    for (StringRef Name : {"__blood_arena_base", "__blood_arena_wm", "__blood_arena_drops",
+                           "__blood_active_scope", "__blood_ctx_restore_head", "__blood_stack_cap_head"})
+      Cells.push_back(M.getGlobalVariable(Name, true));
+    return Cells;
+  }
+
+  // Exchanges the thread's cells with those kept in the record at `Call`, from offset 96.
+  void swapCells(IRBuilder<> &B, Value *Call) {
+    unsigned I = 0;
+    for (GlobalVariable *G : ownCells()) {
+      Value *Kept = B.CreateConstInBoundsGEP1_64(I8, Call, 96 + 8 * I++);
+      if (!G)
+        continue;
+      Value *At = intrinsic(B, Intrinsic::threadlocal_address, {G}, {Ptr});
+      Value *Mine = B.CreateLoad(I64, At);
+      B.CreateStore(B.CreateLoad(I64, Kept), At);
+      B.CreateStore(Mine, Kept);
+    }
+  }
+
+  // Ends a turn of the request whose machine is `H`, with its cells still in the thread.
+  Function *turnEnd() {
+    if (Function *F = M.getFunction("vexxel.turn_end"))
+      return F;
+    Function *F = Function::Create(FunctionType::get(Void, {Ptr, Ptr}, false), GlobalValue::InternalLinkage,
+                                   "vexxel.turn_end", &M);
+    Value *Call = F->getArg(0), *H = F->getArg(1);
+    BasicBlock *Entry = BasicBlock::Create(Cx, "entry", F);
+    BasicBlock *Ended = BasicBlock::Create(Cx, "ended", F);
+    BasicBlock *Waits = BasicBlock::Create(Cx, "waits", F);
+    IRBuilder<> B(Entry);
+    B.CreateCondBr(intrinsic(B, Intrinsic::coro_done, {H}), Ended, Waits);
+    B.SetInsertPoint(Ended);
+    intrinsic(B, Intrinsic::coro_destroy, {H});
+    // Its arena is emptied and kept in its record, for the server to give another request.
+    if (Function *Restore = M.getFunction("__blood_arena_restore"))
+      if (GlobalVariable *Base = M.getGlobalVariable("__blood_arena_base", true)) {
+        BasicBlock *Has = BasicBlock::Create(Cx, "arena", F);
+        BasicBlock *Out = BasicBlock::Create(Cx, "swap", F);
+        Value *Cur = B.CreateLoad(Ptr, intrinsic(B, Intrinsic::threadlocal_address, {Base}, {Ptr}));
+        B.CreateCondBr(B.CreateIsNull(Cur), Out, Has);
+        B.SetInsertPoint(Has);
+        CallInst *R = B.CreateCall(Restore, {B.getInt64(0)});
+        R->setCallingConv(Restore->getCallingConv());
+        B.CreateBr(Out);
+        B.SetInsertPoint(Out);
+      }
+    swapCells(B, Call);
+    B.CreateCall(host("blood_sm_call_end", Void, {Ptr, I8}), {H, B.getInt8(1)});
+    B.CreateRetVoid();
+    B.SetInsertPoint(Waits);
+    swapCells(B, Call);
+    B.CreateCall(host("blood_sm_call_end", Void, {Ptr, I8}), {H, B.getInt8(0)});
+    B.CreateRetVoid();
+    return F;
+  }
+
+  // Resumes the request the server asks for, if it asks for one; false when it asks for `main`.
+  Function *resumeRequest() {
+    Function *F = Function::Create(FunctionType::get(I1, false), GlobalValue::InternalLinkage, "vexxel.resume", &M);
+    BasicBlock *Entry = BasicBlock::Create(Cx, "entry", F);
+    BasicBlock *Turn = BasicBlock::Create(Cx, "turn", F);
+    BasicBlock *None = BasicBlock::Create(Cx, "none", F);
+    IRBuilder<> B(Entry);
+    Value *Call = B.CreateCall(host("blood_sm_call_take", Ptr, {}), {});
+    B.CreateCondBr(B.CreateIsNull(Call), None, Turn);
+    B.SetInsertPoint(None);
+    B.CreateRet(B.getFalse());
+    B.SetInsertPoint(Turn);
+    Value *H = B.CreateLoad(Ptr, Call);
+    swapCells(B, Call);
+    intrinsic(B, Intrinsic::coro_resume, {H});
+    B.CreateCall(turnEnd(), {Call, H});
+    B.CreateRet(B.getTrue());
+    return F;
+  }
+
+  // call @request(...)  ->  h = request.sm(...), with the request's cells; not awaited.
+  void rewriteRequest(CallInst *C, Function *Callee) {
+    Function *Child = Clone.lookup(Callee);
+    if (!C->getType()->isVoidTy())
+      report_fatal_error(Twine("blood-suspend: ") + Callee->getName() + " returns a value");
+    IRBuilder<> B(C);
+    Value *Call = B.CreateCall(host("blood_sm_call_begin", Ptr, {}), {});
+    // It starts in the scope `serve` is in, with an arena of its own.
+    if (GlobalVariable *Scope = M.getGlobalVariable("__blood_active_scope", true))
+      B.CreateStore(B.CreateLoad(Ptr, intrinsic(B, Intrinsic::threadlocal_address, {Scope}, {Ptr})),
+                    B.CreateConstInBoundsGEP1_64(I8, Call, 96 + 8 * 3));
+    for (StringRef Name : {"__blood_ctx_restore_head", "__blood_stack_cap_head"})
+      if (GlobalVariable *G = M.getGlobalVariable(Name, true))
+        B.CreateStore(B.CreateLoad(Ptr, intrinsic(B, Intrinsic::threadlocal_address, {G}, {Ptr})),
+                      B.CreateConstInBoundsGEP1_64(I8, Call, Name.contains("ctx") ? 96 + 8 * 4 : 96 + 8 * 5));
+    swapCells(B, Call);
+    SmallVector<Value *, 8> Args(C->args());
+    CallInst *H = B.CreateCall(Child, Args);
+    H->setCallingConv(Child->getCallingConv());
+    B.CreateCall(turnEnd(), {Call, H});
+    C->eraseFromParent();
+  }
+
+  // What a request is handed lives in its caller's frame, which goes on to the next request: the
+  // request copies it into its own frame before its first wait.
+  void ownArguments(Function *F) {
+    const DataLayout &DL = M.getDataLayout();
+    Function *N = Clone[F];
+    SmallVector<uint64_t, 8> Sizes(F->arg_size(), 0);
+    for (User *U : F->users())
+      if (auto *C = dyn_cast<CallBase>(U); C && C->getCalledOperand() == F)
+        for (unsigned I = 0; I < C->arg_size(); I++) {
+          Value *A = C->getArgOperand(I)->stripPointerCasts();
+          if (auto *Al = dyn_cast<AllocaInst>(A))
+            Sizes[I] = std::max(Sizes[I], Al->getAllocationSize(DL)->getFixedValue());
+          else if (A->getType()->isPointerTy() && !isa<Constant>(A))
+            errs() << "blood-suspend: note: argument " << I << " of " << F->getName() << " is not a local\n";
+        }
+    BasicBlock *Body = nullptr;
+    for (BasicBlock &BB : *N)
+      if (BB.getName() == "sm.begin")
+        Body = BB.getTerminator()->getSuccessor(0);
+    IRBuilder<> Head(&N->getEntryBlock(), N->getEntryBlock().begin());
+    IRBuilder<> Copy(Body, Body->getFirstInsertionPt());
+    for (unsigned I = 0; I < F->arg_size(); I++) {
+      if (!Sizes[I])
+        continue;
+      AllocaInst *Own = Head.CreateAlloca(ArrayType::get(I8, Sizes[I]), nullptr, "sm.arg");
+      Own->setAlignment(Align(16));
+      Argument *A = N->getArg(I);
+      A->replaceAllUsesWith(Own);
+      Copy.CreateMemCpy(Own, Align(16), A, Align(1), Sizes[I]);
     }
   }
 
@@ -348,7 +527,7 @@ struct Builder {
       R->eraseFromParent();
     }
 
-    SmallVector<std::pair<CallInst *, Function *>, 16> Calls;
+    SmallVector<std::pair<CallInst *, Function *>, 16> Calls, Requests;
     SmallVector<std::pair<CallInst *, Wait>, 4> Waits;
     for (Instruction &I : instructions(*N))
       if (auto *C = dyn_cast<CallInst>(&I)) {
@@ -356,12 +535,14 @@ struct Builder {
         if (Wait W = waitOf(*C); W != Wait::None)
           Waits.push_back({C, W});
         else if (Function *G = C->getCalledFunction(); G && Set.contains(G))
-          Calls.push_back({C, G});
+          (isRequest(*G) ? Requests : Calls).push_back({C, G});
       }
     for (auto &[C, W] : Waits)
       rewriteWait(Fr, C, W);
     for (auto &[C, G] : Calls)
       rewriteCall(Fr, C, G);
+    for (auto &[C, G] : Requests)
+      rewriteRequest(C, G);
   }
 
   // In an export: start the machine on the first entry, resume it on later ones.
@@ -381,6 +562,10 @@ struct Builder {
     BasicBlock *Pend = BasicBlock::Create(Cx, "sm.pending", E, Tail);
     BasicBlock *Fin = BasicBlock::Create(Cx, "sm.finished", E, Tail);
     (void)Head;
+    BasicBlock *Main = BasicBlock::Create(Cx, "sm.main", E, Start);
+    BasicBlock *Turn = B.GetInsertBlock();
+    B.CreateCondBr(B.CreateCall(resumeRequest(), {}), Tail, Main);
+    B.SetInsertPoint(Main);
     Value *Old = B.CreateCall(host("blood_sm_current", Ptr, {}), {});
     Value *RetAt = B.CreateCall(host("blood_sm_ret", Ptr, {}), {});
     B.CreateCondBr(B.CreateIsNull(Old), Start, Again);
@@ -424,11 +609,13 @@ struct Builder {
     B.CreateBr(Tail);
 
     B.SetInsertPoint(Tail, Tail->begin());
-    PHINode *Waiting = B.CreatePHI(I1, 2);
+    PHINode *Waiting = B.CreatePHI(I1, 3);
+    Waiting->addIncoming(B.getTrue(), Turn);
     Waiting->addIncoming(B.getTrue(), Pend);
     Waiting->addIncoming(B.getFalse(), Fin);
     if (V) {
-      PHINode *R = B.CreatePHI(RetTy, 2);
+      PHINode *R = B.CreatePHI(RetTy, 3);
+      R->addIncoming(Constant::getNullValue(RetTy), Turn);
       R->addIncoming(Constant::getNullValue(RetTy), Pend);
       R->addIncoming(V, Fin);
       C->replaceAllUsesWith(R);
@@ -527,6 +714,10 @@ struct BloodSuspend : PassInfoMixin<BloodSuspend> {
     GlobalVariable *Path = M.getGlobalVariable("__blood_sm_path", true);
     if (!Path)
       return PreservedAnalyses::all();
+    // The server's shim has these; a library links without it.
+    for (Function &F : M)
+      if (F.isDeclaration() && F.getName().starts_with("blood_vx_"))
+        F.setLinkage(GlobalValue::ExternalWeakLinkage);
 
     SetVector<Function *> Set;
     for (Function &F : M)
@@ -575,6 +766,9 @@ struct BloodSuspend : PassInfoMixin<BloodSuspend> {
       B.declare(F);
     for (Function *F : Set)
       B.define(F, Set);
+    for (Function *F : Set)
+      if (isRequest(*F))
+        B.ownArguments(F);
     B.root(Roots[0].first->getFunction(), Roots[0].first, Roots[0].second);
     Path->setInitializer(ConstantInt::get(Type::getInt32Ty(M.getContext()), 1));
     errs() << "blood-suspend: state machine, " << Set.size() << " functions can wait\n";

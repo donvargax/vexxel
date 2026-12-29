@@ -2,12 +2,20 @@
 /// one is the serving thread's own: the server sets it before it enters an app. The key it uses is
 /// the first word of a page at a fixed address, since a library has no globals.
 ///
-/// A block: the current machine (0), the kept bytes' offset (16), the mailbox's address (32), a
-/// descriptor to wait on (40), a zero time (48), the return value (64), and the kept bytes (128).
+/// A block: the app's `main` (0), the request being run (80), the request to resume (88), the kept
+/// bytes' offset (16), the fault record (24), the mailbox's address (32), a descriptor to wait on
+/// (40), a zero time (48), the return value (64), and the kept bytes (128).
 ///
-/// Only `serve`'s wait for a request pauses the app. Every other wait is made here, on the serving
-/// thread: after the hook the app's own call no longer blocks. These waits use calls the link pass
-/// does not know, or this library would itself be made to pause.
+/// A request has a record of its own, which the server maps: its machine (0), what it waits for
+/// (8), that wait's descriptors (16, 24) and deadline (32), a file sync's descriptor, kind, result
+/// and error (40, 48, 56, 64), a descriptor for an epoll wait (72), the reply (80, 88) and, for the
+/// link pass, the request's own runtime cells (96 and up).
+///
+/// Waits of a request suspend it, and the server resumes it. Waits of `main`, at set-up and at the
+/// end, are made here on the serving thread; only its wait for a request suspends it.
+///
+/// What this library calls here are calls the link pass does not know, or this library would itself
+/// be made to pause.
 namespace shim
 
 priv const KEY_AT: u64 = 0x500000000000u64
@@ -15,6 +23,13 @@ priv const KEY_AT: u64 = 0x500000000000u64
 priv shareable extern service Thread {
     fn get(key: u32) -> u64 = "pthread_getspecific";
     fn fsync(fd: i32) -> i32 = "fsync";
+    fn fdatasync(fd: i32) -> i32 = "fdatasync";
+    fn dup(fd: i32) -> i32 = "dup";
+    fn write(fd: i32, @ptr from: [u8], len: u64) -> i64 = "write";
+    fn malloc(len: u64) -> u64 = "malloc";
+    fn memcpy(to: u64, from: u64, len: u64) -> u64 = "memcpy";
+    fn clock(id: i32, @ptr mut time: [u8]) -> i32 = "clock_gettime";
+    fn errno() -> u64 = "__errno_location";
     fn ppoll(fds: u64, nfds: u64, @ptr timeout: [u8], mask: u64) -> i32 = "ppoll";
     fn nanosleep(clock: i32, flags: i32, @ptr time: [u8], left: u64) -> i32 = "clock_nanosleep";
     fn resume(context: u64) -> i32 = "setcontext";
@@ -57,11 +72,90 @@ priv fn time(seconds: u64, nanos: u64) -> Vec<u8> {
     out
 }
 
+priv const WAIT_NONE: u64 = 0
+priv const WAIT_FDS: u64 = 1
+priv const WAIT_TIME: u64 = 2
+priv const WAIT_SYNC: u64 = 3
+priv const WAIT_SYNCED: u64 = 4
+priv const FOREVER: u64 = 0xFFFFFFFFFFFFFFFFu64
+
+/// Where the server counts cancellations, and the descriptors it wakes its threads by.
+priv const CANCELLED_AT: u64 = KEY_AT + 512
+priv const WAKES_AT: u64 = KEY_AT + 520
+priv const WAKES: u64 = 8
+
+priv fn get(at: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u64>(at)) }
+
+priv fn set_at(at: u64, value: u64) needs { std.Unsafe } {
+    std.ffi.MutPtr.write(std.ffi.MutPtr.from_raw<u64>(at), value)
+}
+
+/// The record of the request this thread is running; 0 while it runs `main`.
+priv fn running() -> u64 needs { Thread, std.Unsafe } { peek(80) }
+
+/// `running`, when the request may be suspended at a wait: 0 too while it holds what only one
+/// caller may have at a time (its record at offset 144), so that nothing else runs into it.
+priv fn yielding() -> u64 needs { Thread, std.Unsafe } {
+    let call: u64 = peek(80)
+    if call != 0 && get(call + 144) != 0 { 0u64 } else { call }
+}
+
+@export("blood_vx_hold")
+fn hold(n: u64) { provide { std.Unsafe } { provide { Thread } {
+    let call: u64 = running()
+    if call != 0 { set_at(call + 144, get(call + 144) + n) }
+} } }
+
+@export("blood_vx_drop")
+fn drop(n: u64) { provide { std.Unsafe } { provide { Thread } {
+    let call: u64 = running()
+    if call != 0 { set_at(call + 144, if get(call + 144) > n { get(call + 144) - n } else { 0u64 }) }
+} } }
+
+/// `CLOCK_MONOTONIC`, in nanoseconds.
+priv fn now() -> u64 needs { Thread } {
+    let time: Vec<u8> = Vec.filled(16, 0u8)
+    let _ = Thread.clock(1, mut time)
+    let seconds: u64 = 0
+    let nanos: u64 = 0
+    for i in 0u64..8 {
+        seconds = seconds | (time[i].to_u64() << (8 * i))
+        nanos = nanos | (time[8 + i].to_u64() << (8 * i))
+    }
+    seconds * 1000000000 + nanos
+}
+
+priv fn after(nanos: u64) -> u64 needs { Thread } {
+    let from: u64 = now()
+    if nanos > FOREVER - from { FOREVER } else { from + nanos }
+}
+
 /// Waits as `poll` would; a timeout below zero is for ever.
 priv fn wait_for(fds: u64, nfds: u64, millis: u64) needs { Thread } {
     let forever: bool = millis > 0x7FFFFFFFFFFFFFFFu64
     let limit: Vec<u8> = if forever { time(0x40000000, 0) } else { time(millis / 1000, (millis % 1000) * 1000000) }
     let _ = Thread.ppoll(fds, nfds, limit.view_of(), 0)
+}
+
+/// 0 when the request's wait for `fds` is over and the call can be made without blocking; 1 when
+/// the request is to be suspended and ask again.
+priv fn await_fds(call: u64, fds: u64, nfds: u64, millis: u64) -> u8 needs { Thread, std.Unsafe } {
+    let zero: Vec<u8> = time(0, 0)
+    if Thread.ppoll(fds, nfds, zero.view_of(), 0) != 0 || millis == 0 {
+        set_at(call + 8, WAIT_NONE)
+        return 0u8
+    }
+    if get(call + 8) != WAIT_FDS {
+        let forever: bool = millis > 0x7FFFFFFFFFFFFFFFu64
+        set_at(call + 32, if forever { FOREVER } else { after(millis * 1000000) })
+        set_at(call + 16, fds)
+        set_at(call + 24, nfds)
+        set_at(call + 8, WAIT_FDS)
+    } else if now() >= get(call + 32) {
+        set_at(call + 8, WAIT_NONE)
+        return 0u8
+    }
+    1u8
 }
 
 /// Whether `poll`'s one descriptor is the mailbox of Vexxel's `serve`: -1, and its mark.
@@ -72,60 +166,171 @@ priv fn is_mailbox(fds: u64, nfds: u64) -> bool needs { std.Unsafe } {
         std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u64>(fds + 8)) == 0x31304C4558584556u64
 }
 
+/// What a wait's hook says: 0 make the call, 1 suspend and ask again, 2 suspend and then make it.
 @export("blood_sm_wait_poll")
 fn wait_poll(fds: u64, nfds: u64, timeout: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
     if is_mailbox(fds, nfds) {
         poke(32, fds)
-        1u8
-    } else {
-        wait_for(fds, nfds, timeout)
-        0u8
+        return 2u8
     }
+    let call: u64 = yielding()
+    if call == 0 {
+        wait_for(fds, nfds, timeout)
+        return 0u8
+    }
+    // An `int`: its sign is in its low half.
+    let millis: u64 = if (timeout & 0x80000000u64) != 0 { FOREVER } else { timeout & 0xFFFFFFFFu64 }
+    await_fds(call, fds, nfds, millis)
 } } }
 
 /// An epoll set is itself readable once it has something to give.
-priv fn wait_set(set: u64, millis: u64) needs { Thread, std.Unsafe } {
+priv fn wait_set(set: u64, millis: u64) -> u8 needs { Thread, std.Unsafe } {
+    let call: u64 = yielding()
+    let at: u64 = if call == 0 { block() + 40 } else { call + 72 }
     // fd, events = POLLIN
-    poke(40, (set & 4294967295) | (1u64 << 32))
-    wait_for(block() + 40, 1, millis)
+    set_at(at, (set & 4294967295) | (1u64 << 32))
+    if call == 0 {
+        wait_for(at, 1, millis)
+        return 0u8
+    }
+    await_fds(call, at, 1, millis)
 }
 
 @export("blood_sm_wait_epoll")
 fn wait_epoll(set: u64, timeout: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
-    wait_set(set, timeout)
-    0u8
+    let millis: u64 = if (timeout & 0x80000000u64) != 0 { FOREVER } else { timeout & 0xFFFFFFFFu64 }
+    wait_set(set, millis)
 } } }
 
 @export("blood_sm_wait_epoll2")
 fn wait_epoll2(set: u64, limit: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
     let millis: u64 = if limit == 0 {
-        std.u64.MAX
+        FOREVER
     } else {
-        let seconds: u64 = std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u64>(limit))
-        let nanos: u64 = std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u64>(limit + 8))
-        seconds * 1000 + (nanos + 999999) / 1000000
+        let seconds: u64 = get(limit)
+        let nanos: u64 = get(limit + 8)
+        if seconds > 0x7FFFFFFFFFFFu64 { FOREVER } else { seconds * 1000 + (nanos + 999999) / 1000000 }
     }
     wait_set(set, millis)
-    0u8
 } } }
 
 @export("blood_sm_zero_timespec")
 fn zero_timespec() -> u64 { provide { std.Unsafe } { provide { Thread } { block() + 48 } } }
 
+/// A timed wait on a flag, which SQLite's back-off makes: its time passes, and the flag is then
+/// looked at.
 @export("blood_sm_wait_sleep")
-fn wait_sleep(nanos: u64) -> u8 { provide { Thread } {
-    let limit: Vec<u8> = time(nanos / 1000000000, nanos % 1000000000)
-    // CLOCK_MONOTONIC
-    let _ = Thread.nanosleep(1, 0, limit.view_of(), 0)
-    0u8
-} }
+fn wait_sleep(nanos: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
+    let call: u64 = yielding()
+    if call == 0 {
+        let limit: Vec<u8> = time(nanos / 1000000000, nanos % 1000000000)
+        // CLOCK_MONOTONIC
+        let _ = Thread.nanosleep(1, 0, limit.view_of(), 0)
+        return 0u8
+    }
+    if nanos == 0 { return 0u8 }
+    set_at(call + 32, after(nanos))
+    set_at(call + 8, WAIT_TIME)
+    2u8
+} } }
 
-/// The write to disk is made when the call is entered again, on the serving thread.
+/// What `std.tasks.sleep` waits in: 1 once suspended, 0 when `until` has passed, 2 when this is no
+/// request and the sleep is Blood's own.
+@export("blood_sm_wait_park")
+fn wait_park(until: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
+    let call: u64 = yielding()
+    if call == 0 { return 2u8 }
+    if now() >= until {
+        set_at(call + 8, WAIT_NONE)
+        return 0u8
+    }
+    set_at(call + 32, until)
+    set_at(call + 8, WAIT_TIME)
+    1u8
+} } }
+
+/// The same call where the pass rewrote nothing, as through a function value.
+@export("blood_vx_park")
+fn park(_until: u64) -> u8 { 2u8 }
+
+@export("blood_vx_until")
+fn until(nanos: u64) -> u64 { provide { Thread } { after(nanos) } }
+
+/// A scope was cancelled, on any thread: every serving thread looks at its sleepers again.
+@export("blood_vx_cancelled")
+fn cancelled() { provide { std.Unsafe } { provide { Thread } {
+    set_at(CANCELLED_AT, std.u64.wrapping_add(get(CANCELLED_AT), 1))
+    let one: Vec<u8> = [1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    for i in 0u64..WAKES {
+        let fd: u64 = get(WAKES_AT + 8 * i)
+        if fd != 0 { let _ = Thread.write(fd.to_i32(), one.view_of(), 8) }
+    }
+} } }
+
+/// The reply of the request this thread is running, copied for the server, which frees it.
+@export("blood_vx_reply")
+fn reply(from: u64, len: u64) { provide { std.Unsafe } { provide { Thread } {
+    let call: u64 = running()
+    if call == 0 { return }
+    let copy: u64 = Thread.malloc(len + 1)
+    if copy == 0 { return }
+    let _ = Thread.memcpy(copy, from, len)
+    set_at(call + 80, copy)
+    set_at(call + 88, len)
+} } }
+
+/// A file sync of a request is made by one of the server's helpers, on a descriptor of its own.
 @export("blood_sm_wait_sync")
-fn wait_sync(_fd: u64, _datasync: u64) -> u8 { 1u8 }
+fn wait_sync(fd: u64, datasync: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
+    let call: u64 = yielding()
+    if call == 0 { return 0u8 }
+    if get(call + 8) == WAIT_SYNCED { return 0u8 }
+    if get(call + 8) != WAIT_SYNC {
+        let held: i32 = Thread.dup(fd.to_i32())
+        // No descriptor left: the sync is made on this thread, where its error shows.
+        if held < 0 { return 0u8 }
+        set_at(call + 40, held.to_u64())
+        set_at(call + 48, datasync)
+        set_at(call + 8, WAIT_SYNC)
+    }
+    1u8
+} } }
 
 @export("blood_sm_sync_result")
-fn sync_result(fd: u64) -> i32 { provide { Thread } { Thread.fsync(fd.to_i32()) } }
+fn sync_result(fd: u64, datasync: u64) -> i32 { provide { std.Unsafe } { provide { Thread } {
+    let call: u64 = running()
+    if call != 0 && get(call + 8) == WAIT_SYNCED {
+        set_at(call + 8, WAIT_NONE)
+        std.ffi.MutPtr.write(std.ffi.MutPtr.from_raw<u32>(Thread.errno()), get(call + 64).to_u32())
+        return if get(call + 56) == 0 { 0i32 } else { -1i32 }
+    }
+    if datasync != 0 { Thread.fdatasync(fd.to_i32()) } else { Thread.fsync(fd.to_i32()) }
+} } }
+
+/// The server has a request for `main` to hand on: its record. 0 between requests.
+@export("blood_sm_call_begin")
+fn call_begin() -> u64 { provide { std.Unsafe } { provide { Thread } { peek(80) } } }
+
+/// The record of the request the server wants resumed, once; 0 when it wants `main` entered.
+@export("blood_sm_call_take")
+fn call_take() -> u64 { provide { std.Unsafe } { provide { Thread } {
+    let call: u64 = peek(88)
+    if call != 0 {
+        poke(88, 0)
+        poke(80, call)
+    }
+    call
+} } }
+
+/// The request has stopped running: suspended, or ended when `done`.
+@export("blood_sm_call_end")
+fn call_end(machine: u64, done: u8) { provide { std.Unsafe } { provide { Thread } {
+    let call: u64 = peek(80)
+    if call != 0 {
+        set_at(call, if done != 0 { 0u64 } else { machine })
+    }
+    poke(80, 0)
+} } }
 
 priv fn read_at(at: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u64>(at)) }
 
