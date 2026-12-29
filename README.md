@@ -523,14 +523,18 @@ code of a worker route (its head check and `on_send`), and apps served with `htt
 
 A worker route gives up its thread while it waits for a socket or another descriptor to be ready,
 in `std.tasks.sleep` (which a cancelled scope still ends early), in SQLite's wait for a locked
-database, and in a file sync (`fsync` or `fdatasync`), which a helper thread makes.
+database, and in a file sync (`fsync` or `fdatasync`), which a helper thread makes. It does so also
+when the wait is in a closure or other function passed to a function and called there.
 
 **These waits still hold a serving thread**, and with it every request waiting to go on there, of
 other apps too:
 
-- A wait in a function that was passed as a value and called through it, closures included
-  (`http.Client.Host` is one such use). The deploy succeeds and warns, naming the function and
-  where it is used, as `warning` with `--json`.
+- A wait in a function passed as a value, closures included, where the compiler cannot follow that
+  value to calls that pause: it is stored (as in `http.Client.Host`), returned, or handed to another
+  thread or a pool, or the code that passes it is also run by an ordinary route. The deploy
+  succeeds and warns, naming the function and where it is used, as `warning` with `--json`. An app
+  that submits jobs to its own worker pool itself gets no warning for what its handler then waits
+  on there: the compiler takes the pool to be given no jobs, as under Vexxel.
 - A wait in code that runs one request at a time, listed above.
 - A call that blocks its own thread: `std.sys.Clock.sleep`, reading or writing a file, and waiting
   for another task or thread, such as joining a task, receiving from a channel, or taking a lock
@@ -540,7 +544,7 @@ other apps too:
 `std.sync.Semaphore` permit held, or while it runs the work of a `std.sync.SingleFlight`, its app
 takes no other request and goes on with no other, even if the semaphore has permits to spare.
 Other apps carry on. A transaction left open across a wait is not covered: the app's next request
-can run its statements inside it.
+can run its statements inside it. That includes a wait inside a closure run within the transaction.
 
 **Do not make a request on a worker route wait for another request to signal it.** Vexxel does not
 cover these waits of `std.sync`: a `Channel` (`recv`, or `send` to a full one), `Latch.wait`,
