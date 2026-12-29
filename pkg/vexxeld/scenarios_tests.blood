@@ -1368,6 +1368,127 @@ test "ID-NATIVE-03 A native app that segfaults is started again after a wait, an
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
+fn sc_id_native_07(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/native.feature:78: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/native.feature:79: a native app that waits through a function value and says \"one\" is deployed to \"web\""
+    native_deployed_indirect("one", "web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:80: the reply warns of \"`demo.web.nap` can wait\""
+    warns("`demo.web.nap` can wait")?
+    bdd_at = "pkg/vexxeld/features/native.feature:81: the reply warns of \"in `demo.web.page` (main.blood)\""
+    warns("in `demo.web.page` (main.blood)")?
+    bdd_at = "pkg/vexxeld/features/native.feature:82: \"/web/ana\" answers 200 with \"one ana\""
+    answers("/web/ana", 200, "one ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:83: a native app that waits through a function value and says \"one\" is deployed to \"copy\""
+    native_deployed_indirect("one", "copy")?
+    bdd_at = "pkg/vexxeld/features/native.feature:84: the reply warns of \"`demo.web.nap` can wait\""
+    warns("`demo.web.nap` can wait")?
+    bdd_at = "pkg/vexxeld/features/native.feature:85: a native app that says \"two\" is deployed to \"web\""
+    native_deployed("two", "web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:86: the reply warns of nothing"
+    warns_of_nothing()?
+    bdd_at = "pkg/vexxeld/features/native.feature:87: \"/web/ana\" answers 200 with \"two ana\""
+    answers("/web/ana", 200, "two ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:88: a native app that waits through a function value and says \"one\" is deployed to \"web\""
+    native_deployed_indirect("one", "web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:89: the reply warns of \"`demo.web.nap` can wait\""
+    warns("`demo.web.nap` can wait")?
+    bdd_at = "pkg/vexxeld/features/native.feature:90: \"/web/ana\" answers 200 with \"one ana\""
+    answers("/web/ana", 200, "one ana")?
+}
+
+@tag("id-native-07", "smoke", "only-in-process", "in-process")
+test "ID-NATIVE-07 A wait through a function value deploys with a warning, each time it is deployed [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_native_07(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_native_08(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/native.feature:94: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/native.feature:95: a native app that waits through a function value and says \"one\" is deployed to \"web\""
+    native_deployed_indirect("one", "web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:96: the reply warns of \"`demo.web.nap` can wait\""
+    warns("`demo.web.nap` can wait")?
+    bdd_at = "pkg/vexxeld/features/native.feature:97: the reply warns of \"in `demo.web.page` (main.blood)\""
+    warns("in `demo.web.page` (main.blood)")?
+    bdd_at = "pkg/vexxeld/features/native.feature:98: \"/web/ana\" answers 200 with \"one ana\""
+    answers("/web/ana", 200, "one ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:99: a native app that waits through a function value and says \"one\" is deployed to \"copy\""
+    native_deployed_indirect("one", "copy")?
+    bdd_at = "pkg/vexxeld/features/native.feature:100: the reply warns of \"`demo.web.nap` can wait\""
+    warns("`demo.web.nap` can wait")?
+    bdd_at = "pkg/vexxeld/features/native.feature:101: a native app that says \"two\" is deployed to \"web\""
+    native_deployed("two", "web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:102: the reply warns of nothing"
+    warns_of_nothing()?
+    bdd_at = "pkg/vexxeld/features/native.feature:103: \"/web/ana\" answers 200 with \"two ana\""
+    answers("/web/ana", 200, "two ana")?
+    bdd_at = "pkg/vexxeld/features/native.feature:104: a native app that waits through a function value and says \"one\" is deployed to \"web\""
+    native_deployed_indirect("one", "web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:105: the reply warns of \"`demo.web.nap` can wait\""
+    warns("`demo.web.nap` can wait")?
+    bdd_at = "pkg/vexxeld/features/native.feature:106: \"/web/ana\" answers 200 with \"one ana\""
+    answers("/web/ana", 200, "one ana")?
+}
+
+@tag("id-native-08", "only-binary", "linux", "native-compiler", "binary")
+test "ID-NATIVE-08 The native compiler builds a wait through a function value and warns of it [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_native_08(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
 fn sc_id_serve_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/vexxeld/features/serve.feature:5: a running server"
     a_server()?

@@ -73,3 +73,34 @@ Feature: Native apps are built from their source and served by version
     And "/alpha/bo" answers 200 with "hi bo"
     And the server has not been started again
 
+  @ID-NATIVE-07 @smoke @only-in-process
+  Scenario: A wait through a function value deploys with a warning, each time it is deployed
+    Given a running server
+    When a native app that waits through a function value and says "one" is deployed to "web"
+    Then the reply warns of "`demo.web.nap` can wait"
+    And the reply warns of "in `demo.web.page` (main.blood)"
+    And "/web/ana" answers 200 with "one ana"
+    When a native app that waits through a function value and says "one" is deployed to "copy"
+    Then the reply warns of "`demo.web.nap` can wait"
+    When a native app that says "two" is deployed to "web"
+    Then the reply warns of nothing
+    And "/web/ana" answers 200 with "two ana"
+    When a native app that waits through a function value and says "one" is deployed to "web"
+    Then the reply warns of "`demo.web.nap` can wait"
+    And "/web/ana" answers 200 with "one ana"
+
+  @ID-NATIVE-08 @only-binary @linux @native-compiler
+  Scenario: The native compiler builds a wait through a function value and warns of it
+    Given a running server
+    When a native app that waits through a function value and says "one" is deployed to "web"
+    Then the reply warns of "`demo.web.nap` can wait"
+    And the reply warns of "in `demo.web.page` (main.blood)"
+    And "/web/ana" answers 200 with "one ana"
+    When a native app that waits through a function value and says "one" is deployed to "copy"
+    Then the reply warns of "`demo.web.nap` can wait"
+    When a native app that says "two" is deployed to "web"
+    Then the reply warns of nothing
+    And "/web/ana" answers 200 with "two ana"
+    When a native app that waits through a function value and says "one" is deployed to "web"
+    Then the reply warns of "`demo.web.nap` can wait"
+    And "/web/ana" answers 200 with "one ana"

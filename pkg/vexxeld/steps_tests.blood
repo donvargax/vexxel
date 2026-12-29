@@ -910,7 +910,12 @@ priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, ro
 pub layer FakeCompiler: apps.NativeCompiler needs { std.sys.Fs } {
     fn build(module: [u8], library: str) -> Option<str> {
         if std.text.from_utf8_lossy(module).contains("{ 1 }") { return .Some("blood build failed: expected `str`") }
-        try { std.sys.Fs.write(library, module.to_vec())? } catch { std.sys.IoError { .. } => return .Some("cannot write the library") }
+        try {
+            std.sys.Fs.write(library, module.to_vec())?
+            if std.text.from_utf8_lossy(module).contains("through(nap)") {
+                std.sys.write_text(apps.warnings_of(library), "`demo.web.nap` can wait and is used as a function value in `demo.web.page` (main.blood)")?
+            }
+        } catch { std.sys.IoError { .. } => return .Some("cannot write the library") }
         .None
     }
 }
@@ -1042,6 +1047,27 @@ pub fn native_deployed(says: str, app: str) needs { Driver } fails { bdd.Failed 
     let source: Vec<u8> = native_source(says, "{ \"$says\" }")
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
+    Driver.keep("reply", got.body)
+}
+
+/// A wait the app reaches only through a value, so it holds its thread.
+priv const NATIVE_NAP: str = r###"
+fn nap() -> u32 {
+    let flag: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let _ = flag.wait_timeout(1000000u64)
+    1u32
+}
+
+@inline(never)
+fn through(f: () -> u32) -> u32 { f() }
+"###
+
+/// @step a native app that waits through a function value and says {string} is deployed to {string}
+pub fn native_deployed_indirect(says: str, app: str) needs { Driver } fails { bdd.Failed } {
+    let source: Vec<u8> = native_source_with(says, "{\n    let _ = through(nap)\n    \"$says\"\n}", "$NATIVE_PLAIN_MAIN$NATIVE_NAP")
+    let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
+    bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
+    Driver.keep("reply", got.body)
 }
 
 /// @step a native app whose main can fail, that says {string}, is deployed to {string}
