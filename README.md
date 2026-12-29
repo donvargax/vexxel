@@ -316,6 +316,13 @@ points it back at what it served before. An app's name is 1 to 64 of `a-z`, `0-9
 starting with `-`. A refused act answers `{"error": RULE, "message": ...}`. Each act is written
 to `DATA/apps/APP/audit.log`.
 
+**Which apps work under `/APP/`.** Use `/APP/` for APIs, relative links and apps configured for that
+prefix. Keep the trailing slash: `/APP` reaches the app too, with no redirect, and a browser then
+resolves relative links from the site's root. Root-relative assets, redirects and browser calls
+like `fetch("/todos")` leave the prefix. A reverse proxy can give one app its own hostname and
+prepend `/APP` on the way in. This works today but needs a rule per app. Rewriting HTML would miss
+JavaScript calls and redirects.
+
 ### What a hosted app can do
 
 An app is a Wasm module that the server interprets in its own process. Each request starts it
