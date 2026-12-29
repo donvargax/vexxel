@@ -537,14 +537,23 @@ other apps too:
   or a permit that one of the app's own threads holds.
 
 **Locks.** While a request waits with a `std.sync.Mutex` (also through `Shared.with_mutex`) or a
-`std.sync.Semaphore` permit held, its app takes no other request and goes on with no other, even
-if the semaphore has permits to spare. Other apps carry on. Two things are not covered:
+`std.sync.Semaphore` permit held, or while it runs the work of a `std.sync.SingleFlight`, its app
+takes no other request and goes on with no other, even if the semaphore has permits to spare.
+Other apps carry on. A transaction left open across a wait is not covered: the app's next request
+can run its statements inside it.
 
-- **Do not wait inside a `SingleFlight`'s work on a worker route.** A second request for the same
-  key then blocks the thread the first needs, neither is ever answered, and the server has to be
-  killed.
-- A transaction left open across a wait is not kept to its request: the app's next request can
-  run its statements inside it.
+**Do not make a request on a worker route wait for another request to signal it.** Vexxel does not
+cover these waits of `std.sync`: a `Channel` (`recv`, or `send` to a full one), `Latch.wait`,
+`Barrier.wait`, a `WaitFlag` wait with no time limit, and `wait_any` on a channel. The loading
+cache of `pkg.cache`, where a second request for a key waits for the first one's load, is another.
+The waiting request blocks its serving thread. A request of the same app runs on that thread, so
+the one that would signal never goes on and neither is answered.
+
+What is known and what is not: we saw this with a semaphore and with a `SingleFlight`, before they
+were covered. The app stopped answering and the server ignored `SIGTERM`, so it had to be killed.
+The waits named above have not been tested; from the code we expect the same. We also expect other
+native apps on the same serving thread (one of four) to stop answering, which has not been tested
+either. A fix is planned, first after the release.
 
 ### Telemetry
 

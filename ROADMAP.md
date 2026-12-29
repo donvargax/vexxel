@@ -3,7 +3,8 @@
 Later improvements to native Blood apps. Nothing here is built or scheduled. What is built, and its
 limits, are in the [README](README.md#native-apps).
 
-- **Kubernetes-style limits, first.** A CPU request as a floor and a scheduling weight, no CPU
+- **First after release: sweep the waits for another request's signal** (channels, latches, barriers, flags with no time limit, `wait_any`, `pkg.cache`'s loading), which can hang a worker route.
+- **Kubernetes-style limits, next.** A CPU request as a floor and a scheduling weight, no CPU
   ceiling, and a memory request equal to its limit. How to do this inside one server is open. Known
   so far:
   - A watchdog raising the compiler's loop-check flag would measure elapsed time, waits included,
@@ -25,11 +26,9 @@ limits, are in the [README](README.md#native-apps).
 - **Overlap on ordinary routes.** Needs a build-time check that the handler's layer holds nothing
   two requests may not share.
 - **Other things held across a wait.** A request that waits on a worker route keeps its app's
-  other requests out for a `std.sync.Mutex`, `Shared.with_mutex` or `std.sync.Semaphore` permit it
-  holds. Not covered: a `SingleFlight` leader, where a second request for the same key blocks the
-  thread the leader needs, so neither is answered and the server ignores SIGTERM (seen in a test);
-  a SQL transaction (the lane's next request could join an open SQLite transaction) and a
-  hand-written `BEGIN`.
+  other requests out for a `std.sync.Mutex`, `Shared.with_mutex`, `std.sync.Semaphore` permit or
+  `std.sync.SingleFlight` run it holds. Not covered: a SQL transaction (the lane's next request
+  could join an open SQLite transaction) and a hand-written `BEGIN`.
 
 ## The server
 
