@@ -214,9 +214,9 @@ pub fn no_app(site: Site, app: str) -> Option<http.Response> needs { apps.Gate, 
 /// Whether the app can take a request on its lane now.
 pub fn held_off(app: str, lane: u64) -> bool needs { apps.Runner } { apps.Runner.locked(app, lane) }
 
-/// The lane that is to run the app's request: `lane`, unless a native app's copy is another's.
-/// Asked inside the app's gate, so that what is deployed stays the same.
-pub fn lane_of(site: Site, app: str, lane: u64) -> u64 needs { apps.Runner, apps.Gate, std.sys.Fs } {
+/// The lane that has a native app's copy, which becomes `lane` when none did; `.None` for an app
+/// any lane can run. Asked inside the app's gate, so that what is deployed stays the same.
+pub fn lane_of(site: Site, app: str, lane: u64) -> Option<u64> needs { apps.Runner, apps.Gate, std.sys.Fs } {
     try {
         let native: bool = match apps.Gate.kept_native(app) {
             .Some(kept) => kept,
@@ -225,9 +225,9 @@ pub fn lane_of(site: Site, app: str, lane: u64) -> u64 needs { apps.Runner, apps
                 .Err(_) => false,
             },
         }
-        if native { apps.Runner.claim(app, lane) } else { lane }
+        if native { .Some(apps.Runner.claim(app, lane)) } else { .None }
     } catch {
-        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => lane,
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => .None,
     }
 }
 

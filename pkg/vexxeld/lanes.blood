@@ -1,16 +1,22 @@
 /// The public door's serving threads, its lanes. The door hands a request to a lane through
 /// `WorkerLane`, as it would to Blood's pool; a lane runs it and gives back the answer. A native
 /// app's call that waits is left suspended on its lane, which takes other requests meanwhile
-/// (`apps.LoadedHost`). A native app belongs to one lane, so its requests are forwarded there.
+/// (`apps.LoadedHost`). A native app belongs to one lane. The first lane to take a request of it
+/// notes whose it is (`Board.homes`), and the door then queues the app's requests for that lane
+/// itself; a request the door queued for any lane is passed on to the owner.
 /// The door refuses no request for how many are outstanding.
 namespace vexxeld
 
-priv struct Job { conn: http.ConnId, meta: http.RequestMeta, req: http.Request }
+/// `at` orders the jobs as they arrived; `homed` marks one the door queued for its app's lane.
+priv struct Job { conn: http.ConnId, meta: http.RequestMeta, req: http.Request, at: u64, homed: bool }
 
 priv struct Board {
     /// For any lane, and each lane's own.
     any: Vec<Job>,
     own: Map<u64, Vec<Job>>,
+    /// The lane of each native app the door queues for directly.
+    homes: Map<str, u64>,
+    arrived: u64,
     idle: Vec<u64>,
     done: Vec<http.OffloadResult<http.Outcome>>,
     door: Option<http.OffloadWake>,
@@ -18,20 +24,21 @@ priv struct Board {
     closed: bool,
 }
 
-priv fn board() -> Board { Board { any: Vec.new<Job>(), own: Map.new<u64, Vec<Job>>(), idle: Vec.new<u64>(), done: Vec.new<http.OffloadResult<http.Outcome>>(), door: .None, out: 0, closed: false } }
+priv fn board() -> Board { Board { any: Vec.new<Job>(), own: Map.new<u64, Vec<Job>>(), homes: Map.new<str, u64>(), arrived: 0, idle: Vec.new<u64>(), done: Vec.new<http.OffloadResult<http.Outcome>>(), door: .None, out: 0, closed: false } }
 
 priv fn released(move b: Board) {
-    let Board { any: _, own: _, idle: _, done: _, door, out: _, closed: _ } = move b
+    let Board { any: _, own: _, homes: _, arrived: _, idle: _, done: _, door, out: _, closed: _ } = move b
     match move door { .Some(wake) => wake.release(), .None => () }
 }
 
-/// The next job for `lane`, its own first; with none, the lane counts as idle.
+/// The next job for `lane`: the older of its own first and the first for any lane, so that neither
+/// queue can hold the other back for good; with none, the lane counts as idle.
 priv fn taken(all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64) -> Option<Job> {
     std.sync.Shared.with_mutex<Board, Option<Job>>(all, |mut b: Board| -> Option<Job> {
         let mine: Vec<Job> = b.own.remove(lane) ?? Vec.new<Job>()
         let next: Option<Job> = .None
         try {
-            if !mine.is_empty() { next = .Some(mine.remove(0)?) } else if !b.any.is_empty() { next = .Some(b.any.remove(0)?) }
+            if !mine.is_empty() && (b.any.is_empty() || mine[0].at < b.any[0].at) { next = .Some(mine.remove(0)?) } else if !b.any.is_empty() { next = .Some(b.any.remove(0)?) }
         } catch { std.NotFound => { next = .None } }
         b.own.insert(lane, move mine)
         if next is .None && !b.idle.contains(lane) { b.idle.push(lane) }
@@ -102,11 +109,19 @@ priv fn turn_of(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u
         shut.push(move job)
         return last
     }
-    let owner: u64 = lane_of(site, app, lane)
-    if owner != lane {
-        apps.Gate.leave(app)
-        passed(all, owner, move job)
-        return last
+    match lane_of(site, app, lane) {
+        .Some(owner) => {
+            if !job.homed { std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| { b.homes.insert(app.clone(), owner) }) }
+            if owner != lane {
+                apps.Gate.leave(app)
+                passed(all, owner, move job)
+                return last
+            }
+        },
+        // No longer native: any lane can run it again.
+        .None => if job.homed {
+            std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| { let _ = b.homes.remove(app) })
+        },
     }
     // A suspended call holds a mutex this request could ask for: it starts when that one is let go.
     if held_off(app, lane) {
@@ -141,9 +156,22 @@ pub layer Lanes(all: std.sync.Shared<std.sync.Mutex<Board>>): http.WorkerLane ne
         })
     }
     fn try_submit(_reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move _body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        let app: str = req.param(0) ?? ""
         let idle: Option<u64> = std.sync.Shared.with_mutex<Board, Option<u64>>(all, |mut b: Board| -> Option<u64> {
-            b.any.push(Job { conn, meta, req: move req })
             b.out += 1
+            b.arrived += 1
+            let at: u64 = b.arrived
+            if b.homes.lookup(app) is .Some(lane) {
+                let theirs: Vec<Job> = b.own.remove(lane) ?? Vec.new<Job>()
+                theirs.push(Job { conn, meta, req: move req, at, homed: true })
+                b.own.insert(lane, move theirs)
+                if !b.idle.contains(lane) { return .None }
+                let rest: Vec<u64> = Vec.new<u64>()
+                for one in b.idle { if one != lane { rest.push(one) } }
+                b.idle = move rest
+                return .Some(lane)
+            }
+            b.any.push(Job { conn, meta, req: move req, at, homed: false })
             let one: Option<u64> = try { .Some(b.idle.remove(0)?) } catch { std.NotFound => .None }
             one
         })
