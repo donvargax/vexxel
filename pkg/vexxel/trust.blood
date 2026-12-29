@@ -18,6 +18,7 @@ pub service TrustStore {
     fn add(certificate: str, name: str) -> Vec<Placed> fails { Refused }
 }
 
+@derive(Copy)
 pub enum System { Linux, MacOs, Windows }
 
 /// How one store is looked in, added to and, by a person, cleared. `made` makes a store that is

@@ -113,14 +113,12 @@ priv fn second(socket: std.os.Fd) -> std.os.Fd needs { apps.Descriptors } fails 
     std.os.from_raw(raw)
 }
 
-/// Which socket a descriptor of this process is, as Linux names it; empty when it is closed.
-priv fn socket_of(raw: i32) -> str needs { std.sys.Fs } {
-    try { std.sys.Fs.read_link("/proc/self/fd/$raw")? } catch { std.sys.IoError { .. } => "" }
-}
+/// Which socket a descriptor of this process is, as Linux names it; `.None` when it is closed.
+priv fn socket_of(raw: i32) -> Option<str> needs { std.sys.Fs } { try std.sys.Fs.read_link("/proc/self/fd/$raw") }
 
 /// A server on the shared socket with every certificate there is now, and the number of the socket
 /// of the one it takes over from, -1 when there was none.
-priv fn next_server(mut d: Doors) -> (Opening, i32) needs { apps.Descriptors, std.sys.Net } fails { std.sys.IoError, tls.ServerConfigError } {
+priv fn next_server(mut d: Doors) -> (Opening, i32) needs { apps.Descriptors } fails { std.sys.IoError, tls.ServerConfigError } {
     let .Some(socket) = d.socket else { fail std.sys.io(std.sys.IoKind.Invalid, "the HTTPS socket") }
     // An unknown name ends the handshake: no certificate is offered that a person could be asked
     // to accept. A client that sends no name gets the first certificate, `localhost`.
@@ -240,7 +238,7 @@ priv fn open_https(o: Options, data: str) -> HttpsDoor needs { apps.Descriptors,
 }
 
 /// A deploy's certificates and the server that has them; the number of the socket it takes over.
-priv fn add_app(mut d: Doors, app: str, domain: str) -> Option<(Opening, i32)> needs { apps.Descriptors, std.sys.Net, std.sys.Random } fails { std.sys.IoError, tls.CertWriteError, tls.ServerConfigError } {
+priv fn add_app(mut d: Doors, app: str, domain: str) -> Option<(Opening, i32)> needs { apps.Descriptors, std.sys.Random } fails { std.sys.IoError, tls.CertWriteError, tls.ServerConfigError } {
     if d.closed || d.socket is .None { return .None }
     let .Some(by) = d.signer else { return .None }
     let new: Vec<Leaf> = []
@@ -250,7 +248,10 @@ priv fn add_app(mut d: Doors, app: str, domain: str) -> Option<(Opening, i32)> n
         if !known { new.push(leaf(by, host)?) }
     }
     if new.is_empty() { return .None }
+    let before: u64 = d.leaves.len()
     for one in new { d.leaves.push(one.clone()) }
+    // A name counts as served only once a server has it: the next deploy tries again.
+    errdefer d.leaves.truncate(before)
     .Some(next_server(mut d)?)
 }
 
@@ -274,8 +275,8 @@ pub layer HttpsHostnames(all: std.sync.Shared<std.sync.Mutex<Doors>>, coming: st
             },
         }
         // The last server may take one more connection until it lets the socket go.
-        let ours: str = std.sync.Shared.with_mutex<Doors, str>(all, |mut d: Doors| -> str { match d.socket { .Some(s) => socket_of(s.borrow().raw_fd()), .None => "" } })
-        while before >= 0 && !ours.is_empty() && socket_of(before) == ours && !closing(all) { std.sys.Clock.sleep(std.time.millis(1)) }
+        let ours: Option<str> = std.sync.Shared.with_mutex<Doors, Option<str>>(all, |mut d: Doors| -> Option<str> { match d.socket { .Some(s) => socket_of(s.borrow().raw_fd()), .None => .None } })
+        while before >= 0 && ours is .Some(_) && socket_of(before) == ours && !closing(all) { std.sys.Clock.sleep(std.time.millis(1)) }
         named_at(app, domain, port)
     }
     fn authority() -> Option<Authority> {
