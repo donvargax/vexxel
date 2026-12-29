@@ -14,8 +14,8 @@
 
 Six requirements on native apps. They gate publication, not private merges.
 
-1. The server builds and serves an existing native Blood web app from source, in its own process,
-   with its HTTP handlers unchanged.
+1. The server builds an existing native Blood web app from source and serves it inside the server
+   process, with its HTTP handlers unchanged.
 2. The app has real SQL, an HTTP client and logging.
 3. A crash in app code retires that copy, a neighbour keeps answering, and the same version starts
    again with growing delays.
@@ -26,4 +26,4 @@ Six requirements on native apps. They gate publication, not private merges.
    waits.
 
 Until the scenario of point 6 passes, the README says a native app handles one request at a time
-and claims no overlap. Point 6 is not built.
+and claims no overlap.
