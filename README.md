@@ -467,8 +467,13 @@ running version keeps answering.
   names. `listen_on` gives any listener the app opens, for HTTP or not, a loopback port of the
   system's choosing, so nothing reaches one of another protocol.
   - Requests to an app run one after another, whatever its `max_conns` or worker count says. A
-    route planned for a worker goes to the app's `WorkerHandler` there and then; its worker
-    threads stay idle. A handler that calls its own app waits for itself.
+    handler that calls its own app waits for itself.
+  - While the app's worker pool is active (`WorkerLane.FromPool`), a route planned for a worker is
+    submitted to that pool, and its `WorkerHandler` runs on one of the pool's threads. The serving
+    thread, one of the server's shared four, is held until the answer is ready and checks for it
+    every 1 ms, an interval set by Vexxel's native adapter. The pool therefore adds no overlap.
+  - With no pool (`WorkerLane.None`), such a route goes to the app's `Exchange.handle` on the
+    serving thread, as in Blood's own server.
   - With `serve_on` and `BoundServer`, `on_tick` and the `Ticker` never run, the app's own signal
     watcher and `ServerHandle.reload` are not looked at, and `serve_on`'s options do nothing.
   - With `BoundServer`, event streams and upgrades answer 501. A pulled body is collected whole,
