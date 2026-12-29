@@ -646,7 +646,9 @@ browser's session can only read.
   A batch can arrive twice if an answer is lost. Nothing caps the spans an app opens.
 - Counters and fuel budgets start again when the server restarts.
 - Trace ids are seeded from the clock, so they can be guessed.
-- Deployments and the key-value store are plain files, written without syncing to disk.
+- Deployments and the key-value store are plain files. On Linux with Blood 0.0.25 we saw
+  `fsync` on temporary module and key-value files, then a rename and `fsync` on the directory.
+  These calls alone do not guarantee recovery after a power loss.
 - **A request to an app with a database costs about 12 ms**, against 0.5 ms without one (100
   rows, one busy Linux machine): the file is opened and closed for each request.
 - No transactions for an app: each call is one statement and commits by itself.
