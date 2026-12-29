@@ -112,3 +112,28 @@ pub fn separate_authority() needs { Driver } fails { bdd.Failed } {
     let got: Answer = Driver.send(true, false, "/control/authority", Vec.new<u8>())?
     if got.body.contains(old.split("\n")[1]) { fail bdd.Failed { msg: "the server offers the old authority" } }
 }
+
+/// @step a running server whose {word} door is at the port HTTPS would take
+pub fn a_door_at_the_https_port(door: str) needs { Driver, std.sys.Net } fails { bdd.Failed } {
+    let port: u64 = try { free_port()? } catch { std.sys.IoError { .. } => { fail bdd.Failed { msg: "no free port" } } }
+    Driver.keep("taken", "$port")
+    Driver.start_with(["--$door", "127.0.0.1:$port", "--https", "127.0.0.1:$port", "--https-fallback", "$port"])?
+}
+
+/// @step the {word} door is at that port
+pub fn door_is_there(door: str) needs { Driver } fails { bdd.Failed } {
+    let port: str = Driver.kept("taken")
+    let at: str = url_after(Driver.printed()?, door)?
+    bdd.expect_eq("$at ends in the port $port", at.ends_with(":$port"), true)?
+}
+
+/// @step the server is restarted without its domain
+pub fn restarted_without_domain() needs { Driver } fails { bdd.Failed } {
+    if !Driver.stops()? { fail bdd.Failed { msg: "the server did not stop" } }
+    Driver.start_with([])?
+}
+
+/// @step the server says to run vexxel trust again
+pub fn says_trust_again() needs { Driver } fails { bdd.Failed } {
+    bdd.expect_contains("what the server printed", Driver.printed()?, "run `vexxel trust` again")?
+}

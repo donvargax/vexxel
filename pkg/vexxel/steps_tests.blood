@@ -15,6 +15,9 @@ pub service Driver {
     /// How many authorities the browsers' store of this scenario's own home trusts.
     fn trusted() -> u64 fails { bdd.Failed }
     fn drop_authority() fails { bdd.Failed }
+    /// The names in the scenario's own home folder, sorted, and what a file there says.
+    fn home_names() -> Vec<str> fails { bdd.Failed }
+    fn home_text(name: str) -> str fails { bdd.Failed }
 }
 
 priv struct Seen { status: u64, said: str, out: u64, err: u64 }
@@ -85,6 +88,8 @@ pub layer InProcess: Driver needs { World, Door, Builder, TrustStore, std.sys.En
     fn answer_of(app: str) -> str fails { bdd.Failed } { World.served(app) }
     fn trusted() -> u64 fails { bdd.Failed } { World.trusted() }
     fn drop_authority() fails { bdd.Failed } { World.drop_authority() }
+    fn home_names() -> Vec<str> fails { bdd.Failed } { fail bdd.Failed { msg: "only the built program has a home folder" } }
+    fn home_text(_name: str) -> str fails { bdd.Failed } { fail bdd.Failed { msg: "only the built program has a home folder" } }
 }
 
 /// A `vexxeld` of the scenario's own, on ports the system picks.
@@ -190,7 +195,10 @@ pub fn trusted_in(home: str) -> u64 needs { std.sys.Fs, std.sys.Process } fails 
 pub layer Binary(move bin: str, move root: str, move public: str, move control: str): Driver needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let seen: std.sync.Shared<std.sync.Mutex<Seen>> = new_seen()
     fn file(name: str, text: str) fails { bdd.Failed } {
-        try { std.sys.write_text("$root/$name", text)? } catch { std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot write $name" } } }
+        try {
+            std.sys.Fs.make_dir_all("$root/home")?
+            std.sys.write_text("$root/$name", text)?
+        } catch { std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot write $name" } } }
     }
     fn folder(name: str, answer: str) fails { bdd.Failed } {
         write_guest("$root/$name", name, answer)?
@@ -223,6 +231,15 @@ pub layer Binary(move bin: str, move root: str, move public: str, move control: 
     fn answer_of(app: str) -> str fails { bdd.Failed } { get("$public/$app")? }
     fn trusted() -> u64 fails { bdd.Failed } { trusted_in("$root/home")? }
     fn drop_authority() fails { bdd.Failed } { fail bdd.Failed { msg: "only the fake server has no authority" } }
+    fn home_names() -> Vec<str> fails { bdd.Failed } {
+        let names: Vec<str> = []
+        try { for one in std.sys.Fs.list("$root/home")? { names.push(one.name.clone()) } } catch { std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot list the home folder" } } }
+        names.sort()
+        names
+    }
+    fn home_text(name: str) -> str fails { bdd.Failed } {
+        try { std.sys.Fs.read_text("$root/home/$name")? } catch { _ => { fail bdd.Failed { msg: "cannot read $name" } } }
+    }
 }
 
 pub fn built(variable: str) -> str needs { std.sys.Env } fails { bdd.Failed } {
@@ -294,3 +311,16 @@ pub fn store_trusts(count: u64) needs { Driver } fails { bdd.Failed } {
 
 /// @step the server has no authority for hostnames
 pub fn drops_authority() needs { Driver } fails { bdd.Failed } { Driver.drop_authority()? }
+
+priv const MINE: [str; 2] = [".vexxel-authority.pem", ".vexxel-trust-0"]
+
+/// @step the home folder has {string} and {string} that say {string}
+pub fn home_has(one: str, two: str, text: str) needs { Driver } fails { bdd.Failed } {
+    for name in [one.clone(), two.clone()] { Driver.file("home/$name", text)? }
+}
+
+/// @step the home folder has those files and nothing new but the store
+pub fn home_unchanged() needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("names in the home folder", std.text.join(Driver.home_names()?, " "), ".pki ${MINE[0]} ${MINE[1]}")?
+    for name in MINE { bdd.expect_eq("what $name says", Driver.home_text(name)?, "mine")? }
+}

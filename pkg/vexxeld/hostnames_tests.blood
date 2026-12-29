@@ -51,7 +51,7 @@ test "whoever has the authority's key can vouch for the hostnames and for nothin
 }
 
 @tag("smoke")
-test "the authority is kept, and replaced only when it is not good for a domain now wanted" {
+test "the authority is kept, and replaced when the names it is for are not the ones now wanted" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
         std.sys.Fs.make_dir_all("/data")?
         let (first, _) = signer("/data", "", 365)?
@@ -60,5 +60,7 @@ test "the authority is kept, and replaced only when it is not good for a domain 
         let (other, replaced) = signer("/data", "apps.test", 365)?
         assert replaced && other.issuer != first.issuer
         assert !takes(first, "web.apps.test")? && takes(other, "web.apps.test")?
+        let (back, narrowed) = signer("/data", "", 365)?
+        assert narrowed && !takes(back, "web.apps.test")? && takes(back, "web.localhost")?
     }
 }

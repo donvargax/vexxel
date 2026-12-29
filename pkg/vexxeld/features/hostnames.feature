@@ -81,3 +81,25 @@ Feature: Each app has the root of its own hostname over HTTPS
     Then the control door serves the certificate it had
     And the hostnames have an authority of their own
     And the hostname of "web" answers "/ana" with 200 "hi ana"
+
+  @ID-HOST-10 @only-binary
+  Scenario Outline: The hostnames leave the ports of the other doors to them
+    Given a running server whose <door> door is at the port HTTPS would take
+    When "hello" is deployed to "web"
+    Then the <door> door is at that port
+    And the hostnames are at another port, which the server printed
+    And the hostname of "web" answers "/ana" with 200 "hi ana"
+
+    Examples:
+      | door    |
+      | control |
+      | public  |
+
+  @ID-HOST-11 @only-binary
+  Scenario: A domain taken out of the configuration is taken out of the authority
+    Given a running server for the domain "apps.test"
+    When "hello" is deployed to "web"
+    And the server is restarted without its domain
+    Then the authority names "localhost"
+    And the server says to run vexxel trust again
+    And the hostname of "web" answers "/ana" with 200 "hi ana"

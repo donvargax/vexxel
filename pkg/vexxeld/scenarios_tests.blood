@@ -1644,6 +1644,134 @@ test "ID-HOST-09 A data folder from before hostnames keeps its certificate and g
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
+fn sc_id_host_10_r1(mut bdd_at: str) needs { Driver, std.sys.Net } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:87: a running server whose control door is at the port HTTPS would take"
+    a_door_at_the_https_port("control")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:88: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:89: the control door is at that port"
+    door_is_there("control")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:90: the hostnames are at another port, which the server printed"
+    at_another_port()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:91: the hostname of \"web\" answers \"/ana\" with 200 \"hi ana\""
+    hostname_answers("web", "/ana", 200, "hi ana")?
+}
+
+@tag("id-host-10", "only-binary", "id-host-10-r1", "binary")
+test "ID-HOST-10-r1 The hostnames leave the ports of the other doors to them [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_10_r1(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_10_r2(mut bdd_at: str) needs { Driver, std.sys.Net } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:87: a running server whose public door is at the port HTTPS would take"
+    a_door_at_the_https_port("public")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:88: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:89: the public door is at that port"
+    door_is_there("public")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:90: the hostnames are at another port, which the server printed"
+    at_another_port()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:91: the hostname of \"web\" answers \"/ana\" with 200 \"hi ana\""
+    hostname_answers("web", "/ana", 200, "hi ana")?
+}
+
+@tag("id-host-10", "only-binary", "id-host-10-r2", "binary")
+test "ID-HOST-10-r2 The hostnames leave the ports of the other doors to them [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_10_r2(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_11(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:100: a running server for the domain \"apps.test\""
+    a_server_for("apps.test")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:101: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:102: the server is restarted without its domain"
+    restarted_without_domain()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:103: the authority names \"localhost\""
+    authority_names("localhost")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:104: the server says to run vexxel trust again"
+    says_trust_again()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:105: the hostname of \"web\" answers \"/ana\" with 200 \"hi ana\""
+    hostname_answers("web", "/ana", 200, "hi ana")?
+}
+
+@tag("id-host-11", "only-binary", "binary")
+test "ID-HOST-11 A domain taken out of the configuration is taken out of the authority [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_11(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
 fn sc_id_limit_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/vexxeld/features/limits.feature:4: the app \"beta\" may run 2000000 instructions a request and 200000 a second"
     may_run("beta", 2000000, 200000)
