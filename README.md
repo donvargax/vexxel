@@ -584,6 +584,42 @@ browser's session can only read.
   request threads. Another process writing to the file is not held out.
 - The server has been exercised on Linux; macOS and Windows have not been tried.
 
+## Apps tested on Vexxel
+
+Tried on 28 December 2026 as [native apps](#native-apps), on pre-release builds on x86-64 Linux.
+Each app's source files were sent unchanged straight to the server's deploy endpoint, not through
+`vexxel deploy`, which picks a package's files itself. These are single trials of a few requests,
+not a promise that an app works.
+
+The apps are their authors' work, under their own licences, and are not part of this repository.
+We found no licence file in Notes Server or dag.blood. To fetch them all at the commits tried, into
+a new folder outside your checkout, without running any of them:
+
+```sh
+sh testdata/fetch-tested-apps.sh ../tested-apps
+```
+
+| App, at the commit tried | What answered | What failed, and what it needs |
+| --- | --- | --- |
+| [Notes Server](https://github.com/vladpopa2007-png/notes-server/tree/1e08163eb269aba06d6d217ee4f7a655e50c59ed) | `GET /notes` gave an empty list, `POST /notes` created a note and the next `GET` showed it. | Nothing failed, and it needed no change. It keeps notes in memory only. |
+| [Venna](https://github.com/turdutra/venna/tree/a3516a6f17c2ac645ac5ac0b24278ce2d00e6ece) | Deployed. Once configured, `GET /health` answered 200. Nothing else was tried. | Without settings it answers 503. It needs `API_TOKEN` (24 characters or more) in the server's environment, which every native app there can read. We also set `DATA_DIR` there to a writable folder. |
+| [Blood Hook](https://github.com/juanbeniteza/blood-hook/tree/92dd06502ea1a49845ffebaf60457c36f74599bc) | Deployed. `POST /echo` answered 200 with the body's size. | `POST /hook/test` and `GET /` answered 500, `database is locked`, so it does not store requests. The cause is not known. |
+| [BlooDB](https://github.com/heishi1HUMANITY/bloodb/tree/2af5db0310d50916903f7f48c4e7ed429ef6fcbc) | Deployed. No request succeeded. | `GET /health` answered 503: it prints its usage and ends, because it wants a `serve` argument and Vexxel passes none. It needs a changed start; none was tried. |
+| [dag.blood](https://github.com/calionauta/dag.blood/tree/afe342cd64e7d3fc28d0f2ee70d2c66d8b3f458c) | Nothing: the deploy was refused. Tried on an earlier build only. | It depends on a third-party Git package (datastar), which native builds do not support. It also serves with `serve_on_signals`, which Vexxel [does not host](#native-apps). |
+
+Two of Blood's own samples were tried too, both MIT licensed, Copyright (c) 2026 Anomaly:
+
+- [TodoBackend](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46/bench/everyday/todobackend):
+  the unchanged app answered all eight API calls (list, create, read, update and delete), under
+  `/APP/todos`. Its JSON links still pointed at `http://127.0.0.1:3000`, and its page did not work,
+  because its script asks for `/todos` without the app's name and gets 404. That led to our
+  adaptation of its paths and addresses in `examples/todobackend`; the results here are for the
+  original.
+- [LLM gateway](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46/examples/llm-gateway):
+  **only a probe of its handlers, with `main` replaced, outside the server.** The health check
+  answered 200, the two proxy routes returned what to forward, an unknown path 404 and a wrong
+  method 405. No upstream was contacted and nothing was streamed. It has not been deployed.
+
 ## Layout
 
 | Folder | What it is |
