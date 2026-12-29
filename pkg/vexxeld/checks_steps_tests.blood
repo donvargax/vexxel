@@ -23,7 +23,8 @@ priv fn checks_text(all: [Given]) -> str {
 }
 
 /// An app with something to check, on a worker pool of two that takes no third request. `/alive`
-/// and `/ready` are ordinary routes; `/pulse` is a worker one, and `/breath` one that takes a while.
+/// and `/ready` are ordinary routes; `/pulse` is a worker one, and `/breath` one that takes a while;
+/// `/seen` says whether five of each have ended.
 priv const NATIVE_CHECKED: str = r###"namespace demo.web
 
 // checked
@@ -42,6 +43,7 @@ pub layer Api(starts: u64, born: u64): http.Exchange needs { std.sys.Clock } {
         b.add(.Get, "/crash", 10)?
         b.add_with_plan(.Get, "/pulse", 6, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/breath", 11, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/seen", 12, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/hang", 7, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/long", 8, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/hold", 9, .Worker { max_bytes: .None })?
@@ -85,6 +87,8 @@ priv fn deep(n: u64, seed: [u8]) -> u64 {
 pub layer Worker: http.WorkerHandler needs { std.tasks.Tasks } {
     let hung: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let held: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    let pulses: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let breaths: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let said: str = "alive"
@@ -102,8 +106,13 @@ pub layer Worker: http.WorkerHandler needs { std.tasks.Tasks } {
             said = "held"
         } else if meta.route_id == 11u32 {
             nap(150)
+            let _ = breaths.fetch_add(1u64, .SeqCst)
+        } else if meta.route_id == 12u32 {
+            said = if breaths.load(.SeqCst) >= 5u64 && pulses.load(.SeqCst) >= 5u64 { "both ended often" } else { "not yet" }
         } else if hung.load(.SeqCst) == 1u64 {
             nap(3600000)
+        } else {
+            let _ = pulses.fetch_add(1u64, .SeqCst)
         }
         http.Outcome.Reply(http.Response.text(200u16, said))
     }
@@ -159,6 +168,19 @@ pub fn check_has(kind: str, app: str, field: str, value: u64) needs { Driver } {
 
 /// @step a native app to check is deployed to {string}
 pub fn native_checked(app: str) needs { Driver } fails { bdd.Failed } { deploys(app, native_module(NATIVE_PACKAGE, NATIVE_CHECKED))? }
+
+/// @step a native app to check with one worker is deployed to {string}
+pub fn native_one_worker(app: str) needs { Driver } fails { bdd.Failed } {
+    deploys(app, native_module(NATIVE_PACKAGE, NATIVE_CHECKED.replace("workers: 2, offload: http.OffloadOptions { max_in_flight: 2u64 }", "workers: 1, offload: http.OffloadOptions { max_in_flight: 1u64 }")))?
+}
+
+/// @step {string} answers {int} with {string} for {int} ms
+pub fn answers_for(path: str, status: u64, text: str, millis: u64) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    for _ in 0..millis / 50 {
+        let _ = checked_answer(path, status, text)?
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
 
 /// @step the caller is told to come back in {int} second
 pub fn told_to_come_back(seconds: u64) needs { Driver } fails { bdd.Failed } {

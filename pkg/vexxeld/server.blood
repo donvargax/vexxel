@@ -338,9 +338,12 @@ priv fn more(site: Site, op: str, body: [u8]) -> http.Response needs { Source, a
     http.Response.text(status, out)
 }
 
-priv fn control_act(site: Site, req_path: str, app: str, body: [u8]) -> http.Response needs { Source, apps.Runner, apps.Gate, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn control_act(site: Site, req_path: str, app: str, body: [u8]) -> http.Response needs { Source, apps.Runner, apps.Gate, Watch, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     try {
-        if req_path == "/metrics" { return http.Response.text(200, Stats.render()) }
+        if req_path == "/metrics" {
+            tell_all_ready(site)
+            return http.Response.text(200, Stats.render())
+        }
         if req_path == "/control/apps" { return list(site)? }
         if req_path.starts_with("/control/more/") { return more(site, req_path[14u64..req_path.len()], body)? }
         if req_path.ends_with("/deploy") { return deploy(site, app, body)? }

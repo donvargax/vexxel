@@ -606,11 +606,15 @@ deploy, a rollback to another version, a restart or a crash closes it until the 
 - A check that cannot begin, or go on, because a request of the app holds the thread, or waits
   with a lock, is busy. So is one that a full worker pool turned away while the app had requests in
   progress. Busy is neither a pass nor a failure.
+- An app gets one check at a time. The next waits for it, for at most its `timeout_ms` of the app's
+  time, so checks do not keep each other out.
 - Only `failures` in a row count.
 
 So an app with every worker in a long request is not restarted. A check that needs what those
 requests have used up, such as a connection from the app's own pool, does fail: give it a path that
-needs nothing of the kind.
+needs nothing of the kind. A check on a [worker route](#requests-that-wait) takes a worker as any
+request does: in an app with one worker and no room to queue, a caller of a worker route who comes
+during a check gets the pool's 503. A check on an ordinary route takes none.
 
 From outside, a long request and one that never ends look the same. `stuck_after_ms` says how long
 is too long: the app is restarted once its own requests have kept the liveness check out for that
@@ -822,7 +826,8 @@ scraped, so the collector needs no key.
 An app with [checks](#checks) has more of them: `vexxel_liveness_failures_total`,
 `vexxel_readiness_failures_total` and `vexxel_startup_failures_total`; `vexxel_checks_busy_total`,
 the checks that were kept waiting; `vexxel_restarts_total`; `vexxel_withheld_total`, the requests
-answered 503 because it was not ready; and `vexxel_ready`, 1 while it takes traffic. Its log says when a
+answered 503 because it was not ready; and `vexxel_ready`, 1 while it takes traffic and 0
+while it is not ready or waits to restart. Its log says when a
 check first fails (`readiness check failed: exit code 1`), when it has failed as often as it may,
 when the app stops or starts taking traffic (`ready for traffic`), and why it was restarted. The
 checks themselves are in no trace and in no count of requests.

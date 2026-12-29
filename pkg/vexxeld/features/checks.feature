@@ -49,9 +49,12 @@ Feature: An app with checks is sent traffic when it is ready and restarted when 
     When "hello" is deployed to "alpha"
     And a native app to check is deployed to "web"
     Then "/web/starts" answers 200 with "started 1 times"
+    And the server counts 1 "vexxel_ready" for "web"
     And "/web/jam" answers 200 with "jammed"
     And "/alpha/bo" keeps answering "hi bo" until "/web/starts" answers 503 with "the app failed its liveness check; it restarts in"
+    And the server counts 0 "vexxel_ready" for "web"
     And "/alpha/bo" keeps answering "hi bo" until "/web/starts" answers 200 with "started 2 times"
+    And the server counts 1 "vexxel_ready" for "web"
     And the server counts 1 "vexxel_restarts_total" for "web"
     And the server counts at least 3 "vexxel_liveness_failures_total" for "web"
 
@@ -83,7 +86,9 @@ Feature: An app with checks is sent traffic when it is ready and restarted when 
     Then "/web/starts" answers 200 with "started 1 times"
     And "/web/hang" answers 200 with "hung"
     And "/alpha/bo" keeps answering "hi bo" until "/web/starts" answers 503 with "the app failed its liveness check; it restarts in"
+    And the server counts 0 "vexxel_ready" for "web"
     And "/alpha/bo" keeps answering "hi bo" until "/web/starts" answers 200 with "started 2 times"
+    And the server counts 1 "vexxel_ready" for "web"
     And the server has not been started again
 
   @ID-CHECK-07 @only-binary @linux @native-compiler
@@ -151,6 +156,7 @@ Feature: An app with checks is sent traffic when it is ready and restarted when 
     Then "/web/starts" comes to answer 200 with "started 1 times"
     And "/web/crash" answers 503 with "the app crashed"
     And "/web/early" answers 503 with "web is restarting: the app crashed"
+    And the server counts 0 "vexxel_ready" for "web"
     And "/web/early" comes to answer 200 with "0 early"
     And "/web/starts" answers 200 with "started 2 times"
 
@@ -164,3 +170,33 @@ Feature: An app with checks is sent traffic when it is ready and restarted when 
     Then "/web/starts" answers 200 with "started 1 times"
     And 2 requests at once for "/web/long" are all answered "the app's workers stayed full while its liveness check waited"
     And "/web/starts" comes to answer 200 with "started 2 times"
+
+  @ID-CHECK-15 @only-binary @linux @native-compiler
+  Scenario: The checks of a native app with one worker do not keep each other out
+    Given "web" has a "liveness" check at "/breath" every 100 ms
+    And "web" has a "readiness" check at "/pulse" every 100 ms
+    And a running server
+    When a native app to check with one worker is deployed to "web"
+    Then "/web/starts" comes to answer 200 with "started 1 times"
+    And "/web/starts" answers 200 with "started 1 times" for 3000 ms
+    And "/web/seen" comes to answer 200 with "both ended often"
+    And the server counts 0 "vexxel_readiness_failures_total" for "web"
+    And the server counts 0 "vexxel_liveness_failures_total" for "web"
+    And the server counts 0 "vexxel_restarts_total" for "web"
+
+  @ID-CHECK-16 @only-binary @linux @native-compiler
+  Scenario: A native app whose only worker hangs is started again
+    Given "web" has a "liveness" check at "/pulse" every 200 ms
+    And the "liveness" check of "web" has "timeout_ms" 300
+    And the "liveness" check of "web" has "restart_ms" 3000
+    And "web" has a "readiness" check at "/breath" every 200 ms
+    And a running server
+    When "hello" is deployed to "alpha"
+    And a native app to check with one worker is deployed to "web"
+    Then "/web/starts" comes to answer 200 with "started 1 times"
+    And "/web/hang" comes to answer 200 with "hung"
+    And "/alpha/bo" keeps answering "hi bo" until "/web/starts" answers 503 with "web is restarting: the app failed its liveness check"
+    And the server counts 0 "vexxel_ready" for "web"
+    And "/alpha/bo" keeps answering "hi bo" until "/web/starts" answers 200 with "started 2 times"
+    And the server counts 1 "vexxel_ready" for "web"
+    And the server counts 1 "vexxel_restarts_total" for "web"

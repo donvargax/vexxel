@@ -336,15 +336,21 @@ fn sc_id_check_04(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.F
     native_checked("web")?
     bdd_at = "pkg/vexxeld/features/checks.feature:51: \"/web/starts\" answers 200 with \"started 1 times\""
     answers("/web/starts", 200, "started 1 times")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:52: \"/web/jam\" answers 200 with \"jammed\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:52: the server counts 1 \"vexxel_ready\" for \"web\""
+    server_counts(1, "vexxel_ready", "web")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:53: \"/web/jam\" answers 200 with \"jammed\""
     answers("/web/jam", 200, "jammed")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:53: \"/alpha/bo\" keeps answering \"hi bo\" until \"/web/starts\" answers 503 with \"the app failed its liveness check; it restarts in\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:54: \"/alpha/bo\" keeps answering \"hi bo\" until \"/web/starts\" answers 503 with \"the app failed its liveness check; it restarts in\""
     keeps_answering("/alpha/bo", "hi bo", "/web/starts", 503, "the app failed its liveness check; it restarts in")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:54: \"/alpha/bo\" keeps answering \"hi bo\" until \"/web/starts\" answers 200 with \"started 2 times\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:55: the server counts 0 \"vexxel_ready\" for \"web\""
+    server_counts(0, "vexxel_ready", "web")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:56: \"/alpha/bo\" keeps answering \"hi bo\" until \"/web/starts\" answers 200 with \"started 2 times\""
     keeps_answering("/alpha/bo", "hi bo", "/web/starts", 200, "started 2 times")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:55: the server counts 1 \"vexxel_restarts_total\" for \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:57: the server counts 1 \"vexxel_ready\" for \"web\""
+    server_counts(1, "vexxel_ready", "web")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:58: the server counts 1 \"vexxel_restarts_total\" for \"web\""
     server_counts(1, "vexxel_restarts_total", "web")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:56: the server counts at least 3 \"vexxel_liveness_failures_total\" for \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:59: the server counts at least 3 \"vexxel_liveness_failures_total\" for \"web\""
     server_counts_at_least(3, "vexxel_liveness_failures_total", "web")?
 }
 
@@ -412,33 +418,33 @@ test "ID-CHECK-04 A native app that fails its liveness check is started again af
 }
 
 fn sc_id_check_05(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/checks.feature:60: \"web\" has a \"readiness\" check at \"/ready\" every 1000 ms"
+    bdd_at = "pkg/vexxeld/features/checks.feature:63: \"web\" has a \"readiness\" check at \"/ready\" every 1000 ms"
     is_checked("web", "readiness", "/ready", 1000)
-    bdd_at = "pkg/vexxeld/features/checks.feature:61: \"beta\" has a \"liveness\" check at \"/alive\" every 100 ms"
+    bdd_at = "pkg/vexxeld/features/checks.feature:64: \"beta\" has a \"liveness\" check at \"/alive\" every 100 ms"
     is_checked("beta", "liveness", "/alive", 100)
-    bdd_at = "pkg/vexxeld/features/checks.feature:62: a running server with a collector"
+    bdd_at = "pkg/vexxeld/features/checks.feature:65: a running server with a collector"
     a_server_with_collector()?
-    bdd_at = "pkg/vexxeld/features/checks.feature:63: \"warming\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:66: \"warming\" is deployed to \"web\""
     deployed_to("warming", "web")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:64: \"warming\" is deployed to \"beta\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:67: \"warming\" is deployed to \"beta\""
     deployed_to("warming", "beta")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:65: the page \"/\" comes to say \"Not ready\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:68: the page \"/\" comes to say \"Not ready\""
     page_comes_to_say("/", "Not ready")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:66: the page \"/\" comes to say \"Failing\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:69: the page \"/\" comes to say \"Failing\""
     page_comes_to_say("/", "Failing")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:67: the page \"/api/apps\" comes to say '\"health\":\"failing\"'"
+    bdd_at = "pkg/vexxeld/features/checks.feature:70: the page \"/api/apps\" comes to say '\"health\":\"failing\"'"
     page_comes_to_say("/api/apps", "\"health\":\"failing\"")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:68: the page \"/apps/beta\" comes to say \"exit code 1\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:71: the page \"/apps/beta\" comes to say \"exit code 1\""
     page_comes_to_say("/apps/beta", "exit code 1")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:69: the page \"/\" comes to say \"beta liveness check failed\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:72: the page \"/\" comes to say \"beta liveness check failed\""
     page_comes_to_say("/", "beta liveness check failed")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:70: the page \"/apps/web\" comes to say \"passed: status 200\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:73: the page \"/apps/web\" comes to say \"passed: status 200\""
     page_comes_to_say("/apps/web", "passed: status 200")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:71: the collector has a log \"readiness check failed: exit code 1\" from \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:74: the collector has a log \"readiness check failed: exit code 1\" from \"web\""
     has_log("readiness check failed: exit code 1", "web")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:72: the collector has a log \"liveness check failed 3 times in a row: exit code 1\" from \"beta\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:75: the collector has a log \"liveness check failed 3 times in a row: exit code 1\" from \"beta\""
     has_log("liveness check failed 3 times in a row: exit code 1", "beta")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:73: the collector has a log \"ready for traffic\" from \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:76: the collector has a log \"ready for traffic\" from \"web\""
     has_log("ready for traffic", "web")?
 }
 
@@ -506,27 +512,31 @@ test "ID-CHECK-05 The dashboard and the telemetry say when a check fails [binary
 }
 
 fn sc_id_check_06(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/checks.feature:77: \"web\" has a \"liveness\" check at \"/pulse\" every 100 ms"
+    bdd_at = "pkg/vexxeld/features/checks.feature:80: \"web\" has a \"liveness\" check at \"/pulse\" every 100 ms"
     is_checked("web", "liveness", "/pulse", 100)
-    bdd_at = "pkg/vexxeld/features/checks.feature:78: the \"liveness\" check of \"web\" has \"timeout_ms\" 300"
+    bdd_at = "pkg/vexxeld/features/checks.feature:81: the \"liveness\" check of \"web\" has \"timeout_ms\" 300"
     check_has("liveness", "web", "timeout_ms", 300)
-    bdd_at = "pkg/vexxeld/features/checks.feature:79: the \"liveness\" check of \"web\" has \"restart_ms\" 1500"
+    bdd_at = "pkg/vexxeld/features/checks.feature:82: the \"liveness\" check of \"web\" has \"restart_ms\" 1500"
     check_has("liveness", "web", "restart_ms", 1500)
-    bdd_at = "pkg/vexxeld/features/checks.feature:80: a running server"
+    bdd_at = "pkg/vexxeld/features/checks.feature:83: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/checks.feature:81: \"hello\" is deployed to \"alpha\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:84: \"hello\" is deployed to \"alpha\""
     deployed_to("hello", "alpha")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:82: a native app to check is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:85: a native app to check is deployed to \"web\""
     native_checked("web")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:83: \"/web/starts\" answers 200 with \"started 1 times\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:86: \"/web/starts\" answers 200 with \"started 1 times\""
     answers("/web/starts", 200, "started 1 times")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:84: \"/web/hang\" answers 200 with \"hung\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:87: \"/web/hang\" answers 200 with \"hung\""
     answers("/web/hang", 200, "hung")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:85: \"/alpha/bo\" keeps answering \"hi bo\" until \"/web/starts\" answers 503 with \"the app failed its liveness check; it restarts in\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:88: \"/alpha/bo\" keeps answering \"hi bo\" until \"/web/starts\" answers 503 with \"the app failed its liveness check; it restarts in\""
     keeps_answering("/alpha/bo", "hi bo", "/web/starts", 503, "the app failed its liveness check; it restarts in")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:86: \"/alpha/bo\" keeps answering \"hi bo\" until \"/web/starts\" answers 200 with \"started 2 times\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:89: the server counts 0 \"vexxel_ready\" for \"web\""
+    server_counts(0, "vexxel_ready", "web")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:90: \"/alpha/bo\" keeps answering \"hi bo\" until \"/web/starts\" answers 200 with \"started 2 times\""
     keeps_answering("/alpha/bo", "hi bo", "/web/starts", 200, "started 2 times")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:87: the server has not been started again"
+    bdd_at = "pkg/vexxeld/features/checks.feature:91: the server counts 1 \"vexxel_ready\" for \"web\""
+    server_counts(1, "vexxel_ready", "web")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:92: the server has not been started again"
     not_restarted()?
 }
 
@@ -560,25 +570,25 @@ test "ID-CHECK-06 A native app whose liveness check stops answering is started a
 }
 
 fn sc_id_check_07(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/checks.feature:91: \"web\" has a \"liveness\" check at \"/pulse\" every 100 ms"
+    bdd_at = "pkg/vexxeld/features/checks.feature:96: \"web\" has a \"liveness\" check at \"/pulse\" every 100 ms"
     is_checked("web", "liveness", "/pulse", 100)
-    bdd_at = "pkg/vexxeld/features/checks.feature:92: the \"liveness\" check of \"web\" has \"timeout_ms\" 200"
+    bdd_at = "pkg/vexxeld/features/checks.feature:97: the \"liveness\" check of \"web\" has \"timeout_ms\" 200"
     check_has("liveness", "web", "timeout_ms", 200)
-    bdd_at = "pkg/vexxeld/features/checks.feature:93: the \"liveness\" check of \"web\" has \"failures\" 1"
+    bdd_at = "pkg/vexxeld/features/checks.feature:98: the \"liveness\" check of \"web\" has \"failures\" 1"
     check_has("liveness", "web", "failures", 1)
-    bdd_at = "pkg/vexxeld/features/checks.feature:94: a running server"
+    bdd_at = "pkg/vexxeld/features/checks.feature:99: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/checks.feature:95: a native app to check is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:100: a native app to check is deployed to \"web\""
     native_checked("web")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:96: \"/web/pulse\" answers 200 with \"alive\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:101: \"/web/pulse\" answers 200 with \"alive\""
     answers("/web/pulse", 200, "alive")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:97: 2 requests at once for \"/web/long\" are all answered \"long done\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:102: 2 requests at once for \"/web/long\" are all answered \"long done\""
     all_answered(2, "/web/long", "long done")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:98: the server counts at least 5 \"vexxel_checks_busy_total\" for \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:103: the server counts at least 5 \"vexxel_checks_busy_total\" for \"web\""
     server_counts_at_least(5, "vexxel_checks_busy_total", "web")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:99: the server counts 0 \"vexxel_liveness_failures_total\" for \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:104: the server counts 0 \"vexxel_liveness_failures_total\" for \"web\""
     server_counts(0, "vexxel_liveness_failures_total", "web")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:100: \"/web/starts\" answers 200 with \"started 1 times\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:105: \"/web/starts\" answers 200 with \"started 1 times\""
     answers("/web/starts", 200, "started 1 times")?
 }
 
@@ -612,23 +622,23 @@ test "ID-CHECK-07 A busy native app with every worker serving a long request is 
 }
 
 fn sc_id_check_08(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/checks.feature:104: \"web\" has a \"liveness\" check at \"/breath\" every 100 ms"
+    bdd_at = "pkg/vexxeld/features/checks.feature:109: \"web\" has a \"liveness\" check at \"/breath\" every 100 ms"
     is_checked("web", "liveness", "/breath", 100)
-    bdd_at = "pkg/vexxeld/features/checks.feature:105: the \"liveness\" check of \"web\" has \"timeout_ms\" 500"
+    bdd_at = "pkg/vexxeld/features/checks.feature:110: the \"liveness\" check of \"web\" has \"timeout_ms\" 500"
     check_has("liveness", "web", "timeout_ms", 500)
-    bdd_at = "pkg/vexxeld/features/checks.feature:106: the \"liveness\" check of \"web\" has \"failures\" 1"
+    bdd_at = "pkg/vexxeld/features/checks.feature:111: the \"liveness\" check of \"web\" has \"failures\" 1"
     check_has("liveness", "web", "failures", 1)
-    bdd_at = "pkg/vexxeld/features/checks.feature:107: a running server"
+    bdd_at = "pkg/vexxeld/features/checks.feature:112: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/checks.feature:108: a native app to check is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:113: a native app to check is deployed to \"web\""
     native_checked("web")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:109: 1 requests at once for \"/web/spin\" are all answered \"spun\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:114: 1 requests at once for \"/web/spin\" are all answered \"spun\""
     all_answered(1, "/web/spin", "spun")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:110: 1 requests at once for \"/web/hold\" are all answered \"held\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:115: 1 requests at once for \"/web/hold\" are all answered \"held\""
     all_answered(1, "/web/hold", "held")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:111: the server counts 0 \"vexxel_liveness_failures_total\" for \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:116: the server counts 0 \"vexxel_liveness_failures_total\" for \"web\""
     server_counts(0, "vexxel_liveness_failures_total", "web")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:112: \"/web/starts\" answers 200 with \"started 1 times\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:117: \"/web/starts\" answers 200 with \"started 1 times\""
     answers("/web/starts", 200, "started 1 times")?
 }
 
@@ -662,21 +672,21 @@ test "ID-CHECK-08 A native app that holds its thread or a lock for a long reques
 }
 
 fn sc_id_check_09(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/checks.feature:116: \"web\" has a \"liveness\" check at \"/pulse\" every 100 ms"
+    bdd_at = "pkg/vexxeld/features/checks.feature:121: \"web\" has a \"liveness\" check at \"/pulse\" every 100 ms"
     is_checked("web", "liveness", "/pulse", 100)
-    bdd_at = "pkg/vexxeld/features/checks.feature:117: the \"liveness\" check of \"web\" has \"stuck_after_ms\" 500"
+    bdd_at = "pkg/vexxeld/features/checks.feature:122: the \"liveness\" check of \"web\" has \"stuck_after_ms\" 500"
     check_has("liveness", "web", "stuck_after_ms", 500)
-    bdd_at = "pkg/vexxeld/features/checks.feature:118: the \"liveness\" check of \"web\" has \"restart_ms\" 1000"
+    bdd_at = "pkg/vexxeld/features/checks.feature:123: the \"liveness\" check of \"web\" has \"restart_ms\" 1000"
     check_has("liveness", "web", "restart_ms", 1000)
-    bdd_at = "pkg/vexxeld/features/checks.feature:119: a running server"
+    bdd_at = "pkg/vexxeld/features/checks.feature:124: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/checks.feature:120: a native app to check is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:125: a native app to check is deployed to \"web\""
     native_checked("web")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:121: \"/web/starts\" answers 200 with \"started 1 times\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:126: \"/web/starts\" answers 200 with \"started 1 times\""
     answers("/web/starts", 200, "started 1 times")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:122: 1 requests at once for \"/web/hold\" are all answered \"the app held a lock its liveness check waited for\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:127: 1 requests at once for \"/web/hold\" are all answered \"the app held a lock its liveness check waited for\""
     all_answered(1, "/web/hold", "the app held a lock its liveness check waited for")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:123: \"/web/starts\" comes to answer 200 with \"started 2 times\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:128: \"/web/starts\" comes to answer 200 with \"started 2 times\""
     comes_to_answer("/web/starts", 200, "started 2 times")?
 }
 
@@ -710,19 +720,19 @@ test "ID-CHECK-09 An operator who says how long a lock may keep the check out ha
 }
 
 fn sc_id_check_10(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/checks.feature:127: \"web\" has a \"startup\" check at \"/alive\" every 200 ms"
+    bdd_at = "pkg/vexxeld/features/checks.feature:132: \"web\" has a \"startup\" check at \"/alive\" every 200 ms"
     is_checked("web", "startup", "/alive", 200)
-    bdd_at = "pkg/vexxeld/features/checks.feature:128: \"web\" has a \"readiness\" check at \"/ready\" every 200 ms"
+    bdd_at = "pkg/vexxeld/features/checks.feature:133: \"web\" has a \"readiness\" check at \"/ready\" every 200 ms"
     is_checked("web", "readiness", "/ready", 200)
-    bdd_at = "pkg/vexxeld/features/checks.feature:129: a running server"
+    bdd_at = "pkg/vexxeld/features/checks.feature:134: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/checks.feature:130: a native app to check is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:135: a native app to check is deployed to \"web\""
     native_checked("web")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:131: \"/web/early\" answers 503 with \"app.not-ready\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:136: \"/web/early\" answers 503 with \"app.not-ready\""
     answers("/web/early", 503, "app.not-ready")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:132: \"/web/early\" comes to answer 200 with \"0 early\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:137: \"/web/early\" comes to answer 200 with \"0 early\""
     comes_to_answer("/web/early", 200, "0 early")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:133: the server counts 0 \"vexxel_restarts_total\" for \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:138: the server counts 0 \"vexxel_restarts_total\" for \"web\""
     server_counts(0, "vexxel_restarts_total", "web")?
 }
 
@@ -756,21 +766,21 @@ test "ID-CHECK-10 A native app that is slow to start gets no traffic until its s
 }
 
 fn sc_id_check_11(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/checks.feature:137: \"web\" has a \"readiness\" check at \"/pulse\" every 100 ms"
+    bdd_at = "pkg/vexxeld/features/checks.feature:142: \"web\" has a \"readiness\" check at \"/pulse\" every 100 ms"
     is_checked("web", "readiness", "/pulse", 100)
-    bdd_at = "pkg/vexxeld/features/checks.feature:138: the \"readiness\" check of \"web\" has \"timeout_ms\" 300"
+    bdd_at = "pkg/vexxeld/features/checks.feature:143: the \"readiness\" check of \"web\" has \"timeout_ms\" 300"
     check_has("readiness", "web", "timeout_ms", 300)
-    bdd_at = "pkg/vexxeld/features/checks.feature:139: a running server"
+    bdd_at = "pkg/vexxeld/features/checks.feature:144: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/checks.feature:140: a native app to check is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:145: a native app to check is deployed to \"web\""
     native_checked("web")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:141: \"/web/hang\" comes to answer 200 with \"hung\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:146: \"/web/hang\" comes to answer 200 with \"hung\""
     comes_to_answer("/web/hang", 200, "hung")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:142: \"/web/early\" comes to answer 503 with \"app.not-ready\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:147: \"/web/early\" comes to answer 503 with \"app.not-ready\""
     comes_to_answer("/web/early", 503, "app.not-ready")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:143: \"warming\" is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:148: \"warming\" is deployed to \"web\""
     deployed_to("warming", "web")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:144: \"/web/ana\" comes to answer 503 with \"its readiness check has not passed yet\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:149: \"/web/ana\" comes to answer 503 with \"its readiness check has not passed yet\""
     comes_to_answer("/web/ana", 503, "its readiness check has not passed yet")?
 }
 
@@ -804,21 +814,23 @@ test "ID-CHECK-11 A check that never ends does not hold up the next deploy [bina
 }
 
 fn sc_id_check_12(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/checks.feature:148: \"web\" has a \"readiness\" check at \"/ready\" every 200 ms"
+    bdd_at = "pkg/vexxeld/features/checks.feature:153: \"web\" has a \"readiness\" check at \"/ready\" every 200 ms"
     is_checked("web", "readiness", "/ready", 200)
-    bdd_at = "pkg/vexxeld/features/checks.feature:149: a running server"
+    bdd_at = "pkg/vexxeld/features/checks.feature:154: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/checks.feature:150: a native app to check is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:155: a native app to check is deployed to \"web\""
     native_checked("web")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:151: \"/web/starts\" comes to answer 200 with \"started 1 times\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:156: \"/web/starts\" comes to answer 200 with \"started 1 times\""
     comes_to_answer("/web/starts", 200, "started 1 times")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:152: \"/web/crash\" answers 503 with \"the app crashed\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:157: \"/web/crash\" answers 503 with \"the app crashed\""
     answers("/web/crash", 503, "the app crashed")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:153: \"/web/early\" answers 503 with \"web is restarting: the app crashed\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:158: \"/web/early\" answers 503 with \"web is restarting: the app crashed\""
     answers("/web/early", 503, "web is restarting: the app crashed")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:154: \"/web/early\" comes to answer 200 with \"0 early\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:159: the server counts 0 \"vexxel_ready\" for \"web\""
+    server_counts(0, "vexxel_ready", "web")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:160: \"/web/early\" comes to answer 200 with \"0 early\""
     comes_to_answer("/web/early", 200, "0 early")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:155: \"/web/starts\" answers 200 with \"started 2 times\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:161: \"/web/starts\" answers 200 with \"started 2 times\""
     answers("/web/starts", 200, "started 2 times")?
 }
 
@@ -852,21 +864,21 @@ test "ID-CHECK-12 A ready native app that crashes gets no traffic until its next
 }
 
 fn sc_id_check_13(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
-    bdd_at = "pkg/vexxeld/features/checks.feature:159: \"web\" has a \"liveness\" check at \"/pulse\" every 100 ms"
+    bdd_at = "pkg/vexxeld/features/checks.feature:165: \"web\" has a \"liveness\" check at \"/pulse\" every 100 ms"
     is_checked("web", "liveness", "/pulse", 100)
-    bdd_at = "pkg/vexxeld/features/checks.feature:160: the \"liveness\" check of \"web\" has \"stuck_after_ms\" 500"
+    bdd_at = "pkg/vexxeld/features/checks.feature:166: the \"liveness\" check of \"web\" has \"stuck_after_ms\" 500"
     check_has("liveness", "web", "stuck_after_ms", 500)
-    bdd_at = "pkg/vexxeld/features/checks.feature:161: the \"liveness\" check of \"web\" has \"restart_ms\" 1000"
+    bdd_at = "pkg/vexxeld/features/checks.feature:167: the \"liveness\" check of \"web\" has \"restart_ms\" 1000"
     check_has("liveness", "web", "restart_ms", 1000)
-    bdd_at = "pkg/vexxeld/features/checks.feature:162: a running server"
+    bdd_at = "pkg/vexxeld/features/checks.feature:168: a running server"
     a_server()?
-    bdd_at = "pkg/vexxeld/features/checks.feature:163: a native app to check is deployed to \"web\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:169: a native app to check is deployed to \"web\""
     native_checked("web")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:164: \"/web/starts\" answers 200 with \"started 1 times\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:170: \"/web/starts\" answers 200 with \"started 1 times\""
     answers("/web/starts", 200, "started 1 times")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:165: 2 requests at once for \"/web/long\" are all answered \"the app's workers stayed full while its liveness check waited\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:171: 2 requests at once for \"/web/long\" are all answered \"the app's workers stayed full while its liveness check waited\""
     all_answered(2, "/web/long", "the app's workers stayed full while its liveness check waited")?
-    bdd_at = "pkg/vexxeld/features/checks.feature:166: \"/web/starts\" comes to answer 200 with \"started 2 times\""
+    bdd_at = "pkg/vexxeld/features/checks.feature:172: \"/web/starts\" comes to answer 200 with \"started 2 times\""
     comes_to_answer("/web/starts", 200, "started 2 times")?
 }
 
@@ -888,6 +900,118 @@ test "ID-CHECK-13 An app whose worker pool stays full for longer than the operat
                 if false { let _ = main() }
                 let bdd_at: str = ""
                 try { sc_id_check_13(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_check_15(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/checks.feature:176: \"web\" has a \"liveness\" check at \"/breath\" every 100 ms"
+    is_checked("web", "liveness", "/breath", 100)
+    bdd_at = "pkg/vexxeld/features/checks.feature:177: \"web\" has a \"readiness\" check at \"/pulse\" every 100 ms"
+    is_checked("web", "readiness", "/pulse", 100)
+    bdd_at = "pkg/vexxeld/features/checks.feature:178: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/checks.feature:179: a native app to check with one worker is deployed to \"web\""
+    native_one_worker("web")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:180: \"/web/starts\" comes to answer 200 with \"started 1 times\""
+    comes_to_answer("/web/starts", 200, "started 1 times")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:181: \"/web/starts\" answers 200 with \"started 1 times\" for 3000 ms"
+    answers_for("/web/starts", 200, "started 1 times", 3000)?
+    bdd_at = "pkg/vexxeld/features/checks.feature:182: \"/web/seen\" comes to answer 200 with \"both ended often\""
+    comes_to_answer("/web/seen", 200, "both ended often")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:183: the server counts 0 \"vexxel_readiness_failures_total\" for \"web\""
+    server_counts(0, "vexxel_readiness_failures_total", "web")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:184: the server counts 0 \"vexxel_liveness_failures_total\" for \"web\""
+    server_counts(0, "vexxel_liveness_failures_total", "web")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:185: the server counts 0 \"vexxel_restarts_total\" for \"web\""
+    server_counts(0, "vexxel_restarts_total", "web")?
+}
+
+@tag("id-check-15", "only-binary", "linux", "native-compiler", "binary")
+test "ID-CHECK-15 The checks of a native app with one worker do not keep each other out [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_check_15(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_check_16(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/checks.feature:189: \"web\" has a \"liveness\" check at \"/pulse\" every 200 ms"
+    is_checked("web", "liveness", "/pulse", 200)
+    bdd_at = "pkg/vexxeld/features/checks.feature:190: the \"liveness\" check of \"web\" has \"timeout_ms\" 300"
+    check_has("liveness", "web", "timeout_ms", 300)
+    bdd_at = "pkg/vexxeld/features/checks.feature:191: the \"liveness\" check of \"web\" has \"restart_ms\" 3000"
+    check_has("liveness", "web", "restart_ms", 3000)
+    bdd_at = "pkg/vexxeld/features/checks.feature:192: \"web\" has a \"readiness\" check at \"/breath\" every 200 ms"
+    is_checked("web", "readiness", "/breath", 200)
+    bdd_at = "pkg/vexxeld/features/checks.feature:193: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/checks.feature:194: \"hello\" is deployed to \"alpha\""
+    deployed_to("hello", "alpha")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:195: a native app to check with one worker is deployed to \"web\""
+    native_one_worker("web")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:196: \"/web/starts\" comes to answer 200 with \"started 1 times\""
+    comes_to_answer("/web/starts", 200, "started 1 times")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:197: \"/web/hang\" comes to answer 200 with \"hung\""
+    comes_to_answer("/web/hang", 200, "hung")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:198: \"/alpha/bo\" keeps answering \"hi bo\" until \"/web/starts\" answers 503 with \"web is restarting: the app failed its liveness check\""
+    keeps_answering("/alpha/bo", "hi bo", "/web/starts", 503, "web is restarting: the app failed its liveness check")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:199: the server counts 0 \"vexxel_ready\" for \"web\""
+    server_counts(0, "vexxel_ready", "web")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:200: \"/alpha/bo\" keeps answering \"hi bo\" until \"/web/starts\" answers 200 with \"started 2 times\""
+    keeps_answering("/alpha/bo", "hi bo", "/web/starts", 200, "started 2 times")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:201: the server counts 1 \"vexxel_ready\" for \"web\""
+    server_counts(1, "vexxel_ready", "web")?
+    bdd_at = "pkg/vexxeld/features/checks.feature:202: the server counts 1 \"vexxel_restarts_total\" for \"web\""
+    server_counts(1, "vexxel_restarts_total", "web")?
+}
+
+@tag("id-check-16", "only-binary", "linux", "native-compiler", "binary")
+test "ID-CHECK-16 A native app whose only worker hangs is started again [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_check_16(mut bdd_at)? } catch {
                     bdd.Failed { msg } => {
                         bdd_failure = "$bdd_at: $msg"
                         let _ = dbg(bdd_failure.clone())
