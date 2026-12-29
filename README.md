@@ -844,7 +844,7 @@ bash .github/scripts/release-image.sh 0.1.0
 ```
 
 It builds from the checkout, runs the README's quick start on that image and pushes it only when that
-passes. Without `CI_RUNNER` set, the `Release image` workflow does the same on GitHub's runners,
+passes. The `Release image` workflow does the same on GitHub's runners,
 started by hand. The first push makes the package private; who can see it is set on GitHub.
 
 ## CI
@@ -854,19 +854,17 @@ started by hand. The first push makes the package private; who can see it is set
 
 | When | What runs |
 | --- | --- |
-| Pull request and push to `main`, `image` | Linux: the container image builds [from source](#from-source), the patched compiler and the live way's scenarios included, and runs the [quick start](#quick-start) on it. Skipped while `CI_RUNNER` is set. |
+| Pull request and push to `main`, `image` | Linux: the container image builds [from source](#from-source), the patched compiler and the live way's scenarios included, and runs the [quick start](#quick-start) on it. |
 | Pull request | Linux: type check, lint, audit, scenario tests' freshness, and the fake tests tagged `smoke` or reaching a changed `.blood` file. |
 | Push to `main`, `ci` | Linux: the same checks and every fake test, less what a pull request's run already passed on the same tree. |
-| Push to `main`, `cd` | Linux, macOS and Windows (Linux only with `CI_RUNNER` set) run in-process and built-program tests for that platform. Tests tagged `linux` run only on Linux. Windows also skips `posix`. The script skips `native-compiler` unless `NATIVE_DIR` points to the patched compiler directory. The job does not set it. |
+| Push to `main`, `cd` | Linux, macOS and Windows run in-process and built-program tests for that platform. Tests tagged `linux` run only on Linux. Windows also skips `posix`. The script skips `native-compiler` unless `NATIVE_DIR` points to the patched compiler directory. The job does not set it. |
 
 A fake test starts no process. The pull request's `ci` job selects only fake tests. Its separate
-`image` job builds and runs programs when `CI_RUNNER` is unset. Tag a fake test `@tag("smoke")`
+`image` job builds and runs programs. Tag a fake test `@tag("smoke")`
 or its scenario `@smoke` to run it on every pull request. With no fake tests tagged, or when
 manifests or the lock file change, a pull request runs every fake test.
 
-With the repository variable `CI_RUNNER` unset, the jobs run on GitHub's runners. Set it to run
-every job on your own Linux runner: `cd` then covers Linux only, and macOS and Windows are
-not tested. `image` needs Docker and is then skipped.
+The jobs run on GitHub's runners.
 
 ## Licence
 

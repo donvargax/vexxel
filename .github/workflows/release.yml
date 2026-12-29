@@ -11,7 +11,7 @@ on:
 
 jobs:
   release:
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     # One at a time, so pushes in a row release in order.
