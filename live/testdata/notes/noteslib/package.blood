@@ -1,1 +1,4 @@
-Package { name: "noteslib" }
+Package {
+    // Not name: "other", which this says only in a comment.
+    name:  "noteslib"
+}

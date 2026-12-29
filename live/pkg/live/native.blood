@@ -46,11 +46,11 @@ priv fn package_dirs(list: str) -> Vec<str> {
 }
 
 /// What the manifests of `dirs` under `root` say. A manifest's name, and that of each of its
-/// dependencies, is what follows `name: "`.
+/// dependencies, is what follows `name:` in its `plain` text.
 priv fn packages_in(root: str, dirs: [str]) -> Vec<Package> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let out: Vec<Package> = []
     for dir in dirs {
-        let text: str = std.sys.Fs.read_text("$root/$dir/package.blood")?
+        let text: str = plain(std.sys.Fs.read_text("$root/$dir/package.blood")?)
         let tests: str = field(text, "test_deps:")
         let rest: str = without_field(text, "test_deps:")
         let deps: Vec<str> = names_in(field(rest, "deps:"))
@@ -116,9 +116,35 @@ priv fn is_program(packages: [Package], dir: str) -> bool {
     false
 }
 
-/// What follows each `name: "` in `text`.
+/// `text` without its comments, and without spaces and tabs outside strings, so that a manifest
+/// reads one way however it is written. Line ends stay: they separate fields.
+priv fn plain(text: str) -> str {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let quoted: bool = false
+    while at < text.len() {
+        let b: u8 = text.byte(at)
+        if quoted {
+            out.push(b)
+            if b == '\\' && at + 1 < text.len() {
+                at += 1
+                out.push(text.byte(at))
+            } else if b == '"' { quoted = false }
+        } else if b == '/' && at + 1 < text.len() && text.byte(at + 1) == '/' {
+            while at < text.len() && text.byte(at) != '\n' { at += 1 }
+            continue
+        } else if b != ' ' && b != '\t' && b != '\r' {
+            out.push(b)
+            if b == '"' { quoted = true }
+        }
+        at += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// What follows each `name:"` in `text`, which is `plain`.
 priv fn names_in(text: str) -> Vec<str> {
-    let parts: Vec<str> = text.split("name: \"")
+    let parts: Vec<str> = text.split("name:\"")
     let out: Vec<str> = []
     for i in 1u64..parts.len() {
         let quoted: Vec<str> = parts[i].split("\"")
@@ -137,13 +163,13 @@ priv fn without_field(text: str, name: str) -> str {
     "${text[0..from]}${text[to..text.len()]}"
 }
 
-/// The packages an app's manifest takes from Blood.
+/// The packages an app's manifest, `plain`, takes from Blood.
 priv fn from_blood(manifest: str) -> Vec<str> {
     let out: Vec<str> = []
-    let parts: Vec<str> = manifest.split("Dep {")
+    let parts: Vec<str> = manifest.split("Dep{")
     for i in 1u64..parts.len() {
         let dep: Vec<str> = parts[i].split("}")
-        if !dep[0u64].contains("source: .Blood") { continue }
+        if !dep[0u64].contains("source:.Blood") { continue }
         for name in names_in(dep[0u64]) { out.push(name.clone()) }
     }
     move out
@@ -156,7 +182,7 @@ priv fn index_packages(dir: str, mut out: Map<str, str>) needs { std.sys.Fs } fa
         if entry.kind is .Dir {
             index_packages(path, mut out)?
         } else if entry.name == "package.blood" {
-            let names: Vec<str> = names_in(std.sys.Fs.read_text(path)?)
+            let names: Vec<str> = names_in(plain(std.sys.Fs.read_text(path)?))
             if !names.is_empty() { out.insert(names[0u64].clone(), dir.clone()) }
         }
     }
@@ -187,11 +213,11 @@ priv fn prepare_in(root: str, repo: str, dirs: [str]) -> Option<str> needs { std
     let wanted: Vec<str> = []
     for p in local {
         let path: str = "$root/${p.dir}/package.blood"
-        let manifest: str = std.sys.Fs.read_text(path)?
+        let manifest: str = plain(std.sys.Fs.read_text(path)?)
         let taken: Vec<str> = from_blood(manifest)
         if taken.is_empty() { continue }
         for name in taken { wanted.push(name.clone()) }
-        std.sys.write_text(path, manifest.replace("source: .Blood, ", "").replace(", source: .Blood", ""))?
+        std.sys.write_text(path, manifest.replace("source:.Blood,", "").replace(",source:.Blood", ""))?
     }
     if wanted.is_empty() { return .None }
     let at: Map<str, str> = Map.new<str, str>()
@@ -207,11 +233,11 @@ priv fn prepare_in(root: str, repo: str, dirs: [str]) -> Option<str> needs { std
         let under: str = from["$repo/".len()..from.len()].clone()
         copy_package(from, "$root/$under")?
         members.push(under.clone())
-        let manifest: str = without_field(std.sys.Fs.read_text("$from/package.blood")?, "test_deps:")
+        let manifest: str = without_field(plain(std.sys.Fs.read_text("$from/package.blood")?), "test_deps:")
         for dep in names_in(field(manifest, "deps:")) { wanted.push(dep.clone()) }
     }
     let path: str = "$root/workspace.blood"
-    let workspace: str = std.sys.Fs.read_text(path)?
+    let workspace: str = plain(std.sys.Fs.read_text(path)?)
     let listed: Vec<str> = apps.member_patterns(workspace)
     // Prepared already: the compiler writes its files anew only when it starts or imports.
     for m in listed { if m == "std" { return .None } }
