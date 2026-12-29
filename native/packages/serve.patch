@@ -411,17 +411,42 @@ index 68b3da8..e47eb24 100644
 +        let _ = VexxelPoll.poll(mut box, std.ffi.CNfds.from_u64(1), -1i32)
 +    }
 +}
+diff --git a/std/sync/flight.blood b/std/sync/flight.blood
+index 29ac531..0f71258 100644
+--- a/std/sync/flight.blood
++++ b/std/sync/flight.blood
+@@ -112,6 +112,9 @@ pub fn SingleFlight.run_shared<K: std.Eq + std.Hash + std.Portable + std.Shareab
+     match move sf.join(mine)? {
+         .Some(outcome) => move outcome,
+         .None => {
++            // It leads: whoever else wants the key waits on its thread until this ends.
++            vexxel_permits(mine.ptr, 1u64, 0u64);
++            defer vexxel_permits(mine.ptr, 0u64, 1u64)
+             errdefer sf.give_up(mine)
+             sf.land(mine, work())
+         },
+@@ -135,6 +138,9 @@ pub fn SingleFlight.run_cloned<K: std.Eq + std.Hash + std.Portable + std.Shareab
+         match move sf.join(mine)? {
+             .Some(outcome) => move outcome,
+             .None => {
++                // It leads: whoever else wants the key waits on its thread until this ends.
++                vexxel_permits(mine.ptr, 1u64, 0u64);
++                defer vexxel_permits(mine.ptr, 0u64, 1u64)
+                 errdefer sf.give_up(mine)
+                 sf.land(mine, work())
+             },
 diff --git a/std/sync/semaphore.blood b/std/sync/semaphore.blood
-index f498407..0c20c5f 100644
+index f498407..13baac0 100644
 --- a/std/sync/semaphore.blood
 +++ b/std/sync/semaphore.blood
-@@ -59,6 +59,14 @@ pub struct Semaphore {
+@@ -59,6 +59,15 @@ pub struct Semaphore {
      priv poison_owner: Atomic<u64>,
  }
  
-+/// The semaphore at `sem` went from `before` permits to `after`. A server that pauses requests
-+/// keeps what each one holds of each semaphore: its compiler plugin replaces this body, matching
-+/// the name. The values are read at run time, so the optimiser keeps them.
++/// The semaphore at `sem` went from `before` permits to `after`; a [[SingleFlight]] leader, with
++/// its flight's address, says (1, 0) when it takes the key and (0, 1) when it is done. A server
++/// that pauses requests keeps what each one holds of each: its compiler plugin replaces this body,
++/// matching the name.
 +@inline(never)
 +priv fn vexxel_permits(sem: u64, before: u64, after: u64) {
 +    mutex_trap_unrecoverable(before == after || sem == 0u64)
@@ -430,7 +455,7 @@ index f498407..0c20c5f 100644
  priv fn sem_check_no_overflow(ok: bool) requires ok {}
  
  @inline
-@@ -111,6 +119,7 @@ priv fn sem_try_acquire_guarded(s: Semaphore, n: u64, node_a: u64, depth: u64) -
+@@ -111,6 +120,7 @@ priv fn sem_try_acquire_guarded(s: Semaphore, n: u64, node_a: u64, depth: u64) -
                  std.rt.mutex_unwind_leave(tok);
                  mutex_trap_unrecoverable(true);
              }
@@ -438,7 +463,7 @@ index f498407..0c20c5f 100644
              return (true, tok)
          }
          std.rt.mutex_unwind_leave(tok);
-@@ -328,6 +337,7 @@ pub fn Semaphore.release(s: Semaphore, n: u64) {
+@@ -328,6 +338,7 @@ pub fn Semaphore.release(s: Semaphore, n: u64) {
          };
          let (prev, won) = s.permits.compare_exchange(cur, cur + n, Ordering.AcqRel, Ordering.Acquire);
          if won {

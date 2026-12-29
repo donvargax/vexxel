@@ -133,3 +133,11 @@ Feature: Native apps are built from their source and served by version
     And "waits" answers a request wanting a held permit after its holder, and "alpha" still answers
     And "waits" was started once for all of these
     And the server stops when asked, while a request of "waits" holds a permit
+
+  @ID-NATIVE-10 @only-binary @linux @native-compiler
+  Scenario: Two requests for one key of a single flight both answer
+    Given a running server
+    When "hello" is deployed to "alpha"
+    And a native app whose worker routes wait is deployed to "waits"
+    Then "waits" answers two requests for one key in turn, and "alpha" still answers
+    And the server stops when asked, while a request of "waits" leads a flight

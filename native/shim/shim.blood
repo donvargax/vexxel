@@ -288,15 +288,15 @@ fn sync_result(fd: u64, datasync: u64) -> i32 { provide { std.Unsafe } { provide
     if datasync != 0 { Thread.fdatasync(fd.to_i32()) } else { Thread.fsync(fd.to_i32()) }
 } } }
 
-/// Where a record keeps the semaphores its request holds permits of: how many (152), whether there
+/// Where a record keeps what its request holds, semaphores it has permits of and flights it leads: how many (152), whether there
 /// were ever more than there is room for (160), and from 256 an address and a count for each.
 priv const HELD: u64 = 152
 priv const HELD_OVER: u64 = 160
 priv const HELD_AT: u64 = 256
 priv const HELD_ROOM: u64 = 240
 
-/// The semaphore at `sem` went from `before` permits to `after`. What the running request has
-/// taken and not given back is kept for each semaphore, so giving one a permit, as a signal, does
+/// The semaphore at `sem` went from `before` permits to `after`, or the flight at `sem` got or
+/// lost this leader. What the running request has taken and not given back is kept for each one, so giving one a permit, as a signal, does
 /// not give back another's. A release of what the request never took is not kept.
 @export("blood_sm_permits")
 fn permits(sem: u64, before: u64, after: u64) { provide { std.Unsafe } { provide { Thread } {

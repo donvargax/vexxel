@@ -1353,6 +1353,7 @@ pub layer Api: http.Exchange needs { std.tasks.Tasks, std.sys.Clock } {
         b.add_with_plan(.Get, "/permit", 11, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/permitted", 12, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/signals", 13, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/flight", 14, .Worker { max_bytes: .None })?
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -1361,7 +1362,7 @@ pub layer Api: http.Exchange needs { std.tasks.Tasks, std.sys.Clock } {
     }
 }
 
-pub layer Worker(noted: str): http.WorkerHandler needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Fs } {
+pub layer Worker(noted: str, flights: std.sync.Shared<std.sync.SingleFlight<u64, u64, u64>>): http.WorkerHandler needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Fs } {
     let asked: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let notes: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(Vec.new<str>())
     let permit: std.sync.Semaphore = std.sync.Semaphore.new(1u64)
@@ -1449,6 +1450,17 @@ pub layer Worker(noted: str): http.WorkerHandler needs { std.tasks.Tasks, std.sy
             try { std.tasks.sleep(std.time.millis(1500))? } catch { std.tasks.Cancelled => {} }
             permit.release(1u64)
             said = "permit done"
+        } else if meta.route_id == 14u32 {
+            // One flight for one key: its leader sleeps, and a follower would wait on the thread.
+            let _ = std.sync.Shared.with<std.sync.SingleFlight<u64, u64, u64>, Result<u64, u64>>(flights, |f: std.sync.SingleFlight<u64, u64, u64>| {
+                try {
+                    f.run_cloned(1u64, || -> Result<u64, u64> {
+                        try { std.tasks.sleep(std.time.millis(1500))? } catch { std.tasks.Cancelled => {} }
+                        Result<u64, u64>.Ok(1u64)
+                    })?
+                } catch { std.tasks.Cancelled => Result<u64, u64>.Err(1u64) }
+            })
+            said = "flight done"
         } else if meta.route_id == 13u32 {
             // One permit taken, another semaphore given one: it still holds the first.
             permit.acquire(1u64)
@@ -1516,7 +1528,9 @@ priv fn held_byte(port: u16) -> str needs { std.sys.Net } {
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let noted: str = note_start()
-        provide { std.tasks.PoolTasks, Worker(noted) } {
+        let flights = std.sync.Shared.new(std.sync.SingleFlight.new<u64, u64, u64>())
+        defer std.sync.Shared.release_with(move flights) { move v => std.sync.SingleFlight.release<u64, u64, u64>(move v) }
+        provide { std.tasks.PoolTasks, Worker(noted, flights) } {
             try {
                 let pool: http.WorkerPool = http.WorkerPool.new(http.WorkerConfig { workers: 1 })?
                 defer pool.release()
@@ -1749,9 +1763,10 @@ priv fn seen_on(move fd: std.os.Fd, path: str) -> str needs { Driver, std.sys.Ne
     try { worker_said(move fd, path)? } catch { bdd.Failed { msg } => msg }
 }
 
-/// Sends `first`, which holds the app's one permit while it sleeps, then `second`, which wants it.
-/// Blood waits for a permit on the thread, so the second must not start before the first is done.
-priv fn permit_holds(app: str, first: str, second: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+/// Sends `first`, which holds something of the app's while it sleeps, then `second`, which wants it.
+/// Blood waits for it on the thread, so the second must not start before the first is done. Both
+/// answer `done`.
+priv fn held_in_turn(app: str, first: str, second: str, done: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
     let holding: std.os.Fd = sent("/$app/$first", "")?
     std.sys.Clock.sleep(std.time.millis(400))
     let (holder, wanting) = also_sent(move holding, "/$app/$second")?
@@ -1765,25 +1780,40 @@ priv fn permit_holds(app: str, first: str, second: str, other: str) needs { Driv
     let after: str = seen_on(move wanting, "/$app/$second")
     bdd.expect_eq("$other answered meanwhile", neighbour, true)?
     bdd.expect_eq("the second request of the app still waited", held_back, true)?
-    bdd.expect_contains("the holder's answer", held, "permit done")?
-    bdd.expect_contains("the answer after it", after, "permit done")?
+    bdd.expect_contains("the holder's answer", held, done)?
+    bdd.expect_contains("the answer after it", after, done)?
 }
 
 /// @step {string} answers a request wanting a held permit after its holder, and {string} still answers
 pub fn permit_holds_app(app: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
-    permit_holds(app, "permit", "permitted", other)?
-    permit_holds(app, "permitted", "permit", other)?
+    held_in_turn(app, "permit", "permitted", "permit done", other)?
+    held_in_turn(app, "permitted", "permit", "permit done", other)?
     // Giving a permit to a second semaphore does not give back the first one's.
-    permit_holds(app, "signals", "permit", other)?
+    held_in_turn(app, "signals", "permit", "permit done", other)?
+}
+
+/// Asks the server to stop while `route` holds something of the app's and a second request for it
+/// waits.
+priv fn stops_with(app: str, route: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let holding: std.os.Fd = sent("/$app/$route", "")?
+    std.sys.Clock.sleep(std.time.millis(400))
+    let (holder, wanting) = also_sent(move holding, "/$app/$route")?
+    std.sys.Clock.sleep(std.time.millis(100))
+    let stopped: bool = try { Driver.stops()? } catch { bdd.Failed { .. } => false }
+    std.sys.Net.close_quiet(move holder)
+    std.sys.Net.close_quiet(move wanting)
+    bdd.expect_eq("the server stopped", stopped, true)?
 }
 
 /// @step the server stops when asked, while a request of {string} holds a permit
-pub fn stops_while_held(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
-    let holding: std.os.Fd = sent("/$app/permit", "")?
-    std.sys.Clock.sleep(std.time.millis(400))
-    let stopped: bool = try { Driver.stops()? } catch { bdd.Failed { .. } => false }
-    std.sys.Net.close_quiet(move holding)
-    bdd.expect_eq("the server stopped", stopped, true)?
+pub fn stops_while_held(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } { stops_with(app, "permit")? }
+
+/// @step the server stops when asked, while a request of {string} leads a flight
+pub fn stops_while_leading(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } { stops_with(app, "flight")? }
+
+/// @step {string} answers two requests for one key in turn, and {string} still answers
+pub fn flight_holds_app(app: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    held_in_turn(app, "flight", "flight", "flight done", other)?
 }
 
 /// @step {string} flushes a file both ways and is told when a flush fails

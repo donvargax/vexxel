@@ -1597,6 +1597,48 @@ test "ID-NATIVE-09 A worker route answers another request while one waits [binar
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
+fn sc_id_native_10(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/native.feature:139: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/native.feature:140: \"hello\" is deployed to \"alpha\""
+    deployed_to("hello", "alpha")?
+    bdd_at = "pkg/vexxeld/features/native.feature:141: a native app whose worker routes wait is deployed to \"waits\""
+    native_waiting("waits")?
+    bdd_at = "pkg/vexxeld/features/native.feature:142: \"waits\" answers two requests for one key in turn, and \"alpha\" still answers"
+    flight_holds_app("waits", "alpha")?
+    bdd_at = "pkg/vexxeld/features/native.feature:143: the server stops when asked, while a request of \"waits\" leads a flight"
+    stops_while_leading("waits")?
+}
+
+@tag("id-native-10", "only-binary", "linux", "native-compiler", "binary")
+test "ID-NATIVE-10 Two requests for one key of a single flight both answer [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_native_10(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
 fn sc_id_serve_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/vexxeld/features/serve.feature:5: a running server"
     a_server()?
