@@ -1691,6 +1691,56 @@ test "ID-NATIVE-11 A wait through a call that an ordinary route shares with a wo
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
+fn sc_id_native_12(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/native.feature:160: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/native.feature:161: a native app with a worker pool that calls \"run\" from a helper of its own is deployed to \"pool-run\""
+    native_helper_pooled("run", "pool-run")?
+    bdd_at = "pkg/vexxeld/features/native.feature:162: a native app with a worker pool that calls \"run_on_signals\" from a helper of its own is deployed to \"pool-signals\""
+    native_helper_pooled("run_on_signals", "pool-signals")?
+    bdd_at = "pkg/vexxeld/features/native.feature:163: a native app with no worker pool that calls \"run\" from a helper of its own is deployed to \"alone-run\""
+    native_helper_alone("run", "alone-run")?
+    bdd_at = "pkg/vexxeld/features/native.feature:164: a native app with no worker pool that calls \"run_on_signals\" from a helper of its own is deployed to \"alone-signals\""
+    native_helper_alone("run_on_signals", "alone-signals")?
+    bdd_at = "pkg/vexxeld/features/native.feature:165: \"/pool-run/work\" answers 201 with \"worked\""
+    answers("/pool-run/work", 201, "worked")?
+    bdd_at = "pkg/vexxeld/features/native.feature:166: \"/pool-signals/work\" answers 201 with \"worked\""
+    answers("/pool-signals/work", 201, "worked")?
+    bdd_at = "pkg/vexxeld/features/native.feature:167: \"/alone-run/work\" answers 200 with \"inline\""
+    answers("/alone-run/work", 200, "inline")?
+    bdd_at = "pkg/vexxeld/features/native.feature:168: \"/alone-signals/work\" answers 200 with \"inline\""
+    answers("/alone-signals/work", 200, "inline")?
+}
+
+@tag("id-native-12", "only-binary", "linux", "native-compiler", "binary")
+test "ID-NATIVE-12 A helper that starts the server needs no more than it does in Blood [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_native_12(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
 fn sc_id_serve_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/vexxeld/features/serve.feature:5: a running server"
     a_server()?
