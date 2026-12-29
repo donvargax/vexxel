@@ -23,8 +23,10 @@ limits, are in the [README](README.md#native-apps).
   document viewers are the only reported examples so far. In the first version, Blood rejects a
   serving call inside a `fork` with `worker_violation`, and Vexxel explains the error at deploy
   time.
-- **More programs as they are.** Today a function that can wait used as a value holds a serving
-  thread while it waits (seen in real apps that bind their own server), and a deploy refuses `ffi`
+- **More programs as they are.** On a [worker route](README.md#requests-that-wait), a closure or
+  other function passed as an argument can pause when the compiler can trace the call. We still need
+  to handle waits in functions stored, returned or passed to another thread or pool, and in calls
+  shared with ordinary routes. Those waits can hold a serving thread. A deploy also refuses `ffi`
   and more than one program. Apps that listen themselves in other ways than the README lists, read
   arguments or start their own program file are not served.
 - **Async.** Let a call that waits give up its thread wherever it is made from. Worker routes
