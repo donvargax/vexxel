@@ -633,8 +633,8 @@ browser's session can only read.
   compiler would write could stop the whole server.
 - Apps share 4 request threads: a few apps running long together delay the others.
 - The control door answers one request at a time, and a Devour that is slow to answer the dashboard
-  holds up deploys: a page asks up to about a dozen questions, each given up after 2 seconds. A deploy's body (up to 16 MiB) is read before its
-  key is checked.
+  holds up deploys: a page asks up to about a dozen questions, each given up after 2 seconds. The server reads a deploy's
+  body before checking the key and applying any configured `max_wasm` or `max_native_source`.
 - Telemetry waiting for a collector that is away is kept in memory **with no bound**, and is lost
   if the server is killed or stops while the collector is still away (it tries for 2 seconds).
   A batch can arrive twice if an answer is lost. Nothing caps the spans an app opens.
