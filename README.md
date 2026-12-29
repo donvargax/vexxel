@@ -392,7 +392,7 @@ was written after the copy is then gone, so keep the file you replace.
 | `fuel` | 20,000,000 | Instructions one request may run, host calls included. |
 | `fuel_per_sec` | 100,000,000 | Instructions a second. A request let in may run its whole `fuel`; what it overspends is owed, and the app is refused until that is paid. |
 | `max_pages` | 64 | Memory, in 64 KiB pages. |
-| `slots` | 2 | Requests admitted at once, those still waiting their turn included. A native app handles them one at a time. The server runs 4 requests at once in all. |
+| `slots` | 2 | Requests admitted at once, those still waiting their turn included. A native app handles them one at a time. The server runs 4 requests at once in all; the others wait, and none is refused for how many are waiting. |
 | `kv_keys`, `kv_value` | 32, 4096 | Keys in the store, and bytes in a value. |
 | `max_wasm`, `max_native_source` | none | Bytes in a module, and in a native app's packed source. Unlimited unless you set them. |
 | `max_deployments` | none | Versions kept; unlimited unless set. A new version over it is refused. |
@@ -405,6 +405,11 @@ anyone who reaches a door can make the server take that much memory. There is no
 for a whole request to arrive or for a reply to leave, so a connection that says nothing stays
 open. A door holds at most 10,000 connections and gives a TLS handshake 10 s. A request head is
 at most 8 KiB with 32 header lines (Blood's defaults).
+
+On the public door, requests waiting for one of the 4 to finish have no limit on their number. A
+request whose client has gone still waits, still holds its memory and still runs, so more may be
+waiting than the door has connections. A small waiting request cost about 5 KB in one measurement;
+a waiting body costs its size.
 
 ### Native apps
 

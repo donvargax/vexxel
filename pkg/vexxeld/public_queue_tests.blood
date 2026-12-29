@@ -1,0 +1,126 @@
+/// The public door's waiting requests, over real sockets through `run_public`: none is refused
+/// because of how many are outstanding.
+namespace vexxeld
+
+/// Well past 256, the most the public pool once took.
+priv const WAITING: u64 = 300
+
+priv layer Answers: apps.Runner {
+    fn check(_app: str, _module: [u8]) -> Option<str> { .None }
+    fn stores(_module: [u8]) -> bool { false }
+    fn run(_module: [u8], _path: str, _bounds: apps.Bounds) -> apps.Ran {
+        apps.Ran { code: 0, body: std.bytes.of_str("ran"), kind: "", fault: "", fuel: 0, memory: 0 }
+    }
+}
+
+/// The file whose writing lets the held requests go.
+priv const GO: str = "/go"
+
+/// Holds every request at the app's gate until `GO` is there, so that they all stay outstanding.
+priv layer Held: apps.Gate needs { std.sys.Fs, std.sys.Clock } {
+    fn try_enter(_app: str) -> bool {
+        while !may_go() { std.sys.Clock.sleep(std.time.millis(10)) }
+        true
+    }
+    fn leave(_app: str) {}
+    fn try_close(_app: str) -> bool { true }
+    fn open(_app: str) {}
+}
+
+priv fn may_go() -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(GO)? } catch { std.sys.IoError { .. } => true }
+}
+
+priv fn let_go() needs { std.sys.Fs, std.test.Asserts } {
+    try { std.sys.Fs.write(GO, [])? } catch {
+        std.sys.IoError { .. } => std.test.assert_msg(false, "cannot let the requests go"),
+    }
+}
+
+/// Sends `GET path` on a connection of its own, retrying while nothing listens yet.
+priv fn ask_for(port: u64, path: str) -> std.os.Fd needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let at: std.sys.SocketAddr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port.to_u16())
+    for _ in 0..500 {
+        try {
+            let fd: std.os.Fd = std.sys.Net.connect(at, .None)?
+            errdefer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, std.bytes.of_str("GET $path HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").view_of())?
+            return move fd
+        } catch {
+            std.sys.IoError { .. } => std.sys.Clock.sleep(std.time.millis(10)),
+        }
+    }
+    fail std.sys.io(std.sys.IoKind.TimedOut, "nothing listens")
+}
+
+/// The status line of the reply on `fd`.
+priv fn status_line(move fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let got: std.bytes.Bytes = std.bytes.Bytes.new()
+    errdefer std.sys.Net.close_quiet(move fd)
+    while got.len() < 12 {
+        if std.sys.Net.recv_upto(fd, mut got, 4096)? == 0 { break }
+    }
+    std.sys.Net.close_quiet(move fd)
+    let text: str = std.text.from_utf8_lossy(got.view_of())
+    if text.len() < 12 { return text }
+    text[0..12].clone()
+}
+
+/// The status line `move fd` gets, or `no reply`.
+priv fn reply_on(move fd: std.os.Fd) -> str needs { std.sys.Net } {
+    try { status_line(move fd)? } catch { std.sys.IoError { .. } => "no reply" }
+}
+
+/// `WAITING` requests for the app, sent and not yet read.
+priv fn send_waiting(port: u64, mut waiting: Vec<std.os.Fd>) needs { std.sys.Net, std.sys.Clock, std.test.Asserts } {
+    for _ in 0..WAITING {
+        try { waiting.push_linear(ask_for(port, "/slow")?) } catch {
+            std.sys.IoError { .. } => std.test.assert_msg(false, "cannot send a request"),
+        }
+    }
+}
+
+@tag("smoke")
+@tag("linux")
+test "the public door answers every request, however many are waiting" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null } {
+        provide { std.sys.MemFs } {
+            let stop = std.sync.WaitFlag.new()
+            provide { Answers, Held, apps.Meters, Counters } {
+                try {
+                    // The app's own slots are not what is tested here.
+                    let site: Site = Site { data: "/data", limits: apps.parse_limits("{\"default\":{\"slots\":1000}}")? }
+                    std.sys.Fs.make_dir_all("/data/apps")?
+                    assert(deploy(site, "slow", std.bytes.of_str("module").view_of())?.status == 200)
+                    let port: u64 = free_port()?
+                    let o: Options = Options { data: "/data", public_at: Address { host: http.LOOPBACK, port: port.to_u16() }, control_at: Address { host: http.LOOPBACK, port: 0 }, devour: "", devour_api: "", limits: "", native: "", host: "", tls_cert: "", tls_key: "" }
+                    scope {
+                        let server = fork {
+                            try { run_public(o, site, 0, stop)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
+                        }
+                        defer std.tasks.Task.join(move server)
+                        // Both, also when an assert or a socket fails: the workers and the door must end.
+                        defer {
+                            let_go()
+                            stop.notify_all()
+                        }
+                        let waiting: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+                        send_waiting(port, mut waiting)
+                        // No app is at `/`, so the loop answers this itself: the requests before it
+                        // have been read and handed to the workers.
+                        let probe: str = try { reply_on(ask_for(port, "/")?) } catch { std.sys.IoError { .. } => "no reply" }
+                        assert(probe == "HTTP/1.1 404")
+                        let_go()
+                        let answered: u64 = 0
+                        for fd in move waiting {
+                            if reply_on(move fd) == "HTTP/1.1 200" { answered += 1 }
+                        }
+                        assert(answered == WAITING)
+                    }
+                } catch {
+                    std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => std.test.assert_msg(false, "the public door test could not run"),
+                }
+            }
+        }
+    }
+}
