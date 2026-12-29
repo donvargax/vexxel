@@ -1354,6 +1354,7 @@ pub layer Api: http.Exchange needs { std.tasks.Tasks, std.sys.Clock } {
         b.add_with_plan(.Get, "/permitted", 12, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/signals", 13, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/flight", 14, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/deterministic", 15, .Worker { max_bytes: .None })?
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -1389,6 +1390,30 @@ pub layer Worker(noted: str, flights: std.sync.Shared<std.sync.SingleFlight<u64,
                     while over.load(.SeqCst) == 0u64 {
                         if asked.load(.SeqCst) != seen {
                             tok.cancel()
+                            break
+                        }
+                        std.sys.Clock.sleep(std.time.millis(5))
+                    }
+                }
+                try {
+                    std.tasks.sleep(std.time.millis(3000))?
+                    said = "slept"
+                } catch { std.tasks.Cancelled => { said = "cancelled" } }
+                over.store(1u64, .SeqCst)
+                std.tasks.Task.join_ok<()>(move watcher)
+            }
+        } else if meta.route_id == 15u32 {
+            scope {
+                let tok: std.tasks.CancelToken = std.tasks.scope_token()
+                let seen: u64 = asked.load(.SeqCst)
+                let over: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+                // Cancels this scope from another thread once `/cancel` has been asked for.
+                let watcher = fork {
+                    while over.load(.SeqCst) == 0u64 {
+                        if asked.load(.SeqCst) != seen {
+                            // The other way to cancel, with its own wake in the patched library: without
+                        // it this sleep ends only at its deadline.
+                        provide { std.tasks.Tasks.Deterministic } { tok.cancel() }
                             break
                         }
                         std.sys.Clock.sleep(std.time.millis(5))
@@ -1736,6 +1761,9 @@ pub fn cancels_in_scope(app: str) needs { Driver, std.sys.Net, std.sys.Clock } f
 
 /// @step {string} ends a sleep with Cancelled, once, when a parent scope is cancelled
 pub fn cancels_in_parent(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } { cancels(app, "parent")? }
+
+/// @step {string} ends a sleep with Cancelled, once, when it is cancelled under Tasks.Deterministic
+pub fn cancels_deterministically(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } { cancels(app, "deterministic")? }
 
 /// @step {string} takes no request of its own while one waits holding a mutex, and {string} still answers
 pub fn mutex_holds_app(app: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {

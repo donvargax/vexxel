@@ -52,7 +52,7 @@ curl http://127.0.0.1:8080/greet/ana     # hello there, ana
 | `op` | Body | Does |
 | --- | --- | --- |
 | `import` | `{"app":"","file":"","label":"","dir":"/path/on/the/server"}` | Reads a workspace of apps into the store. This is how apps are created. |
-| `deploy` | `{"app":"greet","file":"","label":"","dir":""}` | Builds an app from the store and deploys it. |
+| `deploy` | `{"app":"greet","file":"","label":"","dir":""}` | Builds an app from the store and deploys it, a [native app](#native-apps) from its source. |
 | `head` | none | The store's revision. |
 | `check` | none | Checks the whole program. |
 | `list`, `read` | as `import`, with `file` and `label` | A file's definitions, and one definition's text. |
@@ -75,6 +75,43 @@ is one. The split is needed because the guest's link flag breaks a test's link.
 A publish deploys as a push does, so a declared [database shape](../README.md#an-apps-data) is
 handled the same way. Tried once by hand: publishing a changed shape of a store app that had written
 a row copied the file first and kept the row. No scenario covers it.
+
+## Native apps
+
+A [native app](../README.md#native-apps) is an ordinary Blood web program that the server builds
+from source and runs in its own process. Say so once, on the app's first `deploy`:
+
+```sh
+live deploy '{"app":"notes","file":"","label":"","dir":"","native":true}'
+```
+
+The server remembers it (`DATA/live/native-apps`), so later publishes and deploys of `notes`, after
+a restart too, build it natively. `"native": false` makes it a Wasm app again. An app not marked is
+a Wasm app, as above. No file of the project says it.
+
+The app is the package whose `name` is the app's name, with the packages of the store it depends
+on, directly or not (`deps` and `test_deps`). [`testdata/notes`](testdata/notes) is an example:
+`notes` has the program's `main` and depends on `noteslib`. A change to a package that two native
+apps have deploys both. Packages from Blood come with the server; others, from Git say, cannot be
+fetched, as for a pushed native app.
+
+`import`, `try`, `publish`, `deploy` and `vexxel rollback` work as for any app. The server needs
+`--native DIR` (the image has it) and, as `--compiler`, the compiler in that same folder. Without
+`--native`, a publish or deploy that would build a native app is refused and nothing is changed.
+
+A `publish` saves the edit, then deploys each app it touches. The answer has a line for the save,
+then one for each app: the `revision` saved, the source's `id`, the `previous` and `current`
+deployment, the time the deploy took in `ms`, any `warning`, and `error`. An app that fails to build
+keeps its old version serving, and its line says `saved, deployment failed`: publish a fix, or
+`deploy` again. A `try` runs the tests privately and replaces nothing; it cannot promise that the
+native build will succeed. The answer says the version switched: a failure to start shows on the
+next request. Several apps switch one at a time, with no group rollback. A rollback changes what
+runs, not the store.
+
+The server gives the compiler its copy of the packages Blood ships, to check without a network a
+workspace that takes any. They are in the compiler's working folder, never in the store. Such a
+workspace needs a `workspace.blood` with the grants its apps need. Its first check takes minutes
+and about 3 GiB of memory, for the writing compiler and for each runner.
 
 ## Runners
 
@@ -120,8 +157,10 @@ jobs do not: building the compiler takes more memory than their runners have.
 - A test case that runs longer than 30 seconds is stopped, by Blood's test runner.
 - A rollback moves what is served only. The store keeps the newer code, so the next publish
   ships it again.
-- A change that passes the check but then fails to build stays in the store while the old module
-  is served (the answer is 500 and says so). No test exercises this.
+- A change that passes the check but then fails to build stays in the store while the old version
+  is served. The answer says `saved, deployment failed`, with status 500 for a Wasm app that did
+  not build (no test exercises this) and the deploy's own status for a native one.
+- A native app's build takes minutes, and other control requests wait for it.
 - Apps are created only by `import`. Manifests cannot be edited through the server.
 - A stale write is detected only when the same definition changed: there is no read check.
 - One compiler takes the writes for all apps, with no cap on its memory and no timeout. In earlier measurements, small apps took a few

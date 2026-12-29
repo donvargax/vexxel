@@ -21,6 +21,27 @@ else
 fi
 blood build live.main -o "$ws/vexxeld-live"
 export LIVE_BIN="$ws/vexxeld-live" LIVE_COMPILER="$compiler" LIVE_EXAMPLE="$live/examples/greet"
+# The native scenarios need a compiler that builds native apps too, as the image's does
+# (native/build.sh puts `repo` and the pass beside it).
+dir_of_compiler=$(dirname "$compiler")
+native=
+if [ -d "$dir_of_compiler/repo" ] && [ -f "$dir_of_compiler/blood_suspend.so" ]; then
+    native=1
+else
+    echo "live/test.sh: the compiler builds no native apps; their scenarios are left out" >&2
+fi
 # Each case starts its own compiler and builds cold, about 20 s on a quiet machine: more than the
-# runner's 30 s on a slow or busy one.
-BLOOD_TEST_TIMEOUT_MS=${BLOOD_TEST_TIMEOUT_MS:-180000} blood test pkg/live/scenarios_tests.blood "$@"
+# runner's 30 s on a slow or busy one. A native case builds several versions, about two minutes
+# each on 16 quiet cores and over four on a busy machine.
+others=${BLOOD_TEST_TIMEOUT_MS:-180000}
+natives=${BLOOD_TEST_TIMEOUT_MS:-1800000}
+suite=pkg/live/scenarios_tests.blood
+if [ $# != 0 ]; then
+    # What was asked for, in one run.
+    [ -n "$native" ] || set -- --skip-tag native-compiler "$@"
+    BLOOD_TEST_TIMEOUT_MS=$natives blood test $suite "$@"
+    exit
+fi
+BLOOD_TEST_TIMEOUT_MS=$others blood test $suite --skip-tag native-compiler
+# Alone: a native build beside them slows the writes that other cases time against a try.
+[ -z "$native" ] || BLOOD_TEST_TIMEOUT_MS=$natives blood test $suite --tag native-compiler

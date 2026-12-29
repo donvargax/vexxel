@@ -4,6 +4,7 @@ Package {
     ffi: Ffi { symbols: ["dlopen", "dlsym", "mmap", "memcpy", "memmove", "pthread_key_create", "pthread_setspecific", "chdir", "sigaction", "getcontext", "makecontext", "swapcontext", "mprotect", "pthread_self", "pthread_getattr_np", "pthread_attr_getstacksize", "pthread_attr_destroy", "munmap", "eventfd", "ppoll", "read", "write", "close", "fsync", "fdatasync", "__errno_location", "clock_gettime", "free", "@indirect"] }
     deps: [
         Dep { name: "wasm", source: .Path { path: "../wasm" } }
+        Dep { name: "packed", source: .Path { path: "../packed" } }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
     ]

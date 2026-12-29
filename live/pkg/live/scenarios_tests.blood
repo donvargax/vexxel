@@ -369,6 +369,212 @@ test "id-live-05 the live acts need the shared key [binary]" {
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
+fn sc_id_live_13(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/live/features/native.feature:7: a running native live server"
+    a_native_server()?
+    bdd_at = "pkg/live/features/native.feature:8: the notes workspace is imported and \"notes\" is deployed natively"
+    notes_deployed("notes")?
+    bdd_at = "pkg/live/features/native.feature:9: \"/notes/ana\" answers 200 with \"hello ana\""
+    answers("/notes/ana", 200, "hello ana")?
+    bdd_at = "pkg/live/features/native.feature:10: the dashboard page of \"notes\" says \"Native\" is its kind"
+    page_kind("notes", "Native")?
+    bdd_at = "pkg/live/features/native.feature:11: the served deployment of \"notes\" is noted"
+    note_served("notes")?
+    bdd_at = "pkg/live/features/native.feature:12: a try of the notes greeting \"welcome\" passes"
+    notes_try("welcome")?
+    bdd_at = "pkg/live/features/native.feature:13: \"/notes/ana\" answers 200 with \"hello ana\""
+    answers("/notes/ana", 200, "hello ana")?
+    bdd_at = "pkg/live/features/native.feature:14: \"notes\" serves the noted deployment"
+    serves_noted("notes")?
+    bdd_at = "pkg/live/features/native.feature:15: the notes greeting \"welcome\" is published"
+    notes_published("welcome")?
+    bdd_at = "pkg/live/features/native.feature:16: \"/notes/ana\" answers 200 with \"welcome ana\""
+    answers("/notes/ana", 200, "welcome ana")?
+    bdd_at = "pkg/live/features/native.feature:17: \"notes\" serves another deployment"
+    serves_another("notes")?
+    bdd_at = "pkg/live/features/native.feature:18: the publish named the deployment \"notes\" serves"
+    publish_named("notes")?
+    bdd_at = "pkg/live/features/native.feature:19: a try of the notes greeting \"hi\" passes"
+    notes_try("hi")?
+    bdd_at = "pkg/live/features/native.feature:20: \"notes\" is rolled back"
+    rolled_back("notes")?
+    bdd_at = "pkg/live/features/native.feature:21: \"/notes/ana\" answers 200 with \"hello ana\""
+    answers("/notes/ana", 200, "hello ana")?
+    bdd_at = "pkg/live/features/native.feature:22: the store's notes greeting is \"welcome\""
+    stored_greeting("welcome")?
+    bdd_at = "pkg/live/features/native.feature:23: \"notes\" is deployed again from the store"
+    deployed_again("notes")?
+    bdd_at = "pkg/live/features/native.feature:24: \"/notes/ana\" answers 200 with \"welcome ana\""
+    answers("/notes/ana", 200, "welcome ana")?
+    bdd_at = "pkg/live/features/native.feature:25: the dashboard page of \"greet\" says \"WebAssembly\" is its kind"
+    page_kind("greet", "WebAssembly")?
+    bdd_at = "pkg/live/features/native.feature:26: the server is restarted"
+    restarted()?
+    bdd_at = "pkg/live/features/native.feature:27: \"/notes/ana\" answers 200 with \"welcome ana\""
+    answers("/notes/ana", 200, "welcome ana")?
+    bdd_at = "pkg/live/features/native.feature:28: the notes greeting \"howdy\" is published"
+    notes_published("howdy")?
+    bdd_at = "pkg/live/features/native.feature:29: \"/notes/ana\" answers 200 with \"howdy ana\""
+    answers("/notes/ana", 200, "howdy ana")?
+    bdd_at = "pkg/live/features/native.feature:30: \"/greet/ana\" answers 200 with \"hello, ana\""
+    answers("/greet/ana", 200, "hello, ana")?
+    bdd_at = "pkg/live/features/native.feature:31: the server has counted requests for \"notes\""
+    counted("notes")?
+    bdd_at = "pkg/live/features/native.feature:32: the file \"apps/notes/audit.log\" has \"deploy id=\""
+    file_has("apps/notes/audit.log", "deploy id=")?
+    bdd_at = "pkg/live/features/native.feature:33: the file \"live/record.log\" has \"act=publish\""
+    file_has("live/record.log", "act=publish")?
+}
+
+@tag("id-live-13", "only-binary", "linux", "native-compiler", "binary")
+test "id-live-13 a definition changed through the store is served natively at the next request [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+            let bin: str = env_of("LIVE_BIN")?
+            let compiler: str = env_of("LIVE_COMPILER")?
+            let example: str = env_of("LIVE_EXAMPLE")?
+            let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let notes = new_notes()
+            defer std.sync.Shared.release_mutex(move notes)
+            defer stop_built(notes)
+            provide { Built(bin, compiler, example, root, notes) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_live_13(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_live_14(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    bdd_at = "pkg/live/features/native.feature:37: a running native live server with 0 runners"
+    a_native_server_with(0)?
+    bdd_at = "pkg/live/features/native.feature:38: the notes workspace is imported and \"notes\" is deployed natively"
+    notes_deployed("notes")?
+    bdd_at = "pkg/live/features/native.feature:39: the served deployment of \"notes\" is noted"
+    note_served("notes")?
+    bdd_at = "pkg/live/features/native.feature:40: the store's head is noted"
+    note_head()?
+    bdd_at = "pkg/live/features/native.feature:41: publishing a notes greeting that returns a number is refused with \"type_mismatch\""
+    notes_number_refused("type_mismatch")?
+    bdd_at = "pkg/live/features/native.feature:42: the store's head has not moved"
+    head_still()?
+    bdd_at = "pkg/live/features/native.feature:43: publishing a notes main the server cannot find is saved and not deployed"
+    lost_main()?
+    bdd_at = "pkg/live/features/native.feature:44: the store's head has moved"
+    head_moved()?
+    bdd_at = "pkg/live/features/native.feature:45: \"notes\" serves the noted deployment"
+    serves_noted("notes")?
+    bdd_at = "pkg/live/features/native.feature:46: \"/notes/ana\" answers 200 with \"hello ana\""
+    answers("/notes/ana", 200, "hello ana")?
+    bdd_at = "pkg/live/features/native.feature:47: the notes main is published as it was"
+    main_back()?
+    bdd_at = "pkg/live/features/native.feature:48: publishing a second serving loop is not deployed"
+    two_loops()?
+    bdd_at = "pkg/live/features/native.feature:49: \"/notes/ana\" answers 200 with \"hello ana\""
+    answers("/notes/ana", 200, "hello ana")?
+    bdd_at = "pkg/live/features/native.feature:50: a wait through a value is published"
+    wait_published()?
+    bdd_at = "pkg/live/features/native.feature:51: the publish warns that a call holds a worker thread"
+    warned()?
+    bdd_at = "pkg/live/features/native.feature:52: \"notes\" is deployed again from the store"
+    deployed_again("notes")?
+    bdd_at = "pkg/live/features/native.feature:53: the publish warns that a call holds a worker thread"
+    warned()?
+    bdd_at = "pkg/live/features/native.feature:54: \"/notes/wait\" answers 200 with \"1\""
+    answers("/notes/wait", 200, "1")?
+    bdd_at = "pkg/live/features/native.feature:55: \"/notes/crash\" answers 503 with \"crashed\""
+    answers("/notes/crash", 503, "crashed")?
+    bdd_at = "pkg/live/features/native.feature:56: 11 seconds pass"
+    seconds_pass(11)
+    bdd_at = "pkg/live/features/native.feature:57: \"/notes/ana\" answers 200 with \"hello ana\""
+    answers("/notes/ana", 200, "hello ana")?
+}
+
+@tag("id-live-14", "only-binary", "linux", "native-compiler", "binary")
+test "id-live-14 a native app's failed publish leaves the old version serving [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+            let bin: str = env_of("LIVE_BIN")?
+            let compiler: str = env_of("LIVE_COMPILER")?
+            let example: str = env_of("LIVE_EXAMPLE")?
+            let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let notes = new_notes()
+            defer std.sync.Shared.release_mutex(move notes)
+            defer stop_built(notes)
+            provide { Built(bin, compiler, example, root, notes) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_live_14(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_live_15(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/live/features/native.feature:61: a running live server"
+    a_live_server()?
+    bdd_at = "pkg/live/features/native.feature:62: the notes workspace is imported"
+    notes_imported()?
+    bdd_at = "pkg/live/features/native.feature:63: the store's head is noted"
+    note_head()?
+    bdd_at = "pkg/live/features/native.feature:64: deploying \"notes\" natively is refused with \"native apps are off\""
+    deploy_refused("notes", "native apps are off")?
+    bdd_at = "pkg/live/features/native.feature:65: the store's head has not moved"
+    head_still()?
+    bdd_at = "pkg/live/features/native.feature:66: \"greet\" is deployed and answers \"hello, ana\""
+    deployed_answers("greet", "hello, ana")?
+    bdd_at = "pkg/live/features/native.feature:67: deploying \"absent\" natively is refused with \"native apps are off\""
+    deploy_refused("absent", "native apps are off")?
+}
+
+@tag("id-live-15", "only-binary", "linux", "native-compiler", "binary")
+test "id-live-15 without native apps turned on nothing of one is changed [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+            let bin: str = env_of("LIVE_BIN")?
+            let compiler: str = env_of("LIVE_COMPILER")?
+            let example: str = env_of("LIVE_EXAMPLE")?
+            let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let notes = new_notes()
+            defer std.sync.Shared.release_mutex(move notes)
+            defer stop_built(notes)
+            provide { Built(bin, compiler, example, root, notes) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_live_15(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
 fn sc_id_live_06(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/live/features/runners.feature:7: a running live server"
     a_live_server()?

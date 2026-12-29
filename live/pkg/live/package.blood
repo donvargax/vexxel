@@ -7,6 +7,7 @@ Package {
         common: Link { c_sources: ["shim.c"], c_flags: ["-std=gnu11"] }
     }
     deps: [
+        Dep { name: "packed", source: .Path { path: "../packed" } }
         Dep { name: "apps", source: .Path { path: "../apps" }, caps: [.Clock, .Env, .Fs, .Process, .Stdio], allow_ffi: true }
         Dep { name: "vexxeld", source: .Path { path: "../vexxeld" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

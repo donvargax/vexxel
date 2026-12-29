@@ -71,7 +71,7 @@ pub layer BloodBuilder: Builder needs { std.sys.Env, std.sys.Fs, std.sys.Process
                 }
             }
             paths.sort()
-            let out: str = "//vexxel:native 1\n"
+            let files: Vec<packed.File> = []
             // The root package's name, whether it is a program, and the members that are. As the
             // server, it takes no other package for the app's: an example or a tool beside it
             // may be a program of its own.
@@ -84,9 +84,7 @@ pub layer BloodBuilder: Builder needs { std.sys.Env, std.sys.Fs, std.sys.Process
             let programs: Vec<str> = []
             for path in paths {
                 let text: str = std.sys.Fs.read_text(std.path.join(folder, path))?
-                out.push("//vexxel:file ${text.len()} $path\n")
-                out.push(text)
-                out.push("\n")
+                files.push(packed.File { path: path.clone(), text: text.clone() })
                 if path == "package.blood" || path.ends_with("/package.blood") {
                     let .Some(name) = quoted(text, "name") else { continue }
                     let entry: bool = quoted(text, "entry") is .Some(_)
@@ -107,7 +105,7 @@ pub layer BloodBuilder: Builder needs { std.sys.Env, std.sys.Fs, std.sys.Process
                 }
                 root = programs[0].clone()
             }
-            Built { app: root, artifact: std.bytes.of_str(out) }
+            Built { app: root, artifact: packed.module(files.view_of()) }
         } catch {
             std.sys.IoError { .. } | std.Malformed { .. } => {
                 fail refused("folder.invalid", "cannot read the Blood package in $folder",

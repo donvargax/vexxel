@@ -1,0 +1,44 @@
+/// A native app: `GET /NAME` answers the greeting and the name. `crash` recurses until its stack
+/// is gone, and `wait` asks `pause` for its answer.
+namespace notes
+
+fn deep(n: u64, seed: [u8]) -> u64 {
+    let pad: [u8; 512] = [0u8; 512]
+    pad[n % 512] = seed[n % seed.len()]
+    let below: u64 = deep(n + 1, pad[0..512])
+    below + pad[(n + 1) % 512].to_u64()
+}
+
+fn pause() -> u32 { 1u32 }
+
+pub layer Web: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_endpoint(http.get_route("/{name}"), 0u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {
+            return res
+        }
+        let name: str = req.param(0u64) ?? ""
+        if name == "crash" {
+            let seed: [u8; 4] = [1u8; 4]
+            let got: u64 = deep(0, seed[0..4])
+            return http.Response.text(200u16, move "$got")
+        }
+        if name == "wait" { return http.Response.text(200u16, move "${pause()}") }
+        let said: str = noteslib.greeting()
+        http.Response.text(200u16, move "$said $name")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { Web } {
+            try {
+                http.serve(3000)?
+                0u8
+            } catch { _ => 1u8 }
+        }
+    }
+}

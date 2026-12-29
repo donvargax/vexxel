@@ -118,7 +118,7 @@ priv fn give_back(book: std.sync.Shared<std.sync.Mutex<Book>>, move slot: Slot) 
 
 /// Brings a held runner up to the writer: a new one from the seed when there is a newer seed,
 /// then the writes it has not replayed. Its revision after that.
-priv fn catch_up(mut slot: Slot, seed: u64, compiler: str, run: str) -> str needs { Pipe, std.sys.Fs } fails { Gone, std.sys.IoError } {
+priv fn catch_up(mut slot: Slot, seed: u64, compiler: str, run: str) -> str needs { Pipe, std.sys.Fs, std.sys.Stdio } fails { Gone, std.sys.IoError } {
     let home: str = "$run/runners/${slot.n}"
     if slot.seed != seed {
         if slot.handle != 0 { Pipe.stop(slot.handle) }

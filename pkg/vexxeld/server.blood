@@ -13,6 +13,11 @@ pub struct Site {
 @derive(std.Json)
 pub struct Deployed { app: str, id: str, previous: str, changes: Vec<str>, copy: str, warning: str, offered: str }
 
+/// What became of one module of a `Source` that has revisions: `id` is its source's, `current`
+/// the version that serves now, `ms` the time the deploy took.
+@derive(std.Json)
+struct Shipped { app: str, revision: str, id: str, previous: str, current: str, ms: u64, changes: Vec<str>, copy: str, warning: str, offered: str, error: str }
+
 @derive(std.Json)
 struct Listed { app: str, current: str, history: Vec<str> }
 
@@ -262,11 +267,25 @@ priv fn more(site: Site, op: str, body: [u8]) -> http.Response needs { Source, a
     let out: str = done.body.clone()
     let status: u16 = done.status
     for m in done.ship {
-        match publish(site, m.app, m.bytes.view_of())? {
-            .Done(deployed) => out.push("${std.json.encode(deployed)}\n"),
+        let serving: str = if m.revision.is_empty() { "" } else { apps.history_of(site.data, m.app)?.current() }
+        let started: u64 = std.sys.Clock.now()
+        let result: Published = publish(site, m.app, m.bytes.view_of())?
+        let ms: u64 = (std.sys.Clock.now() - started) / 1000000u64
+        match result {
+            .Done(deployed) => {
+                if m.revision.is_empty() { out.push("${std.json.encode(deployed)}\n") }
+                else {
+                    std.Log.log(.Info, m.app, "published from the store", [std.log.Field.Str("revision", m.revision.clone()), std.log.Field.Str("deployment", deployed.id[0..12].clone()), std.log.Field.Uint("ms", ms)])
+                    out.push("${std.json.encode(Shipped { app: m.app.clone(), revision: m.revision.clone(), id: deployed.id.clone(), previous: deployed.previous.clone(), current: deployed.id.clone(), ms, changes: deployed.changes.clone(), copy: deployed.copy.clone(), warning: deployed.warning.clone(), offered: deployed.offered.clone(), error: "" })}\n")
+                }
+            },
             .Refused(refused_as, problem) => {
                 status = refused_as
-                out.push("${std.json.encode(problem)}\n")
+                if m.revision.is_empty() { out.push("${std.json.encode(problem)}\n") }
+                else {
+                    std.Log.log(.Error, m.app, "saved, deployment failed", [std.log.Field.Str("revision", m.revision.clone()), std.log.Field.Str("serving", serving.clone())])
+                    out.push("${std.json.encode(Shipped { app: m.app.clone(), revision: m.revision.clone(), id: apps.hex(m.bytes.view_of()), previous: serving.clone(), current: serving.clone(), ms, changes: [], copy: "", warning: "", offered: "", error: "saved, deployment failed: ${problem.error}: ${problem.message}" })}\n")
+                }
             },
         }
     }
