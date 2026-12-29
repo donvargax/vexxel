@@ -56,7 +56,7 @@ priv fn passed(all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64, move job:
     apps.NativeHost.wake(lane)
 }
 
-priv struct Waited { ticket: u64, conn: http.ConnId, held: Held }
+priv struct Waited { ticket: u64, conn: http.ConnId, held: Pending }
 
 /// Runs one lane until the door closes.
 priv fn lane_loop(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64) needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Stats, std.Log, std.sys.Fs, std.sys.Clock } {

@@ -94,10 +94,10 @@ priv fn close_span(span: Option<Open>, failed: bool, fields: [std.log.Field]) ne
 }
 
 /// What a request's finish needs, kept while its app's call is suspended.
-pub struct Held { app: str, id: str, path: str, started: u64, root: Option<Open>, run: Option<Open> }
+pub struct Pending { app: str, id: str, path: str, started: u64, root: Option<Open>, run: Option<Open> }
 
 /// A request's answer, or its app's call left suspended on a lane.
-pub enum Step { Answered(http.Response), Waiting(Held) }
+pub enum Step { Answered(http.Response), Waiting(Pending) }
 
 /// The lane a request is on and the number its answer comes under.
 @derive(Copy)
@@ -229,12 +229,12 @@ pub fn started_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>,
             apps.Gate.leave(app)
             Step.Answered(closed_root(path, root, move res))
         },
-        .Suspended(id, started) => Step.Waiting(Held { app: app.clone(), id: id.clone(), path: path.clone(), started, root, run }),
+        .Suspended(id, started) => Step.Waiting(Pending { app: app.clone(), id: id.clone(), path: path.clone(), started, root, run }),
     }
 }
 
 /// The answer of a request whose app's call was suspended and has ended.
-pub fn finished_app(held: Held, got: apps.Reply) -> http.Response needs { apps.Gate, apps.Meter, Stats, std.Log, std.sys.Clock } {
+pub fn finished_app(held: Pending, got: apps.Reply) -> http.Response needs { apps.Gate, apps.Meter, Stats, std.Log, std.sys.Clock } {
     let res: http.Response = native_answer(held.app, held.id, held.path, got, held.run, held.started)
     apps.Meter.leave(held.app, 0)
     apps.Gate.leave(held.app)
@@ -244,7 +244,7 @@ pub fn finished_app(held: Held, got: apps.Reply) -> http.Response needs { apps.G
 /// One public request, answered before it returns. A name that serves nothing leaves no trace.
 pub fn serve_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     if no_app(site, app) is .Some(res) { return res.clone() }
-    // Held for the whole request, so that the code and the database it runs on stay the same.
+    // Pending for the whole request, so that the code and the database it runs on stay the same.
     apps.enter_app(app)
     match started_app(site, app, path, get, request, .None) {
         .Answered(res) => res.clone(),
