@@ -27,8 +27,11 @@ limits, are in the [README](README.md#native-apps).
 - **Other things held across a wait.** A request that waits on a worker route keeps its app's
   other requests out only for a `std.sync.Mutex` or `Shared.with_mutex` it holds. Not tracked: a
   semaphore permit, a `SingleFlight` leader, a SQL transaction (the lane's next request could
-  join an open SQLite transaction) and a hand-written `BEGIN`. A second request that waits on a
-  semaphore or follows a `SingleFlight` would hold the serving thread.
+  join an open SQLite transaction) and a hand-written `BEGIN`. **A semaphore permit held across
+  a wait can hang the app for good:** a second request that wants the permit blocks the serving
+  thread the first needs to go on. Seen in a test: neither request answered, later ones to that app
+  timed out, and the server did not stop on SIGTERM. A `SingleFlight` follower would likely do the
+  same (not tested).
 - **Several serving loops.** An app has one; one that forks several is refused at deploy.
 - **Liveness and readiness checks.** The server learns that an app is broken only when a
   request crashes it.
