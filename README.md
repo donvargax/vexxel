@@ -186,7 +186,8 @@ This is an internal build, and much of what the platform is meant to be is not t
 - **The image's server always runs the live way**, so there the shared key can run native code in the
   container, not only in the sandbox ([who can do what](live/README.md#who-can-do-what)). The
   compiler stays in memory beside the server.
-- **An app is a small Wasm module, not an ordinary Blood program.** Read
+- **An app is a small Wasm module, not an ordinary Blood program**, unless the server has been
+  given a compiler for [native apps](#native-apps), which are far less contained. Read
   [what a hosted app can do](#what-a-hosted-app-can-do), [its limits](#limits-of-each-app) and the
   server's [known limits](#known-limits) before writing one.
 
@@ -301,7 +302,8 @@ version to go back to. [The command's example](#try-it) deploys two versions and
 
 `vexxeld --help` lists the options. It has two doors, each on its own address:
 
-- **Public** (`127.0.0.1:8080`): `GET /APP` and `GET /APP/PATH` run the app. The reply carries
+- **Public** (`127.0.0.1:8080`): `GET /APP` and `GET /APP/PATH` run the app (a [native app](#native-apps)
+  takes any method). The reply carries
   `x-deployment`, the id of what served it. It is 500 when the app exits with an error, 503 when
   the server stops it (instructions, a fault), 429 when the app is over its limits and 404 when
   no app has the name.
@@ -390,12 +392,121 @@ was written after the copy is then gone, so keep the file you replace.
 | `fuel` | 20,000,000 | Instructions one request may run, host calls included. |
 | `fuel_per_sec` | 100,000,000 | Instructions a second. A request let in may run its whole `fuel`; what it overspends is owed, and the app is refused until that is paid. |
 | `max_pages` | 64 | Memory, in 64 KiB pages. |
-| `slots` | 2 | Requests running at once. The server runs 4 at once in all. |
+| `slots` | 2 | Requests admitted at once, those still waiting their turn included. A native app handles them one at a time. The server runs 4 requests at once in all. |
 | `kv_keys`, `kv_value` | 32, 4096 | Keys in the store, and bytes in a value. |
-| `max_wasm` | 262,144 | Bytes in a module. |
-| `max_deployments` | 32 | Modules kept. |
+| `max_wasm`, `max_native_source` | none | Bytes in a module, and in a native app's packed source. Unlimited unless you set them. |
+| `max_deployments` | none | Versions kept; unlimited unless set. A new version over it is refused. |
 
 Nothing limits the size of a database, and the work SQLite does is not counted in `fuel`.
+
+Uploads and request bodies have no size limit of their own: Blood's HTTP server addresses a little
+under 4 GiB. Both doors hold a whole body in memory before they look at it, the key included, so
+anyone who reaches a door can make the server take that much memory. There is no deadline either
+for a whole request to arrive or for a reply to leave, so a connection that says nothing stays
+open. A door holds at most 10,000 connections and gives a TLS handshake 10 s. A request head is
+at most 8 KiB with 32 header lines (Blood's defaults).
+
+### Native apps
+
+**For a real app, use a native app.** Until after the first release, the public door gives a Wasm
+app only `GET` requests; a native app takes every method.
+
+**Early work, on x86-64 Linux.** A server started with
+`--native DIR` also takes ordinary Blood programs: it builds them from source and runs them as
+native code inside its own process.
+
+**The compiler's checks are the only separation between native apps, and between an app and the
+server, and nobody has tested those checks against attacks.** An app's declared effects record what
+it says it needs; they do not confine it.
+Native code can reach everything the server can: its files, the shared key, its environment, every
+app's data and the network. Deploy only code you would run as the server's user.
+
+The container image carries the compiler, off unless you ask for it: add
+`--native /opt/vexxel/compiler` after the image name.
+
+Outside the image, build the compiler once (about 8 GiB of memory and ten minutes; it needs a checkout of Blood at
+v0.0.25, that release's toolchain, clang, lld, g++ and LLVM's `llvm-config`), then start the
+server with it. `--data` and `--native` must be absolute paths:
+
+```sh
+BLOOD_SRC=/path/to/blood STOCK=$HOME/.blood/toolchains/v0.0.25 sh native/build.sh "$PWD/../vexxel-native"
+./vexxeld serve --data "${TMPDIR:-/tmp}/vexxel-native-try" --native "$(cd ../vexxel-native && pwd)"
+./vexxel deploy path/to/app --native --app todo
+```
+
+The app is a program whose `main` sets itself up and calls `http.serve`. It is not changed: the
+server's `http.serve` opens no port, and hands it the requests for `/APP/...` with that prefix
+removed, any method. What `main` set up lives until the version is replaced or the server stops.
+A second version and `vexxel rollback` work as for any app. A build takes some minutes; the
+running version keeps answering.
+
+- **A call that traps** (an index out of bounds, say) answers 503, and the app's next request
+  starts it again. The memory the failed call held is lost until the server restarts.
+- **A segfault in the app's code**, such as recursion that runs out of stack, ends that call with
+  503, and the server and the other apps carry on. The instance that crashed is never entered
+  again. The app answers 503 while it waits 10, 20, 40, 80, 160 and then 300 seconds; after the
+  wait the next request starts a fresh copy of the same version. An instance that ran for 10
+  minutes starts the waits over. A deploy or a rollback waits for nothing.
+  - What the crashed copy held stays until the server restarts: in a small app with a database,
+    12 to 19 MB of memory and 3 open files each time. Restarting interrupts every app.
+  - It does not undo what the app wrote into memory before the fault, or free a lock it held: a
+    lock shared by the whole process stays held. A fault outside the app's code, or on a thread
+    the app started itself, still ends the server.
+- **No limit on time or memory.** `fuel`, `fuel_per_sec` and `max_pages` do not apply. A loop
+  that never ends holds a shared serving thread, and four of those stop every app. A leak grows
+  until the server restarts, and can take the server with it. Restarting the server is the remedy;
+  it interrupts every app.
+- A native app handles one request at a time: a second request waits until the first is answered,
+  also while the first only waits on a database or an outgoing call. `slots` sets how many are
+  admitted, the waiting ones included. Requests and
+  replies have no size limit of their own. `max_native_source`, `slots` and `max_deployments`
+  apply.
+- The Blood compiler refuses a source file over 16 MiB.
+- **Three ways of serving.** `http.serve`; `http.listen_on` with one direct `http.serve_on`; and
+  `http.BoundServer.bind` with `run` or `run_on_signals`. None of them opens the port the app
+  names. `listen_on` gives any listener the app opens, for HTTP or not, a loopback port of the
+  system's choosing, so nothing reaches one of another protocol.
+  - Requests to an app run one after another, whatever its `max_conns` or worker count says. A
+    handler that calls its own app waits for itself.
+  - While the app's worker pool is active (`WorkerLane.FromPool`), a route planned for a worker is
+    submitted to that pool, and its `WorkerHandler` runs on one of the pool's threads. The serving
+    thread, one of the server's shared four, is held until the answer is ready and checks for it
+    every 1 ms, an interval set by Vexxel's native adapter. The pool therefore adds no overlap.
+  - With no pool (`WorkerLane.None`), such a route goes to the app's `Exchange.handle` on the
+    serving thread, as in Blood's own server.
+  - With `serve_on` and `BoundServer`, `on_tick` and the `Ticker` never run, the app's own signal
+    watcher and `ServerHandle.reload` are not looked at, and `serve_on`'s options do nothing.
+  - With `BoundServer`, event streams and upgrades answer 501. A pulled body is collected whole,
+    so one that never ends never answers. The app's own `ServerConfig` limits still apply.
+- **Cleanup after a task scope may not run.** When a version that serves inside a `scope`, as one
+  with a worker pool does, is replaced, what follows the scope, `defer`s included, is often
+  skipped, and the server's log says `blood blame: caller std.tasks.pool_scope_exit`. The new
+  version and the other apps carry on. What must be kept has to be written as requests are served.
+- **One serving loop.** A deploy refuses a serving call inside a `fork`, and says so. Apps with
+  several serving loops are not supported.
+- **Do not deploy an app that listens any other way:** `serve_with`, `serve_on_signals`,
+  `run_tls`, `run_unix`, their `_on_signals` forms, `serve_exchange` or `std.sys.Net` itself. The
+  deploy succeeds, the app opens a real port inside the server, its first request through Vexxel
+  takes a serving thread for good, and the server no longer stops on `SIGTERM`.
+- An app gets no command-line arguments, and has no program file of its own to start again.
+- Relative paths are the app's folder, `DATA/apps/APP/files`, only while `main` sets up: open the
+  database there. Its files are not copied before a deploy, and a rollback leaves them as they are.
+- The app may be one standalone package or a local workspace with one program in it, deployed
+  unchanged: its `grants` apply, its `toolchain` pin is ignored, and its `.Blood` packages are the
+  ones Vexxel ships.
+- **A waiting app holds a thread.** A wait holds one of the four shared serving threads until it
+  ends, so other requests, of other apps too, can be slowed or, with all four held, stopped. Only
+  the wait for the next request, in any of the three ways of serving, frees its thread: a sleep or
+  an outgoing request holds it, also when called by name. Where a function that can wait is passed as a value and
+  called through it (`http.Client.Host` is one such use), the deploy succeeds and warns, naming
+  the function and where it is used, as `warning` with `--json`.
+- A `main` that fails ends the app's instance; what it failed with is not printed.
+- No third-party Git dependencies, and no `ffi` in the app's `package.blood`.
+- A `main` that fails to start shows at the first request, not at deploy.
+- What the app logs goes to the server's standard error, not to Devour.
+- A replaced version's code stays loaded until the server restarts.
+
+What may improve these is in the [roadmap](ROADMAP.md).
 
 ### Telemetry
 
@@ -472,7 +583,7 @@ browser's session can only read.
 | `pkg/apps/` | Deployments, rollback, each app's limits and data, and the runner that executes a module. |
 | `pkg/wasm/` | The Wasm interpreter. |
 | `live/` | [The live way](live/README.md): apps changed one definition at a time. |
-| `native/` | Compiler patches and the pass for native apps, which the server does not run yet. |
+| `native/` | The compiler patches, the link pass, the package patches and the shim for [native apps](#native-apps). |
 | `examples/hello/` | The sample app. |
 | `testdata/` | Apps only the scenarios deploy. |
 

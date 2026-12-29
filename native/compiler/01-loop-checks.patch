@@ -121,10 +121,9 @@ index c832fc9..cf36b1a 100644
              if term_branches_back(term, id) { run.state.looped = true }
 diff --git a/compiler/llvm/cpu_check.blood b/compiler/llvm/cpu_check.blood
 new file mode 100644
-index 0000000..1613a0a
 --- /dev/null
 +++ b/compiler/llvm/cpu_check.blood
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,54 @@
 +/// Loop checks: a compiled-in CPU budget for tenant code.
 +///
 +/// At every loop back-edge the emitted code reads a per-thread word the embedding host sets when the
@@ -150,6 +149,9 @@ index 0000000..1613a0a
 +    out.push("  %cpu_h_$n = icmp ne i64 %cpu_f_$n, 0\n")
 +    out.push("  br i1 %cpu_h_$n, label %cpu_trap_$n, label %cpu_ok_$n\n")
 +    out.push("cpu_trap_$n:\n")
++    // One trap per raise: the unwind after it runs scope and runtime code, and a second trap there
++    // ends the process (exit 101).
++    out.push("  store atomic volatile i64 0, ptr %cpu_a_$n monotonic, align 8\n")
 +    push_body_trap(mut out, mut fe, origin, BirTrapKind.StepBudgetExceeded)
 +    out.push("cpu_ok_$n:\n")
 +}
@@ -172,7 +174,7 @@ index 0000000..1613a0a
 +pub fn cpu_check_wanted(unit_name: str, source: Option<UnitSource>) -> bool {
 +    if unit_name_is_step_uncounted(unit_name) { return false }
 +    match source {
-+        Option.Some(s) => !s.file.contains("std/rt/") && !s.file.contains("std/sync")
++        Option.Some(s) => !s.file.contains("std/rt/") && !s.file.contains("std/sync") && !s.file.contains("std/tasks") && !s.file.contains("std/sys/")
 +        Option.None => true
 +    }
 +}

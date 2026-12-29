@@ -16,6 +16,30 @@ priv layer NoBuilder: Builder {
     fn build(folder: str) -> Built fails { Refused } { fail refused("folder.invalid", folder, "", bdd.exitcode.USAGE) }
 }
 
+priv layer NativeBuilder: Builder {
+    fn build(folder: str) -> Built fails { Refused } { fail refused("folder.invalid", folder, "", bdd.exitcode.USAGE) }
+    fn pack(_folder: str) -> Built fails { Refused } { Built { app: "web", artifact: [] } }
+}
+
+priv layer BlockingDoor: Door {
+    fn deploy(_to: Target, app: str, _artifact: Vec<u8>) -> Moved fails { Refused } {
+        Moved { app: app.clone(), id: "new", previous: "", warning: .Some("`web.nap` can wait and is used as a function value"), offered: .None }
+    }
+    fn rollback(_to: Target, app: str) -> Moved fails { Refused } { Moved { app: app.clone(), id: "", previous: "", warning: .None, offered: .None } }
+    fn apps(_to: Target) -> Apps fails { Refused } { Apps { apps: [] } }
+}
+
+@tag("smoke")
+test "a native deploy prints the server's warning, in text and as JSON" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, BlockingDoor, NativeBuilder } {
+        assert run(["deploy", "web", "--native"]) == 0
+        assert run(["deploy", "web", "--native", "--json"]) == 0
+        let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("warning: `web.nap` can wait and is used as a function value\n")
+        assert out.contains("\"warning\":\"`web.nap` can wait and is used as a function value\"")
+    }
+}
+
 @tag("smoke")
 test "a rollback prints the server's warning and the copy it offers" {
     provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, WarningDoor, NoBuilder } {

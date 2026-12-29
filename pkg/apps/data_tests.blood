@@ -17,7 +17,7 @@ priv fn shape_of(version: u64) -> str {
 }
 
 priv layer Shapes: Runner {
-    fn check(_module: [u8]) -> Option<str> { .None }
+    fn check(_app: str, _module: [u8]) -> Option<str> { .None }
     fn stores(_module: [u8]) -> bool { true }
     fn run(module: [u8], _path: str, _bounds: Bounds) -> Ran {
         Ran { code: 0, body: std.bytes.of_str(shape_of((module[0] - 48).to_u64())), kind: "", fault: "", fuel: 0, memory: 0 }
@@ -168,6 +168,55 @@ test "a deploy or a rollback keeps every value and says what the served code can
                 roll = (roll * 1103515245 + 12345) % 2147483648
                 step(mut m, (roll / 65536) % 5, n)?
             }
+        }
+    }
+}
+
+/// Takes every module, and counts the versions it was asked to check, as a native app's is built.
+priv layer Checked(checks: std.sync.Shared<std.sync.Mutex<u64>>): Runner {
+    fn check(_app: str, _module: [u8]) -> Option<str> {
+        std.sync.Shared.with_mutex<u64, ()>(checks, |mut n: u64| { n += 1 })
+        .None
+    }
+    fn stores(_module: [u8]) -> bool { false }
+    fn run(_module: [u8], _path: str, _bounds: Bounds) -> Ran {
+        Ran { code: 0, body: [], kind: "", fault: "", fuel: 0, memory: 0 }
+    }
+}
+
+priv fn native_version(n: u64) -> Vec<u8> { std.bytes.of_str("//vexxel:native 1\n$n") }
+
+// An example test: whether a refused version was checked, and so built, shows nowhere outside.
+test "a new version over max_deployments is refused before it is checked, and a kept one still deploys" {
+    provide { std.sys.Host } {
+        let checks: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+        defer std.sync.Shared.release_mutex(move checks)
+        let limits: Limits = limits_of(parse_limits("{\"default\":{\"max_deployments\":2}}")?, "app")
+        provide { std.sys.MemFs, Gates, Checked(checks) } {
+            for n in 1u64..3 { assert deploy("/data", "app", native_version(n).view_of(), limits)? is .Ok(_) }
+            let .Err(refused) = deploy("/data", "app", native_version(3).view_of(), limits)? else { assert false; return }
+            assert refused.rule == "deploy.limit" && refused.status == 409
+            assert std.sync.Shared.with_mutex<u64, u64>(checks, |mut n: u64| -> u64 { n }) == 2
+            assert deploy("/data", "app", native_version(1).view_of(), limits)? is .Ok(_)
+        }
+    }
+}
+
+test "an app keeps any number of versions unless max_deployments is set, for it or for all" {
+    provide { std.sys.Host } {
+        let checks: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+        defer std.sync.Shared.release_mutex(move checks)
+        let file: LimitsFile = parse_limits("{\"apps\":{\"small\":{\"max_deployments\":1},\"none\":{\"max_deployments\":0}}}")?
+        provide { std.sys.MemFs, Gates, Checked(checks) } {
+            // Zero keeps nothing, so an app never deployed is refused its first version unbuilt.
+            let .Err(none) = deploy("/data", "none", native_version(0).view_of(), limits_of(file, "none"))? else { assert false; return }
+            assert none.rule == "deploy.limit" && none.status == 409
+            assert std.sync.Shared.with_mutex<u64, u64>(checks, |mut n: u64| -> u64 { n }) == 0
+            for n in 0u64..40 { assert deploy("/data", "app", native_version(n).view_of(), limits_of(file, "app"))? is .Ok(_) }
+            assert deploy("/data", "small", native_version(0).view_of(), limits_of(file, "small"))? is .Ok(_)
+            let .Err(refused) = deploy("/data", "small", native_version(1).view_of(), limits_of(file, "small"))? else { assert false; return }
+            assert refused.rule == "deploy.limit"
+            assert limits_of(parse_limits("{\"default\":{\"max_deployments\":5}}")?, "app").max_deployments == .Some(5u64)
         }
     }
 }

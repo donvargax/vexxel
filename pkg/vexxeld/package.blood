@@ -2,8 +2,9 @@ Package {
     name: "vexxeld"
     version: "0.1.0"
     entry: "vexxeld.main"
+    ffi: Ffi { symbols: [] }
     deps: [
-        Dep { name: "apps", source: .Path { path: "../apps" }, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "apps", source: .Path { path: "../apps" }, caps: [.Clock, .Env, .Fs, .Process, .Stdio], allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "log.otlp", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }

@@ -44,14 +44,15 @@ priv fn absolute(path: str) -> str needs { std.sys.FsSys, std.sys.Stdio } {
 pub fn main() -> u8 {
     let args: Vec<str> = provide { std.sys.Host } { std.os.args() }
     let (rest, compiler, data, runners) = split_args(args)
-    provide {
+    provide { std.Unsafe } { provide {
         std.sys.Host,
         std.sys.FsSys,
         std.tasks.Tasks = std.tasks.PoolTasks,
         http.DnsLookup,
         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        apps.Native,
         Pipe,
-    } {
+    } { provide { apps.LoadedHost } {
         if rest.is_empty() || rest[0] != "serve" { return provide { vexxeld.NoSource } { vexxeld.start(rest) } }
         let count: Option<u64> = try std.text.parse_u64(runners)
         if compiler.is_empty() || data.is_empty() || count is .None {
@@ -79,5 +80,5 @@ pub fn main() -> u8 {
             },
         }
         provide { LiveSource(fd, run.clone(), compiler.clone(), book) } { vexxeld.start(rest) }
-    }
+    } } }
 }

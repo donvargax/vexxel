@@ -1,4 +1,5 @@
-/// What is deployed, on disk: DATA/apps/APP/ holds `deployments/ID.wasm`, `history.json`, `kv/`,
+/// What is deployed, on disk: DATA/apps/APP/ holds `deployments/ID.wasm` (a native app's is
+/// `ID.blood`, and its libraries are in `native/`, `native.blood`), `history.json`, `kv/`,
 /// `audit.log`, one line per control act, and for an app with a database what `data.blood` names. ID is the SHA-256 of the module's bytes. Acts on the
 /// store are not safe against each other: the server makes them one at a time.
 namespace apps
@@ -12,7 +13,8 @@ pub struct Refusal {
 
 /// What a deploy or a rollback did: `id` is served now, `previous` was before. `changes` are the
 /// statements run on the app's database and `copy` the copy taken before them; `warning` says
-/// what this code cannot read, and `offered` is a copy it can.
+/// what this code cannot read, with `offered` a copy it can, and after a deploy also what
+/// `Runner.warning` says of the module.
 pub struct Switched {
     pub id: str,
     pub previous: str,
@@ -66,15 +68,25 @@ priv fn audit(data: str, app: str, line: str) needs { std.sys.Fs, std.sys.Clock 
     std.sys.Fs.write_all(fd, std.bytes.of_str("${std.sys.Clock.wall().ns / 1000000} $line\n"))?
 }
 
-priv fn module_path(data: str, app: str, id: str) -> str { "${app_dir(data, app)}/deployments/$id.wasm" }
+/// `ID.wasm`, or `ID.blood` for a native app's source.
+priv fn module_path(data: str, app: str, id: str, native: bool) -> str {
+    let kind: str = if native { "blood" } else { "wasm" }
+    "${app_dir(data, app)}/deployments/$id.$kind"
+}
+
+/// Whether `id` is a native app's deployment.
+pub fn deployed_native(data: str, app: str, id: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    !id.is_empty() && std.sys.Fs.exists(module_path(data, app, id, true))?
+}
 
 pub fn module_of(data: str, app: str, id: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.read(module_path(data, app, id))?
+    let source: str = module_path(data, app, id, true)
+    std.sys.Fs.read(if std.sys.Fs.exists(source)? { source } else { module_path(data, app, id, false) })?
 }
 
 /// The shape the module declares: one run with the path `__schema` and no database.
 priv fn declared(data: str, app: str, module: [u8], id: str, limits: Limits) -> Result<Schema, Refusal> needs { Runner } {
-    let ran: Ran = Runner.run(module, "__schema", Bounds { app: app.clone(), deployment: id[0..12].clone(), limits, kv_dir: kv_dir(data, app), data_file: "" })
+    let ran: Ran = Runner.run(module, "__schema", Bounds { app: app.clone(), deployment: id[0..12].clone(), limits: limits.clone(), kv_dir: kv_dir(data, app), data_file: "" })
     let why: str = "the app asks for a database but does not declare its shape on the path __schema"
     if !ran.fault.is_empty() || ran.code != 0 { return .Err(refusal("schema.invalid", 400, why)) }
     try {
@@ -108,8 +120,8 @@ priv fn record(data: str, app: str, act: str, s: Switched) needs { std.sys.Fs, s
 }
 
 /// Changes the app's database as `want` declares, then points the name at `id`.
-priv fn point(data: str, app: str, id: str, want: Option<Schema>) -> Result<Switched, Refusal> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
-    let s: Switched = Switched { id: id.clone(), previous: "", changes: [], copy: "", warning: "", offered: "" }
+priv fn point(data: str, app: str, id: str, want: Option<Schema>, built: str) -> Result<Switched, Refusal> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let s: Switched = Switched { id: id.clone(), previous: "", changes: [], copy: "", warning: built.clone(), offered: "" }
     let differs: Vec<str> = []
     if want is .Some(shape) {
         match try_migrate(data, app, shape)? {
@@ -132,6 +144,7 @@ priv fn point(data: str, app: str, id: str, want: Option<Schema>) -> Result<Swit
         let judged: Judged = told(data, app, shape)
         s.offered = judged.offered.clone()
         let said: Vec<str> = []
+        if !built.is_empty() { said.push(built.clone()) }
         if !differs.is_empty() { said.push("not changed: ${std.text.join(differs, "; ")}") }
         if !judged.warning.is_empty() { said.push(judged.warning.clone()) }
         s.warning = std.text.join(said, "; ")
@@ -143,10 +156,25 @@ priv fn point(data: str, app: str, id: str, want: Option<Schema>) -> Result<Swit
 /// Keeps `module`, brings the app's database to the shape it declares and points the name at it.
 pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switched, Refusal> needs { Runner, Gate, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     if !valid_name(app) { return .Err(refusal("app.name-invalid", 400, "a name is 1 to 64 of a-z, 0-9 and -, not starting with -")) }
-    if module.len() > limits.max_wasm { return .Err(refusal("module.too-large", 413, "the module is over ${limits.max_wasm} bytes")) }
-    if Runner.check(module) is .Some(why) { return .Err(refusal("module.invalid", 400, why)) }
+    let (most, what) = if is_native(module) { (limits.max_native_source, "max_native_source") } else { (limits.max_wasm, "max_wasm") }
+    if most is .Some(most) {
+        if module.len() > most { return .Err(refusal("module.too-large", 413, "the module is over ${most} bytes ($what)")) }
+    }
     let id: str = hex(module)
     let all: str = "${app_dir(data, app)}/deployments"
+    let path: str = module_path(data, app, id, is_native(module))
+    // Before the check: a native app's builds it, and a refused version is to leave nothing. A
+    // version already kept is deployed again.
+    if limits.max_deployments is .Some(most) {
+        // An app never deployed has no folder yet, and keeps none.
+        let kept: u64 = if std.sys.Fs.exists(all)? { std.sys.Fs.list(all)?.len() } else { 0 }
+        if !std.sys.Fs.exists(path)? && kept >= most {
+            std.sys.Fs.make_dir_all(all)?
+            audit(data, app, "deploy refused=deploy.limit")?
+            return .Err(refusal("deploy.limit", 409, "the app already keeps $most deployments"))
+        }
+    }
+    if Runner.check(app, module) is .Some(why) { return .Err(refusal("module.invalid", 400, why)) }
     std.sys.Fs.make_dir_all(all)?
     std.sys.Fs.make_dir_all(kv_dir(data, app))?
     let want: Option<Schema> = .None
@@ -159,17 +187,11 @@ pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switc
             },
         }
     }
-    let path: str = module_path(data, app, id)
-    if !std.sys.Fs.exists(path)? {
-        if std.sys.Fs.list(all)?.len() >= limits.max_deployments {
-            audit(data, app, "deploy refused=deploy.limit")?
-            return .Err(refusal("deploy.limit", 409, "the app already keeps ${limits.max_deployments} deployments"))
-        }
-        std.sys.Fs.write(path, module.to_vec())?
-    }
+    if !std.sys.Fs.exists(path)? { std.sys.Fs.write(path, module.to_vec())? }
     close_app(app)
     defer Gate.open(app)
-    point(data, app, id, want)?
+    let built: str = Runner.warning(app, module)
+    point(data, app, id, want, built)?
 }
 
 /// Moves the app's name back and leaves its database as it is. Code that cannot read all of it is

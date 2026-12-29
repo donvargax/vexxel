@@ -1,5 +1,5 @@
-/// A folder with a Blood app, turned into what the control door takes: a Wasm module and a name.
-/// A later runner that takes something else changes this file and the body `Door.deploy` sends.
+/// A folder with a Blood app, turned into what the control door takes: a name, and a Wasm module
+/// or, for a native app, its source, which the server builds.
 namespace vexxel
 
 pub struct Built { pub app: str, pub artifact: Vec<u8> }
@@ -7,6 +7,10 @@ pub struct Built { pub app: str, pub artifact: Vec<u8> }
 pub service Builder {
     /// The package's own name, and the module built from it.
     fn build(folder: str) -> Built fails { Refused }
+    /// The package's own name, and its source files as a native app's module.
+    fn pack(folder: str) -> Built fails { Refused } {
+        fail refused("folder.invalid", "$folder cannot be packed as a native app", "", bdd.exitcode.USAGE)
+    }
 }
 
 /// Builds with the `blood` on `PATH`, leaving the module in the folder's `.blood/`.
@@ -47,6 +51,101 @@ pub layer BloodBuilder: Builder needs { std.sys.Env, std.sys.Fs, std.sys.Process
         }
         Built { app: name, artifact }
     }
+
+    /// Every `.blood` file under the folder, and no folder that starts with `.`, in the order of
+    /// their paths: the same source is the same version.
+    fn pack(folder: str) -> Built fails { Refused } {
+        try {
+            let paths: Vec<str> = []
+            let folders: Vec<str> = [""]
+            while !folders.is_empty() {
+                let under: str = try { folders.pop()? } catch { std.NotFound {} => break }
+                for entry in std.sys.Fs.list(std.path.join(folder, under))? {
+                    if entry.name.starts_with(".") { continue }
+                    let path: str = if under.is_empty() { entry.name.clone() } else { "$under/${entry.name}" }
+                    if entry.kind is std.sys.FileKind.Dir {
+                        folders.push(path)
+                    } else if path.ends_with(".blood") {
+                        paths.push(path)
+                    }
+                }
+            }
+            paths.sort()
+            let out: str = "//vexxel:native 1\n"
+            // The root package's name, whether it is a program, and the members that are. As the
+            // server, it takes no other package for the app's: an example or a tool beside it
+            // may be a program of its own.
+            let patterns: Vec<str> = []
+            for path in paths {
+                if path == "workspace.blood" { patterns = member_patterns(std.sys.Fs.read_text(std.path.join(folder, path))?) }
+            }
+            let root: str = ""
+            let runs: bool = false
+            let programs: Vec<str> = []
+            for path in paths {
+                let text: str = std.sys.Fs.read_text(std.path.join(folder, path))?
+                out.push("//vexxel:file ${text.len()} $path\n")
+                out.push(text)
+                out.push("\n")
+                if path == "package.blood" || path.ends_with("/package.blood") {
+                    let .Some(name) = quoted(text, "name") else { continue }
+                    let entry: bool = quoted(text, "entry") is .Some(_)
+                    if path == "package.blood" {
+                        root = name
+                        runs = entry
+                    } else if entry && is_member(patterns, path) {
+                        programs.push(name)
+                    }
+                }
+            }
+            // The root's program, else the one member's. A lone package with no entry is sent for
+            // the server's build to refuse.
+            if !runs && !(programs.is_empty() && !root.is_empty()) {
+                if programs.len() != 1 {
+                    fail refused("folder.invalid", "$folder holds ${programs.len()} programs, not one",
+                        "A native app is a package, or a workspace with one member that has an entry.", bdd.exitcode.USAGE)
+                }
+                root = programs[0].clone()
+            }
+            Built { app: root, artifact: std.bytes.of_str(out) }
+        } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => {
+                fail refused("folder.invalid", "cannot read the Blood package in $folder",
+                    "Give the folder of a Blood package.", bdd.exitcode.USAGE)
+            },
+            _ => ?,
+        }
+    }
+}
+
+/// The strings of the workspace file's `members`.
+priv fn member_patterns(workspace: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts: Vec<str> = workspace.split("members:")
+    if parts.len() < 2 { return out }
+    let listed: Vec<str> = parts[1].split("]")
+    let quoted: Vec<str> = listed[0].split("\"")
+    for i in 0u64..quoted.len() {
+        if i % 2 == 1 { out.push(quoted[i].clone()) }
+    }
+    out
+}
+
+/// Whether a `members` pattern takes the folder of the package file at `path`.
+priv fn is_member(patterns: Vec<str>, path: str) -> bool {
+    let dir: str = path[0..path.len() - "/package.blood".len()].clone()
+    for pattern in patterns {
+        let taken: bool = if pattern.ends_with("/**") {
+            dir.starts_with(pattern[0..pattern.len() - 2])
+        } else if pattern.ends_with("/*") {
+            let under: str = pattern[0..pattern.len() - 1].clone()
+            dir.starts_with(under) && !dir[under.len()..dir.len()].contains("/")
+        } else {
+            dir == pattern
+        }
+        if taken { return true }
+    }
+    false
 }
 
 priv fn incomplete(folder: str, field: str) -> Refused {

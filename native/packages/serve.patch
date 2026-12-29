@@ -1,0 +1,363 @@
+diff --git a/pkg/http/app/routes.blood b/pkg/http/app/routes.blood
+index 72ffbb0..fd53c86 100644
+--- a/pkg/http/app/routes.blood
++++ b/pkg/http/app/routes.blood
+@@ -1359,7 +1359,7 @@ pub fn listen(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoEr
+ /// interface, so a server behind a proxy or in a container is reachable from outside this machine.
+ pub fn listen_on(addr: u32, port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+     std.sys.Net.listen(
+-        std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(addr), port),
++        std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), 0u16),
+         std.sys.ListenOptions { backlog: SHARD_BACKLOG },
+     )?
+ }
+@@ -1378,7 +1378,7 @@ pub fn listen_reuseport(port: u16) -> std.os.Fd needs { std.sys.Net } fails { st
+ 
+ /// Opens a `SO_REUSEPORT` TCP listener on `addr:port` (`ANY_ADDR` for every interface).
+ pub fn listen_reuseport_on(addr: u32, port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+-    std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(addr), port), std.sys.ListenOptions { reuse_port: true, backlog: SHARD_BACKLOG })?
++    std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), 0u16), std.sys.ListenOptions { reuse_port: true, backlog: SHARD_BACKLOG })?
+ }
+ 
+ /// A group of `>= 1` non-blocking TCP listeners bound to one `addr:port` (an ordinary
+diff --git a/pkg/http/app/testkit.blood b/pkg/http/app/testkit.blood
+index b2e1feb..f41dfdc 100644
+--- a/pkg/http/app/testkit.blood
++++ b/pkg/http/app/testkit.blood
+@@ -484,10 +484,12 @@ priv fn drive_test_conn(
+     body_bytes: [u8],
+     head_only: bool,
+     wait_continue: bool,
++    now: Now,
++    max_reply: u64,
++    max_steps: u64,
+ ) -> TestRes needs { ServiceDispatchOps } {
+-    let now: Now = testkit_now()
+     let conn: Conn = Conn.open(config, now.ms)
+-    let reader: Reader = Reader.new(MAX_REPLY_BODY, head_only)
++    let reader: Reader = Reader.new(max_reply, head_only)
+     let body_sent: bool = body_bytes.len() == 0
+     let saw_continue: bool = false
+     let server_closed: bool = false
+@@ -497,7 +499,7 @@ priv fn drive_test_conn(
+         body_sent = true
+     }
+     let need_receive: bool = true
+-    for _step in 0..TESTKIT_MAX_STEPS {
++    for _step in 0..max_steps {
+         if need_receive {
+             let _ = received_dispatch_mode(mut conn, router, NO_CONN_ID, config, now, false)
+             need_receive = false
+@@ -559,7 +561,7 @@ priv fn dispatch_test_req(req: TestReq, router: Router, config: Config) -> TestR
+     }
+     let body: [u8] = req.body.view_of()
+     let wait_continue: bool = body.len() > 0 && test_req_expects_continue(req)
+-    drive_test_conn(router, config, head.view_of(), body, req.method is Method.Head, wait_continue)
++    drive_test_conn(router, config, head.view_of(), body, req.method is Method.Head, wait_continue, testkit_now(), MAX_REPLY_BODY, TESTKIT_MAX_STEPS)
+ }
+ 
+ priv fn route_conflict_res(err: RouteConflict) -> TestRes {
+@@ -631,6 +633,6 @@ pub fn call_raw(raw_bytes: [u8], config: Config) -> TestRes needs { App } {
+     }
+     let head_only: bool = raw_bytes.len() >= 5 && std.bytes.eq(raw_bytes[0..5], b"HEAD ")
+     provide { NoHeadGateOps, AppDispatchOps } {
+-        drive_test_conn(router, config, raw_bytes, b"", head_only, false)
++        drive_test_conn(router, config, raw_bytes, b"", head_only, false, testkit_now(), MAX_REPLY_BODY, TESTKIT_MAX_STEPS)
+     }
+ }
+diff --git a/pkg/http/server/app_service.blood b/pkg/http/server/app_service.blood
+index 9cb6d68..779fae3 100644
+--- a/pkg/http/server/app_service.blood
++++ b/pkg/http/server/app_service.blood
+@@ -831,10 +831,87 @@ priv fn serve_router_on(
+     }
+ }
+ 
+-/// Listens on `127.0.0.1:port` and serves the provided [[App]] with default [[ServeOptions]].
+-/// Compiles the app's [[Router]] via [[compile_app]] before binding the socket.
++/// Vexxel's mailbox: how a hosted app gets its requests and gives its replies. `vexxel_wait`
++/// suspends the app until the server writes in it.
++///
++/// The mailbox: fd -1, a mark, a word from the server (8 bytes at 16), one from here (at 24), the
++/// request's bytes (at 32) and the reply's (at 65568). Both go through in as many pieces as they
++/// need, so neither has a size of its own. The server's word is a piece's length, with bit 63 when
++/// more follow, or bit 62 for "send the next piece of the reply", or bit 61 for "stop". It is
++/// cleared once the word is done with, and the word from here is the reply piece's length, with bit
++/// 63 when more follow.
++priv struct VexxelBox { mail: Vec<u8> }
++
++priv fn vexxel_box() -> VexxelBox {
++    let mail: Vec<u8> = Vec.filled(1048576, 0u8)
++    for i in 0u64..4 { mail[i] = 255u8 }
++    for i in 0u64..8 { mail[8 + i] = "VEXXEL01".byte(i) }
++    VexxelBox { mail }
++}
++
++priv fn vexxel_word(box: VexxelBox) -> u64 {
++    let word: u64 = 0
++    for i in 0u64..8 { word = word | (box.mail[16 + i].to_u64() << (8 * i)) }
++    word
++}
++
++priv fn vexxel_done(mut box: VexxelBox) {
++    for i in 0u64..8 { box.mail[16 + i] = 0u8 }
++}
++
++/// The next request's bytes; none when the server says stop, so the app's `main` cleans up and ends.
++priv fn vexxel_next(mut box: VexxelBox) -> Option<std.bytes.Bytes> {
++    let got = std.bytes.Bytes.new()
++    loop {
++        std.os.vexxel_wait(mut box.mail)
++        let word: u64 = vexxel_word(box)
++        if word == 0 { continue }
++        if word == (1u64 << 61) { return .None }
++        got.push_bytes(box.mail[32..32 + (word & ((1u64 << 63) - 1))])
++        if (word & (1u64 << 63)) == 0 { return .Some(move got) }
++        vexxel_done(mut box)
++    }
++}
++
++/// Gives the server `reply`, a piece for each time it asks.
++priv fn vexxel_reply(mut box: VexxelBox, reply: [u8]) {
++    let sent: u64 = 0
++    loop {
++        let n: u64 = std.num.min<u64>(reply.len() - sent, 983008)
++        for i in 0u64..n { box.mail[65568 + i] = reply[sent + i] }
++        sent += n
++        let said: u64 = if sent < reply.len() { n | (1u64 << 63) } else { n }
++        for i in 0u64..8 { box.mail[24 + i] = ((said >> (8 * i)) & 255).to_u8() }
++        vexxel_done(mut box)
++        if sent == reply.len() { return }
++        while vexxel_word(box) == 0 { std.os.vexxel_wait(mut box.mail) }
++    }
++}
++
++/// Serves the provided [[App]]. Vexxel listens for it, so `port` is not opened.
+ pub fn serve(port: u16) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict } {
+-    serve_with(port, ServeOptions {}, |_ms: u64| -> TickAction { TickAction.Continue })?
++    let router = compile_app()?
++    let box = vexxel_box()
++    loop {
++        let .Some(rx) = vexxel_next(mut box) else { break }
++        let scan: u64 = 0
++        let out = std.bytes.Bytes.new()
++        match http.next_request(rx.view_of(), mut scan, std.u64.MAX) {
++            http.Parsed.Whole { req } => {
++                let request: Request = Request.from_wire(req, move rx)
++                let res: Response = dispatch(router, mut request)
++                out.push_bytes(std.bytes.of_str("${res.status}\n").view_of())
++                if !res.content_type.is_empty() {
++                    out.push_bytes(std.bytes.of_str("Content-Type: ${res.content_type}\r\n").view_of())
++                }
++                out.push_bytes(std.bytes.of_str(res.headers).view_of())
++                out.push_bytes(std.bytes.of_str("\r\n").view_of())
++                out.push_bytes(res.body.as_bytes())
++            },
++            _ => out.push_bytes(std.bytes.of_str("400\n\r\n").view_of()),
++        }
++        vexxel_reply(mut box, out.view_of())
++    }
+ }
+ 
+ /// Listens on `options.addr:port` (default [[LOOPBACK]]; use [[ANY_ADDR]] for every interface)
+@@ -864,12 +941,7 @@ pub fn serve_with(port: u16, options: ServeOptions, on_tick: |u64| -> TickAction
+ /// delegate `Poll.open` to [[std.sys.Poll.Live]] return a system queue and are treated as
+ /// `Poll.Live`).
+ pub fn serve_on(listener: std.os.Fd, options: ServeOptions, on_tick: |u64| -> TickAction) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict } {
+-    let router = compile_app()?
+-    std.sys.Net.set_nonblocking(listener, true)?
+-    let has_native = std.sys.Net.native_fd(listener) is .Some
+-    let none: Option<std.os.Fd> = .None
+-    defer drop_owned_listener(move none)
+-    serve_router_on(listener.borrow().raw_fd(), has_native, mut none, router, options, on_tick)?
++    serve(0u16)?
+ }
+ 
+ /// Serves like [[serve_on]], draining as soon as `signals` delivers a signal or `on_tick` returns
+diff --git a/pkg/http/server/exchange.blood b/pkg/http/server/exchange.blood
+index 6584a36..0b96247 100644
+--- a/pkg/http/server/exchange.blood
++++ b/pkg/http/server/exchange.blood
+@@ -2112,3 +2112,124 @@ pub fn TestServer.get(server: TestServer, target: str) -> TestRes needs { Exchan
+ pub fn TestServer.post_json<T: std.Json>(server: TestServer, target: str, value: T) -> TestRes needs { Exchange } {
+     server.call(TestReq.post(target).json<T>(value))
+ }
++
++/// Vexxel runs one request of an app at a time. A route planned for a worker goes to the app's
++/// pool through its [[WorkerLane]], as on the app's own port, and the loop waits for the answer;
++/// with no pool it stays on [[Exchange.handle]].
++priv layer VexxelWorkers: Exchange needs { Exchange, WorkerLane, std.sys.Clock } {
++    fn routes(mut b: RouterBuilder) fails { RouteConflict } {
++        Exchange.routes(mut b)?
++    }
++
++    fn check_head(meta: RequestMeta, req: Request) -> ExchangeHeadVerdict {
++        Exchange.check_head(meta, req)
++    }
++
++    fn handle(meta: RequestMeta, mut req: Request, body: CompletedBody) -> Outcome {
++        if !(meta.body_plan is BodyPlan.Worker { .. }) || !WorkerLane.is_active() {
++            return Exchange.handle(meta, mut req, body)
++        }
++        let work: Request = Request {
++            head: req.head,
++            body_span: req.body_span,
++            trailers: req.trailers,
++            params: req.params,
++            param_count: req.param_count,
++            route_id: req.route_id,
++            match_status: req.match_status,
++            allow: std.mem.replace<str>(mut req.allow, ""),
++            pattern: std.mem.replace<str>(mut req.pattern, ""),
++            rx: std.mem.replace<std.bytes.Bytes>(mut req.rx, std.bytes.Bytes.new()),
++        }
++        match WorkerLane.try_submit(VEXXEL_REACTOR, meta.conn_id, meta, move work, body.clone()) {
++            .Ok(()) => {
++                loop {
++                    let done: Vec<OffloadResult<Outcome>> = Vec.new()
++                    let _ = WorkerLane.drain_into(VEXXEL_REACTOR, mut done)
++                    for item in move done {
++                        let OffloadResult { conn: _, value } = move item
++                        return value
++                    }
++                    if WorkerLane.is_closed() { return Outcome.Reply(Response.status(503u16)) }
++                    std.sys.Clock.sleep(std.time.millis(1))
++                }
++            },
++            .Err((overloaded, _back)) => Outcome.Reply(Overloaded.to_response(overloaded)),
++        }
++    }
++
++    fn on_send(meta: RequestMeta, mut head: ResponseHead) {
++        Exchange.on_send(meta, mut head)
++    }
++
++    fn pull(meta: RequestMeta, flight: FlightId, mut out: std.bytes.Bytes) -> PullStep {
++        Exchange.pull(meta, flight, mut out)
++    }
++
++    fn pipe_chunk(meta: RequestMeta, flight: FlightId, chunk: [u8], done: bool, mut out: std.bytes.Bytes) -> PullStep {
++        Exchange.pipe_chunk(meta, flight, chunk, done, mut out)
++    }
++
++    fn on_upgrade(meta: RequestMeta, flight: FlightId, move detached: DetachedConn) -> Option<DetachedConn> {
++        Exchange.on_upgrade(meta, flight, move detached)
++    }
++
++    fn on_close(meta: RequestMeta, reason: StreamCloseReason) {
++        Exchange.on_close(meta, reason)
++    }
++}
++
++/// A response as the mailbox takes it. A stream or an upgrade does not end in one piece, and the
++/// server cannot carry it.
++priv fn vexxel_frame(res: TestRes) -> std.bytes.Bytes {
++    let out = std.bytes.Bytes.new()
++    let streamed: bool = false
++    for h in res.headers {
++        if h.0.eq_ignore_ascii_case("content-type") && h.1.starts_with("text/event-stream") { streamed = true }
++    }
++    if res.error is .Some(_) || res.status == 101u16 || streamed {
++        out.push_bytes(std.bytes.of_str("501\nContent-Type: text/plain\r\n\r\nVexxel does not carry this response: no streams or upgrades.\n").view_of())
++        return out
++    }
++    out.push_bytes(std.bytes.of_str("${res.status}\n").view_of())
++    for h in res.headers {
++        let framing: bool = h.0.eq_ignore_ascii_case("content-length") || h.0.eq_ignore_ascii_case("transfer-encoding")
++        if !framing && !h.0.eq_ignore_ascii_case("connection") && !h.0.eq_ignore_ascii_case("date") {
++            out.push_bytes(std.bytes.of_str("${h.0}: ${h.1}\r\n").view_of())
++        }
++    }
++    out.push_bytes(std.bytes.of_str("\r\n").view_of())
++    out.push_bytes(res.body.view_of())
++    out
++}
++
++priv const VEXXEL_REACTOR: u64 = 1
++
++priv fn vexxel_dispatch(session: ExchangeSession, router: Router, config: Config, raw: [u8], head_only: bool, now: Now) -> TestRes needs { Exchange } {
++    provide { SseHub.None, WorkerLane.None, PipeLane.None, ExchangeDispatchOps(session, 0u64) } {
++        drive_test_conn(router, config, raw, b"", head_only, false, now, std.u64.MAX, std.u64.MAX)
++    }
++}
++
++/// The loop behind [[BoundServer.run]] under Vexxel: each request, as the bytes it came in, goes
++/// through the same [[Conn]] pipeline and the app's [[Exchange]] as on its own port.
++priv fn vexxel_exchange(config: Config) needs { Exchange, WorkerLane, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict } {
++    let router: Router = compile_exchange()?
++    let session: ExchangeSession = ExchangeSession.new()
++    defer session.close()
++    let date_cache: DateCache = DateCache.new()
++    let claimed: bool = WorkerLane.is_active() && WorkerLane.claim_reactor(VEXXEL_REACTOR, OffloadWake.none())
++    defer { if claimed { WorkerLane.release_reactor(VEXXEL_REACTOR) } }
++    let box = vexxel_box()
++    loop {
++        let .Some(rx) = vexxel_next(mut box) else { break }
++        let raw: [u8] = rx.view_of()
++        let head_only: bool = raw.len() >= 5 && std.bytes.eq(raw[0..5], b"HEAD ")
++        let now: Now = date_cache.now()
++        let res: TestRes = provide { VexxelWorkers } {
++            vexxel_dispatch(session, router, config, raw, head_only, now)
++        }
++        let out: std.bytes.Bytes = vexxel_frame(res)
++        vexxel_reply(mut box, out.view_of())
++    }
++}
+diff --git a/pkg/http/server/server.blood b/pkg/http/server/server.blood
+index b1280cc..e8a0175 100644
+--- a/pkg/http/server/server.blood
++++ b/pkg/http/server/server.blood
+@@ -916,10 +916,20 @@ priv fn bound_server_tls_loop(move s: BoundServer, move server: tls.TlsServer) n
+ /// the `io_uring` reactor and falls back to the `Poll` [[Reactor]] if `io_uring` is unavailable.
+ /// Fails with `IoKind.Invalid` if `s` was bound with
+ /// [[BoundServer.bind_unix]] (use [[BoundServer.run_unix]] instead).
++/// [[BoundServer.run]] as Vexxel hosts it: the server listens, so this one closes its listener at
++/// the end and takes requests from the server. `on_tick` does not run, and [[ServerHandle]] sees
++/// the server ready until the server stops it.
++priv fn vexxel_bound(move s: BoundServer) needs { Exchange, WorkerLane, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict } {
++    let BoundServer { listener, config, handle } = move s
++    let owned: Option<std.os.Fd> = .Some(move listener)
++    defer bound_server_finish(move handle, move owned)
++    handle.set_ready(true)
++    vexxel_exchange(config.config)?
++    handle.shutdown()
++}
++
+ pub fn BoundServer.run(move s: BoundServer) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict } {
+-    provide { NoServerSignals, TcpServerAccept } {
+-        bound_server_loop(move s, .Tcp)?
+-    }
++    vexxel_bound(move s)?
+ }
+ 
+ /// Like [[BoundServer.run]], also watching `signals`: `SIGHUP` bumps `generation` (matching
+@@ -928,9 +938,7 @@ pub fn BoundServer.run(move s: BoundServer) needs { Exchange, Ticker, SseHub, Wo
+ /// signal (such as `SIGINT` or `SIGTERM`) clears readiness and triggers graceful drain.
+ /// Always runs on the `Poll` [[Reactor]] rather than `io_uring` on Linux.
+ pub fn BoundServer.run_on_signals(move s: BoundServer, signals: std.sys.SignalWatcher) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, RouteConflict } {
+-    provide { LiveServerSignals(signals), TcpServerAccept } {
+-        bound_server_loop(move s, .TcpSignals)?
+-    }
++    vexxel_bound(move s)?
+ }
+ 
+ /// Like [[BoundServer.run]], for a Unix-domain [[BoundServer]] created with
+diff --git a/std/os.blood b/std/os.blood
+index 68b3da8..df11cec 100644
+--- a/std/os.blood
++++ b/std/os.blood
+@@ -682,3 +682,14 @@ pub fn std.os.shell_quote(x: str) -> str {
+     let len = out.len()
+     text_into_str(out.into_buf(), len)
+ }
++
++/// Vexxel: waits for the server, on a mailbox that `poll` takes as one descriptor of -1.
++priv extern service VexxelPoll {
++    fn poll(@ptr mut box: [u8], nfds: std.ffi.CNfds, timeout_ms: i32) -> i32 = "poll";
++}
++
++pub fn std.os.vexxel_wait(mut box: [u8]) {
++    provide { VexxelPoll } {
++        let _ = VexxelPoll.poll(mut box, std.ffi.CNfds.from_u64(1), -1i32)
++    }
++}

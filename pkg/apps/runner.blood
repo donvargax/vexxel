@@ -30,10 +30,15 @@ pub struct Ran {
 
 pub shareable service Runner {
     /// Why the module could never run here, when it could not.
-    fn check(module: [u8]) -> Option<str>
+    /// `app` is where a native app's library is built.
+    fn check(app: str, module: [u8]) -> Option<str>
+    /// What a module that `check` took should tell whoever deploys it; "" for nothing.
+    fn warning(_app: str, _module: [u8]) -> str { "" }
     /// Whether the module asks for a database, and so declares its shape.
     fn stores(module: [u8]) -> bool
     fn run(module: [u8], path: str, bounds: Bounds) -> Ran
+    /// A whole HTTP/1.1 request for a native app.
+    fn answer(_module: [u8], _request: [u8], _bounds: Bounds) -> Reply { no_reply("this server takes no native apps") }
 }
 
 /// The host functions and their (params, results).
@@ -268,37 +273,42 @@ priv fn drive_with_data(m: wasm.Module, mut x: wasm.Instance, b: Bounds, path: s
     }
 }
 
-pub layer WasmRunner: Runner needs { std.sys.Fs, std.sys.Clock, std.Log } {
-    fn check(module: [u8]) -> Option<str> {
-        try {
-            let m: wasm.Module = wasm.load(module)?
-            for i in m.imports {
-                if !known(i.from, i.name) { return .Some("it imports ${i.from}.${i.name}, which this server does not have") }
-            }
-            .None
-        } catch { wasm.Fault { why } => .Some(why) }
-    }
-
-    fn stores(module: [u8]) -> bool {
-        try { asks_database(wasm.load(module)?) } catch { wasm.Fault { .. } => false }
-    }
-
-    /// One request in a fresh instance.
-    fn run(module: [u8], path: str, bounds: Bounds) -> Ran {
-        let ran: Ran = Ran { code: 0, body: [], kind: "", fault: "", fuel: 0, memory: 0 }
-        try {
-            let m: wasm.Module = wasm.load(module)?
-            let x: wasm.Instance = wasm.instantiate(m, wasm.Limits { fuel: bounds.limits.fuel, max_pages: bounds.limits.max_pages })?
-            defer {
-                ran.fuel = bounds.limits.fuel - x.fuel
-                ran.memory = x.mem.len()
-            }
-            drive_with_data(m, mut x, bounds, path, mut ran)?
-        } catch {
-            wasm.Fault { why } => { ran.fault = why },
-            std.sys.IoError { .. } => { ran.fault = "the app's storage failed" },
-            sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => { ran.fault = "the app's database could not be opened" },
+fn wasm_check(module: [u8]) -> Option<str> {
+    if is_native(module) { return .Some("it is a native app, and this server was started without --native") }
+    try {
+        let m: wasm.Module = wasm.load(module)?
+        for i in m.imports {
+            if !known(i.from, i.name) { return .Some("it imports ${i.from}.${i.name}, which this server does not have") }
         }
-        ran
+        .None
+    } catch { wasm.Fault { why } => .Some(why) }
+}
+
+fn wasm_stores(module: [u8]) -> bool {
+    try { asks_database(wasm.load(module)?) } catch { wasm.Fault { .. } => false }
+}
+
+/// One request in a fresh instance.
+fn wasm_run(module: [u8], path: str, bounds: Bounds) -> Ran needs { std.sys.Fs, std.sys.Clock, std.Log } {
+    let ran: Ran = Ran { code: 0, body: [], kind: "", fault: "", fuel: 0, memory: 0 }
+    try {
+        let m: wasm.Module = wasm.load(module)?
+        let x: wasm.Instance = wasm.instantiate(m, wasm.Limits { fuel: bounds.limits.fuel, max_pages: bounds.limits.max_pages })?
+        defer {
+            ran.fuel = bounds.limits.fuel - x.fuel
+            ran.memory = x.mem.len()
+        }
+        drive_with_data(m, mut x, bounds, path, mut ran)?
+    } catch {
+        wasm.Fault { why } => { ran.fault = why },
+        std.sys.IoError { .. } => { ran.fault = "the app's storage failed" },
+        sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => { ran.fault = "the app's database could not be opened" },
     }
+    ran
+}
+
+pub layer WasmRunner: Runner needs { std.sys.Fs, std.sys.Clock, std.Log } {
+    fn check(_app: str, module: [u8]) -> Option<str> { wasm_check(module) }
+    fn stores(module: [u8]) -> bool { wasm_stores(module) }
+    fn run(module: [u8], path: str, bounds: Bounds) -> Ran { wasm_run(module, path, bounds) }
 }

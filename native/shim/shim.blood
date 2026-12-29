@@ -1,0 +1,158 @@
+/// Each app's waiting call keeps its state in a block the server maps. Which block is the current
+/// one is the serving thread's own: the server sets it before it enters an app. The key it uses is
+/// the first word of a page at a fixed address, since a library has no globals.
+///
+/// A block: the current machine (0), the kept bytes' offset (16), the mailbox's address (32), a
+/// descriptor to wait on (40), a zero time (48), the return value (64), and the kept bytes (128).
+///
+/// Only `serve`'s wait for a request pauses the app. Every other wait is made here, on the serving
+/// thread: after the hook the app's own call no longer blocks. These waits use calls the link pass
+/// does not know, or this library would itself be made to pause.
+namespace shim
+
+priv const KEY_AT: u64 = 0x500000000000u64
+
+priv shareable extern service Thread {
+    fn get(key: u32) -> u64 = "pthread_getspecific";
+    fn fsync(fd: i32) -> i32 = "fsync";
+    fn ppoll(fds: u64, nfds: u64, @ptr timeout: [u8], mask: u64) -> i32 = "ppoll";
+    fn nanosleep(clock: i32, flags: i32, @ptr time: [u8], left: u64) -> i32 = "clock_nanosleep";
+    fn resume(context: u64) -> i32 = "setcontext";
+    fn sigaction(signal: i32, act: u64, old: u64) -> i32 = "sigaction";
+}
+
+priv fn block() -> u64 needs { Thread, std.Unsafe } {
+    Thread.get(std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u32>(KEY_AT)))
+}
+
+priv fn peek(off: u64) -> u64 needs { Thread, std.Unsafe } {
+    std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u64>(block() + off))
+}
+
+priv fn poke(off: u64, value: u64) needs { Thread, std.Unsafe } {
+    std.ffi.MutPtr.write(std.ffi.MutPtr.from_raw<u64>(block() + off), value)
+}
+
+@export("blood_sm_current")
+fn current() -> u64 { provide { std.Unsafe } { provide { Thread } { peek(0) } } }
+
+@export("blood_sm_set")
+fn set(handle: u64) { provide { std.Unsafe } { provide { Thread } { poke(0, handle) } } }
+
+@export("blood_sm_ret")
+fn ret() -> u64 { provide { std.Unsafe } { provide { Thread } { block() + 64 } } }
+
+@export("blood_sm_keep")
+fn keep(n: u64) -> u64 { provide { std.Unsafe } { provide { Thread } {
+    let at: u64 = peek(16)
+    poke(16, at + ((n + 15) & 0xFFFFFFFFFFFFFFF0u64))
+    block() + 128 + at
+} } }
+
+/// A `struct timespec`.
+priv fn time(seconds: u64, nanos: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0u64..8 { out.push(((seconds >> (8 * i)) & 255).to_u8()) }
+    for i in 0u64..8 { out.push(((nanos >> (8 * i)) & 255).to_u8()) }
+    out
+}
+
+/// Waits as `poll` would; a timeout below zero is for ever.
+priv fn wait_for(fds: u64, nfds: u64, millis: u64) needs { Thread } {
+    let forever: bool = millis > 0x7FFFFFFFFFFFFFFFu64
+    let limit: Vec<u8> = if forever { time(0x40000000, 0) } else { time(millis / 1000, (millis % 1000) * 1000000) }
+    let _ = Thread.ppoll(fds, nfds, limit.view_of(), 0)
+}
+
+/// Whether `poll`'s one descriptor is the mailbox of Vexxel's `serve`: -1, and its mark.
+priv fn is_mailbox(fds: u64, nfds: u64) -> bool needs { std.Unsafe } {
+    nfds == 1 &&
+        std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u32>(fds)) == 0xFFFFFFFFu32 &&
+        // "VEXXEL01"
+        std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u64>(fds + 8)) == 0x31304C4558584556u64
+}
+
+@export("blood_sm_wait_poll")
+fn wait_poll(fds: u64, nfds: u64, timeout: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
+    if is_mailbox(fds, nfds) {
+        poke(32, fds)
+        1u8
+    } else {
+        wait_for(fds, nfds, timeout)
+        0u8
+    }
+} } }
+
+/// An epoll set is itself readable once it has something to give.
+priv fn wait_set(set: u64, millis: u64) needs { Thread, std.Unsafe } {
+    // fd, events = POLLIN
+    poke(40, (set & 4294967295) | (1u64 << 32))
+    wait_for(block() + 40, 1, millis)
+}
+
+@export("blood_sm_wait_epoll")
+fn wait_epoll(set: u64, timeout: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
+    wait_set(set, timeout)
+    0u8
+} } }
+
+@export("blood_sm_wait_epoll2")
+fn wait_epoll2(set: u64, limit: u64) -> u8 { provide { std.Unsafe } { provide { Thread } {
+    let millis: u64 = if limit == 0 {
+        std.u64.MAX
+    } else {
+        let seconds: u64 = std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u64>(limit))
+        let nanos: u64 = std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u64>(limit + 8))
+        seconds * 1000 + (nanos + 999999) / 1000000
+    }
+    wait_set(set, millis)
+    0u8
+} } }
+
+@export("blood_sm_zero_timespec")
+fn zero_timespec() -> u64 { provide { std.Unsafe } { provide { Thread } { block() + 48 } } }
+
+@export("blood_sm_wait_sleep")
+fn wait_sleep(nanos: u64) -> u8 { provide { Thread } {
+    let limit: Vec<u8> = time(nanos / 1000000000, nanos % 1000000000)
+    // CLOCK_MONOTONIC
+    let _ = Thread.nanosleep(1, 0, limit.view_of(), 0)
+    0u8
+} }
+
+/// The write to disk is made when the call is entered again, on the serving thread.
+@export("blood_sm_wait_sync")
+fn wait_sync(_fd: u64, _datasync: u64) -> u8 { 1u8 }
+
+@export("blood_sm_sync_result")
+fn sync_result(fd: u64) -> i32 { provide { Thread } { Thread.fsync(fd.to_i32()) } }
+
+priv fn read_at(at: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u64>(at)) }
+
+priv fn write_at(at: u64, value: u64) needs { std.Unsafe } {
+    std.ffi.MutPtr.write(std.ffi.MutPtr.from_raw<u64>(at), value)
+}
+
+/// The server's SIGSEGV handler. A fault in the code of the app this thread has entered, or past
+/// the end of the stack that app runs on, goes back to the server as that call's end. Anything
+/// else is put back to the handler there was before, which has it when the access is made again.
+///
+/// The record the block points at (offset 24): the server's context (0), armed (2048), hit
+/// (2056), the app's code from and to (2064, 2072), and its stack's guard page (2080).
+@export("blood_sm_on_fault")
+fn on_fault(_signal: i32, info: u64, context: u64) { provide { std.Unsafe } { provide { Thread } {
+    let at: u64 = block()
+    let record: u64 = if at == 0 { 0 } else { read_at(at + 24) }
+    if record != 0 && read_at(record + 2048) != 0 {
+        // `gregs[REG_RIP]` of the context, and `si_addr` of the signal.
+        let pc: u64 = read_at(context + 168)
+        let address: u64 = read_at(info + 16)
+        let guard: u64 = read_at(record + 2080)
+        if (pc >= read_at(record + 2064) && pc < read_at(record + 2072)) || (address >= guard && address < guard + 4096) {
+            write_at(record + 2048, 0)
+            write_at(record + 2056, 1)
+            let _ = Thread.resume(record)
+        }
+    }
+    let _ = Thread.sigaction(11, KEY_AT + 64, 0)
+} } }

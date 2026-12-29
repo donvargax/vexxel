@@ -85,7 +85,7 @@ index 0a319ca..00e0e47 100644
 +    if provide { std.sys.SystemFs } { std.sys.Fs.exists(path) ?? false } { path } else { "" }
 +}
 diff --git a/compiler/drive_core/toolchain/rt_prefix_tests.blood b/compiler/drive_core/toolchain/rt_prefix_tests.blood
-index d2cde4e..f60cdf9 100644
+index d2cde4e..96c2141 100644
 --- a/compiler/drive_core/toolchain/rt_prefix_tests.blood
 +++ b/compiler/drive_core/toolchain/rt_prefix_tests.blood
 @@ -1,22 +1,22 @@
@@ -118,7 +118,7 @@ index d2cde4e..f60cdf9 100644
      for h in hooks { assert allow.contains(h) }
      for h in CDYLIB_HOST_HOOKS { assert !allow.contains(h) }
      let ver = cdylib_elf_version_script_prefixed(Option.Some(["c_add"]), "liba", LINUX_X64)
-@@ -26,9 +26,9 @@ test "--rt-prefix renames the six host hooks in the allowlist, the version scrip
+@@ -26,11 +26,11 @@ test "--rt-prefix renames the six host hooks in the allowlist, the version scrip
      assert mac.contains("_c_add\n") && mac.contains("_liba_thread_enter\n") && !mac.contains("_blood_thread_enter")
  
      let elf = rt_prefix_link_args(LINUX_X64, "liba")
@@ -128,8 +128,33 @@ index d2cde4e..f60cdf9 100644
 -    assert macho.len() == 6u64 && macho.contains("-Wl,-alias,_blood_last_trap_msg,_liba_last_trap_msg")
 +    assert macho.len() == 7u64 && macho.contains("-Wl,-alias,_blood_last_trap_msg,_liba_last_trap_msg")
      let coff = rt_prefix_link_args(WINDOWS_X64, "liba")
-     assert coff.len() == 10u64 && coff.contains("/EXPORT:liba_last_trap_code=blood_last_trap_code") && coff[0] == "-Xlinker"
+-    assert coff.len() == 10u64 && coff.contains("/EXPORT:liba_last_trap_code=blood_last_trap_code") && coff[0] == "-Xlinker"
++    assert coff.len() == 14u64 && coff.contains("/EXPORT:liba_last_trap_code=blood_last_trap_code") && coff[0] == "-Xlinker"
      assert rt_prefix_link_args(WASM32_UNKNOWN, "liba").len() == 0u64
+     assert rt_prefix_link_args(LINUX_X64, "").len() == 0u64 && rt_prefix_link_args(LINUX_X64, "blood").len() == 0u64
+ 
+@@ -49,7 +49,7 @@ test "--rt-prefix renames the six host hooks in the allowlist, the version scrip
+     let pre = staticlib_prelink_argv(StaticlibPrelinkSpec { pfx: "liba", filelist: "f.list", exp: "f.exp", out: "f.o" })
+     assert pre[0] == "-r" && pre[1] == "-arch" && pre[2] == "arm64" && pre[3] == "-exported_symbols_list" && pre[4] == "f.exp"
+     assert pre[5] == "-alias" && pre[6] == "_blood_thread_enter" && pre[7] == "_liba_thread_enter"
+-    assert pre.len() == 24u64 && pre[20] == "-filelist" && pre[21] == "f.list" && pre[22] == "-o" && pre[23] == "f.o"
++    assert pre.len() == 30u64 && pre[26] == "-filelist" && pre[27] == "f.list" && pre[28] == "-o" && pre[29] == "f.o"
+     let exp = staticlib_prelink_export_list(["c_add"], "liba")
+     assert exp.contains("_c_add\n") && exp.contains("_liba_cdylib_last_trap\n") && exp.contains("_OBJC_CLASS_$$_*\n") && !exp.contains("_blood_")
+ }
+@@ -67,10 +67,10 @@ priv fn rpt_ok(argv: Vec<str>) -> bool needs { std.os.Libc } {
+     match rpt_run(argv) { Option.Some(o) => exit_code(o.status) == 0, Option.None => false }
+ }
+ 
+-/// A stand-in for one Blood library's runtime: the five `blood_*` host hooks over this library's own
++/// A stand-in for one Blood library's runtime: the seven `blood_*` host hooks over this library's own
+ /// thread-local trap record, a hidden runtime symbol every Blood library defines, and one `@export`.
+ priv fn rpt_lib_c(name: str, id: u64) -> str {
+-    "__attribute__((visibility(\"hidden\"))) int __blood_rt_shared = $id;\nstatic __thread int code;\nint blood_thread_enter(void) { return 0; }\nvoid blood_thread_leave(void) { }\nint blood_last_trap_code(void) { return code; }\nconst char *blood_last_trap_msg(void) { return \"$name\"; }\nint blood_cdylib_last_trap(void) { return code != 0; }\nint ${name}_go(int x) { code = x; return x + __blood_rt_shared; }\n"
++    "__attribute__((visibility(\"hidden\"))) int __blood_rt_shared = $id;\nstatic __thread int code;\nint blood_thread_enter(void) { return 0; }\nvoid blood_thread_leave(void) { }\nlong *blood_cpu_flag_addr(void) { static __thread long flag; return &flag; }\nint blood_sm_path(void) { return 0; }\nint blood_last_trap_code(void) { return code; }\nconst char *blood_last_trap_msg(void) { return \"$name\"; }\nint blood_cdylib_last_trap(void) { return code != 0; }\nint ${name}_go(int x) { code = x; return x + __blood_rt_shared; }\n"
+ }
+ 
+ priv fn rpt_compile(cc: str, host: Target, src: str, obj: str) -> bool needs { std.os.Libc } {
 diff --git a/compiler/emit/cdylib_header.blood b/compiler/emit/cdylib_header.blood
 index c5bfa25..720a997 100644
 --- a/compiler/emit/cdylib_header.blood
