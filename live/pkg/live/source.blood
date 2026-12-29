@@ -150,8 +150,9 @@ priv fn publish(fd: u64, run: str, native: bool, book: std.sync.Shared<std.sync.
         let held: Vec<str> = owners(found.view_of(), op.file)
         for app in held { let _ = native_touched.insert(app.clone()) }
         let app: str = app_of(package_of(op.file))
-        // A package of a native app alone is no Wasm app of its own.
-        if is_listed(found.view_of(), app) || (!held.is_empty() && !is_program(packages.view_of(), app)) { continue }
+        // A native app's own package is no Wasm app, and neither is a package that only native
+        // apps have. A Wasm program that shares one of their libraries is still built.
+        if is_listed(found.view_of(), app) || own_folder(packages.view_of(), found.view_of(), app, op.file) || (!held.is_empty() && !is_program(packages.view_of(), app)) { continue }
         if seen.insert(app.clone()) { wasm_touched.push(app.clone()) }
     }
     if !native_touched.is_empty() && !native { return done(409, NATIVE_OFF) }

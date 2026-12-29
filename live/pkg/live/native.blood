@@ -110,6 +110,15 @@ priv fn is_listed(found: [NativeApp], name: str) -> bool {
     false
 }
 
+/// Whether `dir` is the folder of a marked app's own package, the one of its name, or `file` is in
+/// it. Such a folder is that app's, whatever the folder is called.
+priv fn own_folder(packages: [Package], found: [NativeApp], dir: str, file: str) -> bool {
+    for p in packages {
+        if is_listed(found, p.name) && (p.dir == dir || file.starts_with("${p.dir}/")) { return true }
+    }
+    false
+}
+
 /// Whether `dir` is a package with an `entry`: a program, and so an app.
 priv fn is_program(packages: [Package], dir: str) -> bool {
     for p in packages { if p.dir == dir && p.entry { return true } }

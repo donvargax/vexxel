@@ -559,7 +559,8 @@ pub fn reimported_during(text: str) needs { Driver } fails { bdd.Failed } {
     expect(raced.tried, 200, "passed=1")?
 }
 
-// Native apps: `testdata/notes`, the app `notes` with its `noteslib`, beside the Wasm `greet`.
+// Native apps: `testdata/notes`, the app `notes` with its `noteslib`, beside the Wasm `greet`. The
+// package `notes` is in the folder `web`: an app goes by its package's name, not its folder's.
 
 priv fn notes_dir() -> str needs { Driver } { "${Driver.example()}/../../testdata/notes" }
 
@@ -577,7 +578,7 @@ priv fn notes_greeting(body: str) -> str {
 
 priv const NOTES_MAIN: str = "pub fn main() -> u8 {\n    provide { std.sys.Host } {\n        provide { Web } {\n            try {\n                http.serve(3000)?\n                0u8\n            } catch { _ => 1u8 }\n        }\n    }\n}\n"
 
-priv fn notes_main(text: str) -> str { notes_change([update("notes/main.blood", "pub fn main", text)]) }
+priv fn notes_main(text: str) -> str { notes_change([update("web/main.blood", "pub fn main", text)]) }
 
 /// The publish's answer, kept for the steps after it.
 priv fn publish_kept(body: str, status: u64) needs { Driver } fails { bdd.Failed } {
@@ -660,7 +661,11 @@ pub fn lost_main() needs { Driver } fails { bdd.Failed } {
 }
 
 /// @step the notes main is published as it was
-pub fn main_back() needs { Driver } fails { bdd.Failed } { publish_kept(notes_main(NOTES_MAIN), 200)? }
+pub fn main_back() needs { Driver } fails { bdd.Failed } {
+    publish_kept(notes_main(NOTES_MAIN), 200)?
+    bdd.expect_contains("the publish's answer", Driver.kept("published"), "\"app\":\"notes\"")?
+    if Driver.kept("published").contains("\"app\":\"web\"") { fail bdd.Failed { msg: "the folder was built as an app: ${Driver.kept("published")}" } }
+}
 
 /// @step publishing a second serving loop is not deployed
 pub fn two_loops() needs { Driver } fails { bdd.Failed } {
@@ -675,9 +680,9 @@ pub fn wait_published() needs { Driver } fails { bdd.Failed } {
     let nap: str = "fn nap() -> u32 {\n    let flag: std.sync.WaitFlag = std.sync.WaitFlag.new()\n    let _ = flag.wait_timeout(1000000u64)\n    1u32\n}\n"
     let through: str = "@inline(never)\nfn through(f: () -> u32) -> u32 { f() }\n"
     let ops: Vec<Op> = [
-        update("notes/main.blood", "fn pause", "fn pause() -> u32 { through(nap) }\n"),
-        Op { kind: "create", file: "notes/main.blood", label: "", after: "fn pause", text: "$nap\n" },
-        Op { kind: "create", file: "notes/main.blood", label: "", after: "fn pause", text: "$through\n" },
+        update("web/main.blood", "fn pause", "fn pause() -> u32 { through(nap) }\n"),
+        Op { kind: "create", file: "web/main.blood", label: "", after: "fn pause", text: "$nap\n" },
+        Op { kind: "create", file: "web/main.blood", label: "", after: "fn pause", text: "$through\n" },
     ]
     publish_kept(notes_change(ops), 200)?
 }
