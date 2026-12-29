@@ -1,0 +1,5 @@
+namespace noteslib
+
+test "noteslib: the greeting is one word" {
+    assert !greeting().contains(" ")
+}

@@ -55,11 +55,13 @@ pub fn ask(fd: u64, request: str) -> Answer needs { Pipe } fails { Gone } {
 }
 
 /// Starts the compiler on the store under `run` and waits for it: its socket, or 0.
-pub fn start_compiler(compiler: str, run: str) -> u64 needs { Pipe, std.sys.Fs } {
+pub fn start_compiler(compiler: str, run: str) -> u64 needs { Pipe, std.sys.Fs, std.sys.Stdio } {
     try {
         std.sys.Fs.make_dir_all("$run/out")?
         let fd: u64 = Pipe.start(std.bytes.of_str("$compiler\0$run/store\0$run/root\0$run/db\0"))
         if fd == 0u64 || !reply(fd)?.ok { return 0 }
+        // A compiler that cannot be readied still serves: its check says what is missing.
+        if prepare("$run/root", compiler) is .Some(why) { std.sys.Stdio.eprintln("vexxeld-live: $why") }
         fd
     } catch {
         Gone {} => 0,

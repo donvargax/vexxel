@@ -9,7 +9,7 @@ root=$(dirname "$live")
 mkdir -p "$1/ws/pkg"
 ws=$(cd "$1/ws" && pwd)
 shift
-for p in "$root"/pkg/vexxeld "$root"/pkg/apps "$root"/pkg/wasm "$live"/pkg/*; do
+for p in "$root"/pkg/vexxeld "$root"/pkg/apps "$root"/pkg/wasm "$root"/pkg/packed "$live"/pkg/*; do
     mkdir -p "$ws/pkg/${p##*/}"
     cp -R "$p/." "$ws/pkg/${p##*/}/"
 done
