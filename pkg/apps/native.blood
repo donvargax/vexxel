@@ -146,16 +146,16 @@ pub layer NativeRunner(data: str): Runner needs { NativeCompiler, NativeHost, st
 
     fn claim(app: str, lane: u64) -> u64 { NativeHost.claim("${app_dir(data, app)}/files", lane) }
 
-    fn begin(lane: u64, ticket: u64, module: [u8], request: [u8], bounds: Bounds) -> Turn {
+    fn begin(lane: u64, ticket: u64, id: str, request: [u8], bounds: Bounds) -> Turn {
         let folder: str = "${app_dir(data, bounds.app)}/files"
         try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { .. } => return Turn.Done(no_reply("the app's storage failed")) }
-        NativeHost.start(lane, ticket, library_of(data, bounds.app, hex(module)), folder, request)
+        NativeHost.start(lane, ticket, library_of(data, bounds.app, id), folder, request)
     }
 
-    fn answer(module: [u8], request: [u8], bounds: Bounds) -> Reply {
+    fn answer(id: str, request: [u8], bounds: Bounds) -> Reply {
         let folder: str = "${app_dir(data, bounds.app)}/files"
         try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { .. } => return no_reply("the app's storage failed") }
-        NativeHost.call(library_of(data, bounds.app, hex(module)), folder, request)
+        NativeHost.call(library_of(data, bounds.app, id), folder, request)
     }
 }
 

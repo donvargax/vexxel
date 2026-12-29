@@ -155,7 +155,14 @@ priv fn step(mut m: Model, choice: u64, n: u64) needs { Runner, Gate, std.sys.Fs
             let _ = sql.exec("INSERT INTO notes($column) VALUES(?)", [sql.text(note)])?
         }
     }
-    if !m.served.is_empty() { assert file_is(data_file("/data", "app"), m.live)? }
+    if !m.served.is_empty() {
+        assert file_is(data_file("/data", "app"), m.live)?
+        // What requests are given without reading the disk is what the model says is served.
+        let .Some(kept) = Gate.kept("app") else { assert false; return }
+        let want: str = "${m.served[m.served.len() - 1]}"
+        assert kept.id == hex(std.bytes.of_str(want))
+        assert std.text.from_utf8_lossy(kept.module.view_of()) == want
+    }
 }
 
 @tag("smoke")
@@ -217,6 +224,28 @@ test "an app keeps any number of versions unless max_deployments is set, for it 
             let .Err(refused) = deploy("/data", "small", native_version(1).view_of(), limits_of(file, "small"))? else { assert false; return }
             assert refused.rule == "deploy.limit"
             assert limits_of(parse_limits("{\"default\":{\"max_deployments\":5}}")?, "app").max_deployments == .Some(5u64)
+        }
+    }
+}
+
+// An example test: no scenario step alters a stored file underneath a server.
+test "a stored module that no longer matches its name is not loaded, and a loaded one is not read again" {
+    provide { std.sys.Host } {
+        let checks: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+        defer std.sync.Shared.release_mutex(move checks)
+        provide { std.sys.MemFs, Gates, Checked(checks) } {
+            let module: Vec<u8> = native_version(1)
+            assert deploy("/data", "app", module.view_of(), limits_of(no_limits_file(), "app"))? is .Ok(_)
+            let id: str = hex(module.view_of())
+            std.sys.Fs.write("/data/apps/app/deployments/$id.blood", native_version(2))?
+            // Loaded by the deploy, so the disk is not looked at.
+            let .Ok(kept) = served_version("/data", "app")? else { assert false; return }
+            assert kept.id == id && kept.native
+            // As after a restart.
+            Gate.keep("app", .None)
+            let .Err(named) = served_version("/data", "app")? else { assert false; return }
+            assert named == id
+            assert Gate.kept("app") is .None
         }
     }
 }
