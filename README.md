@@ -1,11 +1,91 @@
 # vexxel
 
-A self-hosted platform for apps written in [Blood](https://github.com/anomalyco/blood).
+A self-hosted server for apps written in [Blood](https://github.com/anomalyco/blood).
 
-**Pre-alpha, for trying out and internal testing.** It hosts small apps, deploys them by hash, rolls
-them back, sends their logs, traces and counters to a collector and shows them on a dashboard.
-Deploys and the dashboard are behind one shared key over HTTPS ([Sign in](#sign-in)). Each app can
-keep [its own data](#an-apps-data) in SQLite. Do not run it where it matters: see [Limits](#limits).
+**Pre-alpha, for trying out and internal testing.** Do not run it where it matters: see
+[Limits](#limits).
+
+## Why
+
+An agent writes a change in minutes. Then the change often waits: CI builds it, a pipeline ships it,
+and some problems show only in production. On Kubernetes, a small app usually also gets its own
+image and manifests.
+
+Vexxel aims to take that wait out: one server you publish to, in the spirit of app servers and of
+Cloudflare's V8 isolates, where many apps share one process. Making an idle app cost almost nothing
+is a goal.
+
+The aim is one server where:
+
+- **Publishing is simple.** You send an app's source to the server, the way people once copied files
+  to a host over FTP. The difference is that the server compiles and checks it first, refuses what
+  doesn't build, and serves it under a hash you can roll back to. A build that passes can still
+  fail when the app starts.
+- **You test where it runs.** An app's code can live inside the server. You change one definition at
+  a time, and a compiler that stays in memory checks the change and runs its tests there, privately,
+  before you publish it.
+- **Managing apps is simple, and the extras are included.** Logs, traces, counters, a dashboard,
+  HTTPS and a database for each app come with the server.
+- **Speed and lightness are goals.** The aim is to be as fast and as light as possible, with apps
+  sharing a few threads and a waiting request leaving its thread to another.
+
+## What works today
+
+- `vexxel deploy` builds an app to WebAssembly on your machine and sends it to the server.
+  `vexxel deploy --native` sends the source, and the server builds it and runs it as native code
+  inside its own process. A supported [native app](#native-apps) keeps its `main` and its handlers.
+  A native `main` that fails shows at the first request, after the deploy succeeded.
+- Deploy by hash, and roll back.
+- [Live editing](live/README.md) with a private try, for native apps too.
+- In a native app, a call that traps or segfaults in the app's code answers 503, and the app starts
+  again later while its neighbours keep answering. A fault elsewhere, such as on a thread the app
+  started, still ends the server.
+- On [worker routes](#requests-that-wait), a request in a supported wait can let others through. One
+  that waits while it holds a mutex, a semaphore permit or a `SingleFlight` run keeps its app's
+  other requests out. In a test, one app answers a quick request while 1,000 others sleep. In one
+  run on six logical CPUs of an AMD Ryzen 9 7940HS, 10,000 clients that each asked for a 3-second
+  sleep all got their reply.
+- Request traces and counters, and a Wasm app's logs, go to an OTLP/HTTP collector, and a
+  [dashboard](#the-dashboard) reads them from Devour. A native app's own log lines go to the server's
+  standard error.
+- HTTPS for deploys and the dashboard, behind one shared key ([Sign in](#sign-in)). The apps' door
+  is plain HTTP.
+- A Wasm app can keep [its own data](#an-apps-data) in SQLite. A native app opens its own database.
+- One container image holds the server, Devour and the compiler.
+
+A link pass turns waiting handlers into state machines, which is how they pause.
+The same technique, for plain Blood programs, is published as an experiment at [a fork of Blood](https://github.com/donvargax/blood).
+
+## What doesn't yet
+
+- It isn't multi-tenant. The compiler's checks are the only separation between native apps, and
+  between an app and the server. Nobody has tested those checks against attacks. There is one shared
+  key.
+- A native app has no CPU or memory limit.
+- A native app can be slower than the same app run as its own Blood process. Earlier runs on an
+  ordinary route showed this; the current code has not been measured.
+- Only requests on worker routes overlap. While a waiting request holds a mutex or a semaphore
+  permit, as a connection from Blood's Postgres pool does, its app takes no other.
+- The server has only been tried on Linux, and the image is for x86-64.
+
+## Where it's heading
+
+- **Multi-tenancy,** with a micro VM.
+- **Every wait pauses,** wherever it's called from, not only on worker routes.
+- **The compiler makes the state machines itself,** so the separate C++ pass goes away.
+- **Is one server the right design?** Measure the same apps as plain Blood processes and as pods,
+  and publish the numbers.
+- **Sign-in beyond one shared key.**
+
+## Next
+
+- CPU and memory requests per app.
+- Performance measured in CI.
+- Liveness and readiness checks.
+- A hostname for each app.
+
+The full list is in the [roadmap](ROADMAP.md), including the waits that can hang a worker route,
+to be swept first after release.
 
 ## Quick start
 

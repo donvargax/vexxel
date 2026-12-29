@@ -1,12 +1,12 @@
 # Roadmap (draft)
 
-Later improvements to native Blood apps. Nothing here is built or scheduled. What is built, and its
-limits, are in the [README](README.md#native-apps).
+What may come later, for native Blood apps and the server. Nothing here is built or has a date. What
+is built, and its limits, are in the [README](README.md#what-works-today).
 
 - **First after release: sweep the waits for another request's signal** (channels, latches, barriers, flags with no time limit, `wait_any`, `pkg.cache`'s loading), which can hang a worker route.
-- **Kubernetes-style limits, next.** A CPU request as a floor and a scheduling weight, no CPU
-  ceiling, and a memory request equal to its limit. How to do this inside one server is open. Known
-  so far:
+- **CPU and memory requests per app, next.** Kubernetes-style: a CPU request as a floor and a
+  scheduling weight, no CPU ceiling, and a memory request equal to its limit. How to do this inside
+  one server is open. Known so far:
   - A watchdog raising the compiler's loop-check flag would measure elapsed time, waits included,
     can end a call but not pause it, and misses some runtime paths and C code such as SQLite.
   - Stopping a call can leave a lock held. In a test rig with one worker, two calls to the app and
@@ -29,18 +29,24 @@ limits, are in the [README](README.md#native-apps).
   shared with ordinary routes. Those waits can hold a serving thread. A deploy also refuses `ffi`
   and more than one program. Apps that listen themselves in other ways than the README lists, read
   arguments or start their own program file are not served.
-- **Async.** Let a call that waits give up its thread wherever it is made from. Worker routes
-  do for socket waits, `std.tasks.sleep` and file flushes; ordinary routes and everything else
-  still hold theirs.
+- **Every wait pauses (async).** Let a call that waits give up its thread wherever it is made
+  from. Worker routes do for socket waits, `std.tasks.sleep` and file flushes; ordinary routes and
+  everything else still hold theirs.
 - **Overlap on ordinary routes.** Needs a build-time check that the handler's layer holds nothing
   two requests may not share.
 - **Other things held across a wait.** A request that waits on a worker route keeps its app's
   other requests out for a `std.sync.Mutex`, `Shared.with_mutex`, `std.sync.Semaphore` permit or
   `std.sync.SingleFlight` run it holds. Not covered: a SQL transaction (the lane's next request
   could join an open SQLite transaction) and a hand-written `BEGIN`.
+- **The compiler makes the state machines itself**, so the separate C++ pass
+  (`native/compiler/blood_suspend.cpp`) goes away.
 
 ## The server
 
+- **Multi-tenancy**, with a micro VM.
+- **Is one server the right design?** Measure the same apps as plain Blood processes and as pods,
+  and publish the numbers.
+- **Sign-in beyond one shared key.**
 - **Performance in CI.** CI will measure performance and resource use on every change and show
   regressions before merge.
 - **A default for `--max-tries`.** Waiting `try` requests have no limit unless the operator gives
