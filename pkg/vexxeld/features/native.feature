@@ -117,3 +117,17 @@ Feature: Native apps are built from their source and served by version
     When a native app that waits through a function value and says "one" is deployed to "web"
     Then the reply warns of "`demo.web.nap` can wait"
     And "/web/ana" answers 200 with "one ana"
+
+  @ID-NATIVE-09 @only-binary @linux @native-compiler
+  Scenario: A worker route answers another request while one waits
+    Given a running server
+    When "hello" is deployed to "alpha"
+    And a native app whose worker routes wait is deployed to "waits"
+    Then "waits" answers a second request while the first waits for a byte it holds
+    And "waits" answers a second request while the first sleeps its whole time
+    And "waits" ends a sleep with Cancelled, once, when its scope is cancelled
+    And "waits" ends a sleep with Cancelled, once, when a parent scope is cancelled
+    And "waits" flushes a file both ways and is told when a flush fails
+    And "waits" takes no request of its own while one waits holding a mutex, and "alpha" still answers
+    And "waits" keeps an ordinary route's requests one at a time
+    And "waits" was started once for all of these
