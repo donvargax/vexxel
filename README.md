@@ -617,9 +617,12 @@ that the header switches between and a cookie remembers. It fits a phone.
 - **Logs** (`/logs`): the last 24 hours, newest first, by app, text and level.
 - **Traces** (`/traces`): the newest requests of the last hour and the spans of the one picked.
 
-`no data` means Devour holds nothing, and 0 is a measured zero. Times are UTC. `/api/apps` is over
-the last minute: fuel and request time are per second now, and memory is the largest a request's
-guest has had.
+`no data` means the dashboard has no measurement to show for that time range. If Devour is
+unreachable, the page warns you and can show `no data` even when Devour has stored measurements.
+A count of 0 is a measured zero. A small positive rate can round to 0.0. Times are UTC.
+
+`/api/apps` covers the last minute. It reports fuel and request time per second and the most
+memory a guest has used in a request.
 
 The memory chart covers only the last few minutes, since Devour keeps 240 points of a series, and
 the latency chart draws at most the newest 1,000 spans. The pages load nothing from any other
