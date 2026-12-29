@@ -327,9 +327,9 @@ afresh, and it can call only these, imported from `env` with `extern service`
 | `request_read` | Reads the path after the app's name. |
 | `respond` | Sets the reply's body. |
 | `content_type` | Sets the reply's `Content-Type`, such as `text/html; charset=utf-8`. A value that cannot be a header is ignored. |
-| `log_line`, `log_at` | Writes a log line, at info or at a level from 0 (debug) to 3 (error): the first 20 of a request, 256 bytes each. |
+| `log_line`, `log_at` | Writes a log line, at info or at a level from 0 (debug) to 3 (error). Every line is logged whole unless `log_lines` or `log_bytes` ([limits](#limits-of-each-app)) says otherwise. |
 | `span_start`, `span_end` | Opens a span inside the request's, and closes the innermost one. |
-| `kv_get`, `kv_put` | A small store of the app's own: keys up to 256 bytes. |
+| `kv_get`, `kv_put` | A small store of the app's own. |
 | `db_query`, `db_exec` | One statement on the app's own [SQLite database](#an-apps-data). |
 
 It also gets WASI's `proc_exit` and `fd_write` (what it prints becomes log lines), and nothing
@@ -393,7 +393,8 @@ was written after the copy is then gone, so keep the file you replace.
 | `fuel_per_sec` | 100,000,000 | Instructions a second. A request let in may run its whole `fuel`; what it overspends is owed, and the app is refused until that is paid. |
 | `max_pages` | 64 | Memory, in 64 KiB pages. |
 | `slots` | none | Requests admitted at once, those still waiting their turn included. Unlimited for each app unless you set it; 0 refuses them all. A native app handles them one at a time. The server runs 4 requests at once in all, and a waiting request holds one of the 4, so without `slots` one app's requests can hold them all. |
-| `kv_keys`, `kv_value` | 32, 4096 | Keys in the store, and bytes in a value. |
+| `kv_keys`, `kv_value`, `kv_key` | none | Keys in the store, bytes in a value, and bytes in a key. Unlimited unless you set them; `kv_keys` 0 takes no new key. |
+| `log_lines`, `log_bytes` | none | A Wasm request's log lines that are logged, and bytes of each; what is over is left out. Unlimited unless you set them; `log_lines` 0 logs none. |
 | `max_wasm`, `max_native_source` | none | Bytes in a module, and in a native app's packed source. Unlimited unless you set them. |
 | `max_deployments` | none | Versions kept; unlimited unless set. A new version over it is refused. |
 
@@ -410,6 +411,11 @@ On the public door, requests waiting for one of the 4 to finish have no limit on
 request whose client has gone still waits, still holds its memory and still runs, so more may be
 waiting than the door has connections. A small waiting request cost about 5 KB in one measurement;
 a waiting body costs its size.
+
+On the control door of a server with the [live way](live/README.md), a `try` that finds every
+runner busy waits too, with no limit on the number unless you start the server with
+`--max-tries N`. N counts the tries running and waiting together, a try over it is answered 503, and
+0 takes none. With `--runners 0` there is no such queue and the setting does nothing.
 
 ### Native apps
 

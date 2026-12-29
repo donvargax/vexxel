@@ -1,0 +1,153 @@
+/// `--max-tries` and a source with no runners (`--runners 0`): the flag, and what the control door
+/// does with tries over real HTTPS through `run_control`.
+namespace vexxeld
+
+/// Tries last until `GO` is there.
+priv layer SlowTries(runners: u64): Source needs { std.sys.Fs, std.sys.Clock } {
+    fn act(_op: str, _body: str) -> Done {
+        while !may_go() { std.sys.Clock.sleep(std.time.millis(10)) }
+        Done { status: 200, body: "tried\n", ship: [] }
+    }
+    fn tries_at_once() -> u64 { runners }
+}
+
+/// The status of one try, or 0 when it cannot be sent.
+priv fn try_status(port: u64, key: str, ca: Vec<u8>) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.HostLookup } {
+    provide { TestRoots(ca.clone()) } {
+        try { fetch("https://127.0.0.1:$port/control/more/try", true, "authorization", "Bearer $key", std.bytes.of_str("x"))?.status } catch {
+            _ => {
+                std.sys.Stdio.eprintln("a try could not be sent")
+                0
+            },
+        }
+    }
+}
+
+priv fn note(all: std.sync.Shared<std.sync.Mutex<Vec<u64>>>, status: u64) {
+    std.sync.Shared.with_mutex<Vec<u64>, ()>(all, |mut v: Vec<u64>| -> () { v.push(status) })
+}
+
+priv fn noted(all: std.sync.Shared<std.sync.Mutex<Vec<u64>>>, status: u64) -> u64 {
+    std.sync.Shared.with_mutex<Vec<u64>, u64>(all, |mut v: Vec<u64>| -> u64 {
+        let n: u64 = 0
+        for s in v { if s == status { n += 1 } }
+        n
+    })
+}
+
+/// Three tries at once at a control door started with `flags`, whose source has `runners`. The
+/// held tries are let go once `refusals` of them have been refused. Returns how many were answered
+/// 200 and how many 503.
+priv fn three_tries(runners: u64, flags: Vec<str>, refusals: u64) -> (u64, u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, std.Log, http.HostLookup, std.test.Asserts } {
+    let answered: (u64, u64) = (0, 0)
+    provide { SlowTries(runners), NoReadings, Answers, apps.Gates, Counters } {
+        try {
+            let site: Site = Site { data: "/data", limits: apps.parse_limits("{}")? }
+            std.sys.Fs.make_dir_all("/data/apps")?
+            first_key("/data")?
+            let key: str = read_key("/data")?
+            let args: Vec<str> = ["serve", "--data", "/data", "--control", "127.0.0.1:0"]
+            for flag in flags { args.push(flag.clone()) }
+            let o: Options = options(args)?
+            let ready = std.sync.WaitFlag.new()
+            let stop = std.sync.WaitFlag.new()
+            let port = std.sync.Shared.new_mutex<u64>(0)
+            defer std.sync.Shared.release_mutex(move port)
+            let answers = std.sync.Shared.new_mutex<Vec<u64>>(Vec.new<u64>())
+            defer std.sync.Shared.release_mutex(move answers)
+            scope {
+                let server = fork { run_control(o.clone(), site.clone(), ready, port, stop) }
+                defer std.tasks.Task.join(move server)
+                defer {
+                    let_go()
+                    stop.notify_all()
+                }
+                while !ready.wait_timeout(100000000) {}
+                let at: u64 = std.sync.Shared.with_mutex<u64, u64>(port, |mut p: u64| -> u64 { p })
+                assert(at != 0)
+                let ca: Vec<u8> = std.sys.Fs.read("/data/tls/ca.pem")?
+                scope {
+                    let a = fork { note(answers, try_status(at, key, ca)) }
+                    let b = fork { note(answers, try_status(at, key, ca)) }
+                    let c = fork { note(answers, try_status(at, key, ca)) }
+                    // A refusal comes while the tries that were taken are still held.
+                    for _ in 0..3000 {
+                        if noted(answers, 503) >= refusals { break }
+                        std.sys.Clock.sleep(std.time.millis(10))
+                    }
+                    let_go()
+                    std.tasks.Task.join(move a)
+                    std.tasks.Task.join(move b)
+                    std.tasks.Task.join(move c)
+                }
+                answered = (noted(answers, 200), noted(answers, 503))
+            }
+        } catch {
+            std.sys.IoError { .. } | std.json.Bad { .. } | bdd.Failed { .. } | Bad { .. } => std.test.assert_msg(false, "the try queue test could not run"),
+        }
+    }
+    answered
+}
+
+@tag("smoke")
+test "--max-tries has no value unless given, and takes any whole number, 0 too" {
+    try {
+        assert(options(["serve", "--data", "/data"])?.max_tries is .None)
+        assert(options(["serve", "--data", "/data", "--max-tries", "7"])?.max_tries is .Some(7))
+        assert(options(["serve", "--data", "/data", "--max-tries", "0"])?.max_tries is .Some(0))
+    } catch {
+        Bad { .. } => std.test.assert_msg(false, "a good command line was refused"),
+    }
+    for text in ["", "-1", "many"] {
+        let bad: Vec<str> = ["serve", "--data", "/data", "--max-tries", text.clone()]
+        let refused: bool = try {
+            let _ = options(bad)?
+            false
+        } catch { Bad { .. } => true }
+        assert(refused)
+    }
+}
+
+@tag("smoke")
+@tag("linux")
+test "with --max-tries 2 the control door refuses a third try while two are in" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, http.DnsLookup } {
+        provide { std.sys.MemFs } {
+            let flags: Vec<str> = ["--max-tries", "2"]
+            assert(three_tries(1, flags, 1) == (2, 1))
+        }
+    }
+}
+
+@tag("smoke")
+@tag("linux")
+test "with --max-tries 0 the control door takes no try" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, http.DnsLookup } {
+        provide { std.sys.MemFs } {
+            let flags: Vec<str> = ["--max-tries", "0"]
+            assert(three_tries(1, flags, 3) == (0, 3))
+        }
+    }
+}
+
+@tag("smoke")
+@tag("linux")
+test "without --max-tries the control door refuses none of three tries" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, http.DnsLookup } {
+        provide { std.sys.MemFs } {
+            let flags: Vec<str> = []
+            assert(three_tries(1, flags, 0) == (3, 0))
+        }
+    }
+}
+
+@tag("smoke")
+@tag("linux")
+test "with no runners the control door answers tries one after another" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, http.DnsLookup } {
+        provide { std.sys.MemFs } {
+            let flags: Vec<str> = []
+            assert(three_tries(0, flags, 0) == (3, 0))
+        }
+    }
+}

@@ -1,0 +1,11 @@
+/// What the live executable keeps of its command line, and what it passes to `vexxeld`.
+namespace live
+
+@tag("smoke")
+test "--max-tries reaches the server, and --runners stays with the live way, 0 too" {
+    let (rest, _, data, runners) = split_args(["serve", "--data", "/d", "--runners", "0", "--max-tries", "0", "--compiler", "/c"])
+    assert(rest.len() == 5)
+    assert(rest[0] == "serve" && rest[1] == "--data" && rest[2] == "/d" && rest[3] == "--max-tries" && rest[4] == "0")
+    assert(data == "/d")
+    assert(runners == "0")
+}
