@@ -23,8 +23,8 @@ priv fn shape_of(version: u64) -> str {
 priv layer Shapes: Runner {
     fn check(_app: str, _module: [u8]) -> Option<str> { .None }
     fn stores(_module: [u8]) -> bool { true }
-    fn run(module: [u8], _path: str, _bounds: Bounds) -> Ran {
-        Ran { code: 0, body: std.bytes.of_str(shape_of((module[0] - 48).to_u64())), kind: "", fault: "", fuel: 0, memory: 0 }
+    fn run(module: [u8], _path: str, _request: [u8], _bounds: Bounds) -> Ran {
+        Ran { code: 0, body: std.bytes.of_str(shape_of((module[0] - 48).to_u64())), kind: "", status: 0, head: "", fault: "", fuel: 0, memory: 0 }
     }
 }
 
@@ -205,8 +205,8 @@ priv layer Checked(checks: std.sync.Shared<std.sync.Mutex<u64>>): Runner {
         .None
     }
     fn stores(_module: [u8]) -> bool { false }
-    fn run(_module: [u8], _path: str, _bounds: Bounds) -> Ran {
-        Ran { code: 0, body: [], kind: "", fault: "", fuel: 0, memory: 0 }
+    fn run(_module: [u8], _path: str, _request: [u8], _bounds: Bounds) -> Ran {
+        Ran { code: 0, body: [], kind: "", status: 0, head: "", fault: "", fuel: 0, memory: 0 }
     }
 }
 

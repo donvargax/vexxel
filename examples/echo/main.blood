@@ -1,0 +1,80 @@
+/// A sample of the whole request and the whole reply. It answers any method with status 201, the
+/// headers `x-echo` (the method) and two `set-cookie`, and a line of the method, the path, the
+/// query, the `x-name` header and the body. `/headers` answers the request's header lines, and
+/// `/interim` asks for a status that is not one of a reply, which leaves 200.
+namespace echo
+
+/// Each `request_*` call writes what fits of its answer into `into` and returns the answer's whole
+/// length, so a call with an empty buffer asks for the size. `request_header` answers `ABSENT` for
+/// a header the request lacks. `request_read` is the exception: it returns the count written.
+pub extern service Request {
+    fn path(mut into: [u8]) -> u32 = "request_read"
+    fn method(mut into: [u8]) -> u32 = "request_method"
+    fn query(mut into: [u8]) -> u32 = "request_query"
+    fn header(name: [u8], mut into: [u8]) -> u32 = "request_header"
+    fn headers(mut into: [u8]) -> u32 = "request_headers"
+    fn body(mut into: [u8]) -> u32 = "request_body"
+}
+
+pub extern service Reply {
+    fn respond(data: [u8]) -> u32 = "respond"
+    fn status(code: u32) -> u32 = "response_status"
+    fn header(name: [u8], value: [u8]) -> u32 = "response_header"
+}
+
+priv const ABSENT: u32 = 4294967295
+
+pub fn main() -> u8 { provide { Request, Reply } { handle() } }
+
+priv fn add(mut out: Vec<u8>, text: [u8]) {
+    for b in text { out.push(b) }
+}
+
+priv fn handle() -> u8 needs { Request, Reply } {
+    let path: [u8; 64] = [0; 64]
+    let n: u64 = Request.path(mut path).to_u64()
+
+    // "interim"
+    if n == 7 && path[0] == 105 {
+        let _ = Reply.status(101)
+        let _ = Reply.respond(b"still 200")
+        return 0
+    }
+    // "headers"
+    if n == 7 && path[0] == 104 {
+        let none: [u8; 0] = []
+        let lines: Vec<u8> = Vec.filled<u8>(Request.headers(mut none).to_u64(), 0)
+        let _ = Request.headers(mut lines)
+        let _ = Reply.respond(lines.view_of())
+        return 0
+    }
+
+    let method: [u8; 16] = [0; 16]
+    let m: u64 = Request.method(mut method).to_u64()
+    let none: [u8; 0] = []
+    let query: Vec<u8> = Vec.filled<u8>(Request.query(mut none).to_u64(), 0)
+    let _ = Request.query(mut query)
+    let name_len: u32 = Request.header(b"x-name", mut none)
+    let name: Vec<u8> = Vec.filled<u8>(if name_len == ABSENT { 0 } else { name_len.to_u64() }, 0)
+    if name_len != ABSENT { let _ = Request.header(b"x-name", mut name) }
+    let body: Vec<u8> = Vec.filled<u8>(Request.body(mut none).to_u64(), 0)
+    let _ = Request.body(mut body)
+
+    let out: Vec<u8> = []
+    add(mut out, method[..m])
+    add(mut out, b" path=")
+    add(mut out, path[..n])
+    add(mut out, b" query=")
+    add(mut out, query.view_of())
+    add(mut out, b" name=")
+    if name_len == ABSENT { add(mut out, b"(none)") } else { add(mut out, name.view_of()) }
+    add(mut out, b" body=")
+    add(mut out, body.view_of())
+
+    let _ = Reply.status(201)
+    let _ = Reply.header(b"x-echo", method[..m])
+    let _ = Reply.header(b"set-cookie", b"a=1")
+    let _ = Reply.header(b"set-cookie", b"b=2")
+    let _ = Reply.respond(out.view_of())
+    0
+}

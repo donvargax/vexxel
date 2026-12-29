@@ -1,4 +1,4 @@
-/// The two doors. The public one serves the apps: `GET /APP/PATH`, run by the app's module
+/// The two doors. The public one serves the apps: `/APP/PATH`, run by the app's module
 /// inside its limits. The control one deploys, rolls back, lists, counts and shows the dashboard,
 /// over HTTPS, to whoever has the shared key: who gets what is decided in `operate`. Every log and
 /// span is filed under its app.
@@ -112,7 +112,7 @@ priv enum Got { Response(http.Response), Suspended(str, u64) }
 
 /// What the server answers when a request cannot reach the guest, and what the guest said when it
 /// does. Counts the request for the app. The app's gate is the caller's.
-priv fn run_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>, on: Option<On>, mut run: Option<Open>) -> Got needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+priv fn run_app(site: Site, app: str, path: str, request: Vec<u8>, on: Option<On>, mut run: Option<Open>) -> Got needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let limits: apps.Limits = apps.limits_of(site.limits, app)
     let verdict: apps.Verdict = apps.Meter.enter(app, limits, std.sys.Clock.now())
     if verdict != .In {
@@ -148,10 +148,8 @@ priv fn run_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>, on
             },
         }
     }
-    // A Wasm guest is given a path only, so it is only read from.
-    if !get { return Got.Response(problem(405, "method.not-allowed", "this app is only read with GET")) }
     let span = std.Log.span_at(.Info, app, .None, "guest.run")
-    let ran: apps.Ran = apps.Runner.run(version.module.view_of(), path, bounds)
+    let ran: apps.Ran = apps.Runner.run(version.module.view_of(), path, request.view_of(), bounds)
     used = ran.fuel
     let failed: bool = !ran.fault.is_empty() || ran.code != 0
     span.end_with(if failed { .Error } else { .Unset }, [std.log.Field.Str("deployment", id[0..12].clone()), std.log.Field.Uint("fuel", ran.fuel), std.log.Field.Uint("exit_code", ran.code.to_u64())])
@@ -160,11 +158,18 @@ priv fn run_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>, on
         std.Log.log(.Error, app, "stopped: ${ran.fault}", [std.log.Field.Str("path", path.clone())])
         return Got.Response(http.Response.text(503, "${ran.fault}\n").with_header("x-deployment", id))
     }
+    Got.Response(guest_answer(id, ran))
+}
+
+/// A guest's answer: the status it set, or 200, unless it failed; and its header lines.
+priv fn guest_answer(id: str, ran: apps.Ran) -> http.Response {
+    let status: u16 = if ran.code != 0 { 500 } else if ran.status != 0 { ran.status } else { 200 }
+    let res: http.Response = http.Response.bytes(status, ran.body.clone())
+    res.headers = ran.head.clone()
     // An empty or unusable type from the app leaves the one set before it.
-    Got.Response(http.Response.bytes(if ran.code == 0 { 200 } else { 500 }, ran.body.clone())
-        .with_header("content-type", kind_of(ran.body.view_of()))
+    res.with_header("content-type", kind_of(ran.body.view_of()))
         .with_header("content-type", ran.kind)
-        .with_header("x-deployment", id))
+        .with_header("x-deployment", id)
 }
 
 /// A native app's answer, with its own status and headers.
@@ -233,10 +238,10 @@ pub fn lane_of(site: Site, app: str, lane: u64) -> Option<u64> needs { apps.Runn
 
 /// One public request inside its app's root span, its app's gate entered. The gate is left with the
 /// answer: here, or in `finished_app` when the app's call is suspended.
-pub fn started_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>, on: Option<On>) -> Step needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+pub fn started_app(site: Site, app: str, path: str, request: Vec<u8>, on: Option<On>) -> Step needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     let root: Option<Open> = open_span(app, "GET /$app/$path")
     let run: Option<Open> = .None
-    let got: Got = try { run_app(site, app, path, get, request, on, mut run)? } catch {
+    let got: Got = try { run_app(site, app, path, request, on, mut run)? } catch {
         std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => {
             std.Log.log(.Error, app, "the server could not read the app", [])
             Got.Response(unreadable())
@@ -260,11 +265,11 @@ pub fn finished_app(held: Pending, got: apps.Reply) -> http.Response needs { app
 }
 
 /// One public request, answered before it returns. A name that serves nothing leaves no trace.
-pub fn serve_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+pub fn serve_app(site: Site, app: str, path: str, request: Vec<u8>) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     if no_app(site, app) is .Some(res) { return res.clone() }
     // Pending for the whole request, so that the code and the database it runs on stay the same.
     apps.enter_app(app)
-    match started_app(site, app, path, get, request, .None) {
+    match started_app(site, app, path, request, .None) {
         .Answered(res) => res.clone(),
         // Only a lane leaves a call suspended.
         .Waiting(_) => unreadable(),
@@ -400,7 +405,7 @@ pub layer TryLane(site: Site): http.WorkerHandler needs { Source, apps.Runner, a
     }
 }
 
-/// The request as a native app is given it: its own path without the app's name, the headers, and
+/// The request as an app is given it: its own path without the app's name, the headers, and
 /// the whole body under its length.
 pub fn forwarded(req: http.Request, app: str) -> Vec<u8> {
     let rx: [u8] = req.rx.view_of()
@@ -440,14 +445,14 @@ priv fn without_app(line: str, app: str) -> str {
 priv fn app_request(site: Site, mut req: http.Request) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     let app: str = req.param(0) ?? ""
     let path: str = req.param(1) ?? ""
-    serve_app(site, app, path, req.head.method is http.Method.Get, forwarded(req, app))
+    serve_app(site, app, path, forwarded(req, app))
 }
 
 pub layer Public(site: Site): http.Exchange needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, "/{app}", 0, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
         b.add_with_plan(.Get, "/{app}/*path", 1, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
-        // Writes are for native apps. A body is as long as the door takes.
+        // A body is as long as the door takes.
         let writes: [http.Method; 5] = [.Post, .Put, .Patch, .Delete, .Options]
         for i in 0u64..5 {
             b.add_with_plan(writes[i], "/{app}", 2 + 2 * i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?

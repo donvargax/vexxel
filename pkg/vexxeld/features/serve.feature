@@ -36,6 +36,38 @@ Feature: Apps served side by side, deployed and rolled back
     Then "/web/bytes" answers with the bytes "0 255 254 128 65"
     And "/web/bytes" is sent as "application/octet-stream"
 
+  @ID-REQUEST-01 @smoke
+  Scenario: An app reads the whole request and writes the whole reply
+    Given a running server
+    When "echo" is deployed to "web"
+    Then a "POST" of "/web/things?color=red&n=2" with header "x-name: ana" and body "hello body" answers 201 with "POST path=things query=color=red&n=2 name=ana body=hello body"
+    And a "POST" of "/web" is answered with the header "x-echo" set to "POST"
+    And a "POST" of "/web" is answered with the header "set-cookie" set to "a=1 | b=2"
+    And "/web/headers" with header "x-name: bo" answers with a line "x-name: bo"
+    And a "GET" of "/web/interim" with header "" and body "" answers 200 with "still 200"
+    And a POST of "/web" with 100000 bytes of body answers 201 with all of them
+
+  @ID-REQUEST-02
+  Scenario Outline: An app is given every method the public door forwards
+    Given a running server
+    When "echo" is deployed to "web"
+    Then a "<method>" of "/web" with header "" and body "<body>" answers 201 with "<method> path= query= name=(none) body=<body>"
+
+    Examples:
+      | method  | body |
+      | GET     |      |
+      | PUT     | p    |
+      | PATCH   | q    |
+      | DELETE  |      |
+      | OPTIONS |      |
+
+  @ID-REQUEST-03
+  Scenario: An app that reads only the path still answers, whatever the method
+    Given a running server
+    When "hello" is deployed to "web"
+    Then "/web/ana" answers 200 with "hi ana"
+    And a "POST" of "/web/ana" with header "x-name: bo" and body "ignored" answers 200 with "hi ana"
+
   @ID-DEPLOY-01 @smoke
   Scenario: A rollback serves what was served before
     Given a running server
