@@ -1297,6 +1297,77 @@ pub fn main() -> u8 {
 }
 "###
 
+/// An app that calls `START` in a helper of its own, which declares what Blood's signature asks for
+/// and no worker handler. `/work` is planned for a worker.
+priv const NATIVE_HELPER: str = r###"namespace demo.web
+
+pub layer Api: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Get, "/work", 0, .Worker { max_bytes: .None })?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        http.Outcome.Reply(http.Response.text(200u16, "inline"))
+    }
+}
+
+priv fn listen(move server: http.BoundServer, signals: std.sys.SignalWatcher) needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+    START?
+}
+"###
+
+priv const NATIVE_HELPER_POOL: str = r###"
+pub layer Worker: http.WorkerHandler {
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        http.Outcome.Reply(http.Response.text(201u16, "worked"))
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { std.tasks.PoolTasks, Worker } {
+            try {
+                let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term])?
+                defer { std.sys.Signals.close(move signals) ?? () }
+                let pool: http.WorkerPool = http.WorkerPool.new(http.WorkerConfig { workers: 1 })?
+                defer pool.release()
+                let (server, door) = http.BoundServer.bind(http.ServerConfig { port: 18191 })?
+                defer door.release()
+                provide { http.SseHub.None } {
+                    scope {
+                        let workers = fork { pool.run() }
+                        defer pool.close()
+                        provide { http.WorkerLane.FromPool(pool), Api, http.Ticker.None, http.PipeLane.None } {
+                            try { listen(move server, signals)? } catch { _ => std.sys.Stdio.eprintln("serving failed") }
+                        }
+                        pool.close()
+                        std.tasks.Task.join_ok<()>(move workers)
+                    }
+                }
+                0u8
+            } catch { _ => 1u8 }
+        }
+    }
+}
+"###
+
+priv const NATIVE_HELPER_ALONE: str = r###"
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term])?
+            defer { std.sys.Signals.close(move signals) ?? () }
+            let (server, door) = http.BoundServer.bind(http.ServerConfig { port: 18191 })?
+            defer door.release()
+            provide { http.SseHub.None, http.WorkerLane.None, Api, http.Ticker.None, http.PipeLane.None } {
+                listen(move server, signals)?
+            }
+            0u8
+        } catch { _ => 1u8 }
+    }
+}
+"###
+
 /// A module of `NATIVE_PACKAGE` with `source` as its program, and `package` for its package file.
 priv fn native_module(package: str, source: str) -> Vec<u8> {
     std.bytes.of_str("//vexxel:native 1\n//vexxel:file ${package.len()} package.blood\n$package\n//vexxel:file ${source.len()} main.blood\n$source\n")
@@ -1305,6 +1376,22 @@ priv fn native_module(package: str, source: str) -> Vec<u8> {
 priv fn deploys(app: str, module: Vec<u8>) needs { Driver } fails { bdd.Failed } {
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", module)?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
+}
+
+/// The `NATIVE_HELPER` app whose helper starts the server with `start`, over `main`.
+priv fn deploys_helper(start: str, main: str, app: str) needs { Driver } fails { bdd.Failed } {
+    let call: str = if start == "run" { "server.run()" } else { "server.run_on_signals(signals)" }
+    deploys(app, native_module(NATIVE_PACKAGE, "${NATIVE_HELPER.replace("START", call)}$main"))?
+}
+
+/// @step a native app with a worker pool that calls {string} from a helper of its own is deployed to {string}
+pub fn native_helper_pooled(start: str, app: str) needs { Driver } fails { bdd.Failed } {
+    deploys_helper(start, NATIVE_HELPER_POOL, app)?
+}
+
+/// @step a native app with no worker pool that calls {string} from a helper of its own is deployed to {string}
+pub fn native_helper_alone(start: str, app: str) needs { Driver } fails { bdd.Failed } {
+    deploys_helper(start, NATIVE_HELPER_ALONE, app)?
 }
 
 /// @step a native app that listens with listen_on and serve_on is deployed to {string}

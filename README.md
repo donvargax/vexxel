@@ -530,6 +530,17 @@ early; no other way of cancelling is claimed), in SQLite's wait for a locked
 database, and in a file sync (`fsync` or `fdatasync`), which a helper thread makes. It does so also
 when the wait is in a closure or other function passed to a function and called there.
 
+**The worker handler.** `BoundServer.run` and `run_on_signals` ask for the same services as in
+Blood. `http.WorkerLane.FromPool` asks for one more than in Blood, `http.WorkerHandler`. A function
+that provides the lane, declares its `needs` and leaves the handler out is refused:
+
+```
+rejected missing_provider: layer `http.WorkerLane.FromPool` needs `http.WorkerHandler`, which nothing provides here
+```
+
+Add `http.WorkerHandler` to that function's `needs`. A function that provides both the handler and
+the lane needs no change.
+
 **These waits still hold a serving thread**, and with it every request waiting to go on there, of
 other apps too:
 
