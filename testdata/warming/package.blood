@@ -1,0 +1,6 @@
+Package {
+    name: "warming"
+    entry: "warming.main"
+    caps: []
+    ffi: Ffi { symbols: ["request_read", "respond", "kv_get", "kv_put"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

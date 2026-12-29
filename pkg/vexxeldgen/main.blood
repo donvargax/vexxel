@@ -4,7 +4,7 @@ namespace vexxeldgen
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     bdd.project_main(std.os.args(), bdd.Project {
-        steps: ["pkg/vexxeld/steps_tests.blood"],
+        steps: ["pkg/vexxeld/steps_tests.blood", "pkg/vexxeld/checks_steps_tests.blood"],
         features: ["pkg/vexxeld/features"],
         out: "pkg/vexxeld/scenarios_tests.blood",
         ns: "vexxeld",
