@@ -658,8 +658,9 @@ browser's session can only read.
 - Indexes, defaults and `NOT NULL` are not compared, and drops and type changes are not applied.
   Schema statements an app runs itself are neither preceded by a copy nor recorded.
 - A statement naming a missing column answers `NotFound`, without the column's name.
-- Copies are never deleted. Neither a copy nor a write is forced to disk: a power loss can lose the
-  latest writes, and was not tested.
+- Copies are never deleted. On Linux with Blood 0.0.25 we saw `fsync` on the SQLite write-ahead
+  log and database during an insert and on a temporary copy before its final rename. Recovery
+  after a power loss was not tested. The latest writes or copy could still be lost.
 - A deploy or a rollback waits for the app's running requests, and new ones wait for it, holding
   request threads. Another process writing to the file is not held out.
 - The server has been exercised on Linux; macOS and Windows have not been tried.
