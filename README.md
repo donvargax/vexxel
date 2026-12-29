@@ -410,9 +410,10 @@ was written after the copy is then gone, so keep the file you replace.
 
 Nothing limits the size of a database, and the work SQLite does is not counted in `fuel`.
 
-Uploads and request bodies have no size limit of their own: Blood's HTTP server addresses a little
-under 4 GiB. Both doors hold a whole body in memory before they look at it, the key included, so
-anyone who reaches a door can make the server take that much memory. There is no deadline either
+Public requests, deploys and `/control/more/` operations use the largest body Blood's HTTP
+server can address, a little under 4 GiB. Other control routes, including rollback and login,
+accept at most 4,096 bytes of body. Both doors buffer the body before checking the key, so
+anyone who reaches an upload route can make the server use that much memory. There is no deadline either
 for a whole request to arrive or for a reply to leave, so a connection that says nothing stays
 open. A door holds at most 10,000 connections and gives a TLS handshake 10 s. A request head is
 at most 8 KiB with 32 header lines (Blood's defaults).
