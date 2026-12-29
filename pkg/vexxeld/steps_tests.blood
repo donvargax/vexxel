@@ -1464,7 +1464,8 @@ priv fn started() -> str needs { std.sys.Fs } {
 }
 
 priv fn note_start() needs { std.sys.Fs } {
-    try { std.sys.Fs.write("starts", std.bytes.of_str("${try std.sys.Fs.read_text("starts") ?? ""}x"))? } catch { std.sys.IoError { .. } => {} }
+    let had: str = try { std.sys.Fs.read_text("starts")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+    try { std.sys.Fs.write("starts", std.bytes.of_str("${had}x"))? } catch { std.sys.IoError { .. } => {} }
 }
 
 priv fn held_byte(port: u16) -> str needs { std.sys.Net } {
