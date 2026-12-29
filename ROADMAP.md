@@ -80,16 +80,15 @@ is built, and its limits, are in the [README](README.md#what-works-today).
 
 - **Source view.** Show an app's code on the dashboard, with revisions and syntax highlighting,
   after the first release.
-- **Dashboard as an app.** Have the server host the dashboard like any app, instead of compiling it
-  into the server.
+- **Dashboard as an app.** Host the dashboard on Vexxel like any other app.
 - **Resources declared by an app.** An app says in code what it needs from a provider, such as a
   database or a bucket, and the server creates it, the way Alchemy does for TypeScript.
 - **Settings and secrets.** Give each app its own, in place of the server's environment, which every
   native app can read.
 - **Backups.** Back up and restore an app's data.
 - **Scheduled work.** Cron and background jobs.
-- **An MCP server.** Let agents without a shell use Vexxel's existing operations as tools: live
-  import, try and publish, deploy, list, rollback, logs and traces.
+- **An MCP server.** Agents without a shell could deploy, list and roll back apps, read logs and
+  traces, and use live import, try and publish through MCP tools.
 
 ## Experiments
 
@@ -99,5 +98,4 @@ is built, and its limits, are in the [README](README.md#what-works-today).
 
 ## Its own project
 
-- **A load tester.** A scripted load-testing tool written in Blood, built as a project apart, that
-  Vexxel would use.
+- **A load tester.** Vexxel could use a separate tool written in Blood to run scripted load tests.
