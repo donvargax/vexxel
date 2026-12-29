@@ -1,0 +1,144 @@
+/// The runners: compilers beside the one that takes writes, where private tries run, so that a
+/// try does not make a write wait. `--runners` says how many, one for all apps by default; with
+/// none, tries run on the writing compiler (`attempt` in `source.blood`).
+///
+/// A runner has its own copy of the store, made from a seed of the writer's, and replays each
+/// accepted write before its next try. The store names a revision the same way in both, which the
+/// replay checks. The seed is taken again after an import, which only the writer can read, since
+/// the folder may change afterwards.
+///
+/// The control door answers everything but `try` on one task, so only that task uses the writing
+/// compiler and takes seeds. A try runs on a worker task, one per runner, and holds that runner
+/// alone. What the two share is the `Book`.
+namespace live
+
+/// An accepted write as the compiler was asked for it, and the revision it made.
+priv struct Write { request: str, revision: str }
+
+/// `handle` is 0 before the first try, and after a runner lost step. `seed` is the one the store was copied from, and `pending`
+/// the writes accepted since that it has not replayed.
+struct Slot { n: u64, handle: u64, seed: u64, pending: Vec<Write> }
+
+pub struct Book {
+    pub count: u64,
+    /// The newest seed, in DATA/live/runners/seed-N.
+    seed: u64,
+    /// The runners no try holds.
+    free: Vec<Slot>,
+    /// Writes for the runners that a try holds now, by number.
+    away: Map<u64, Vec<Write>>,
+}
+
+pub fn new_book(count: u64) -> std.sync.Shared<std.sync.Mutex<Book>> {
+    let book = std.sync.Shared.new_mutex<Book>(Book { count: 0, seed: 0, free: [], away: Map.new<u64, Vec<Write>>() })
+    set_runners(book, count)
+    move book
+}
+
+/// Only before the first seed.
+pub fn set_runners(book: std.sync.Shared<std.sync.Mutex<Book>>, count: u64) {
+    std.sync.Shared.with_mutex<Book, ()>(book, |mut b: Book| -> () {
+        b.count = count
+        b.free = []
+        for n in 0..count { b.free.push(Slot { n, handle: 0, seed: 0, pending: [] }) }
+    })
+}
+
+pub fn runners_of(book: std.sync.Shared<std.sync.Mutex<Book>>) -> u64 {
+    std.sync.Shared.with_mutex<Book, u64>(book, |mut b: Book| -> u64 { b.count })
+}
+
+priv fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for entry in std.sys.Fs.list(from)? {
+        let source: str = "$from/${entry.name}"
+        let target: str = "$to/${entry.name}"
+        if entry.kind is .Dir { copy_tree(source, target)? }
+        else { std.sys.Fs.write(target, std.sys.Fs.read(source)?)? }
+    }
+}
+
+/// Makes the writer's store as it is now the runners' starting point. Only the task that writes
+/// may call it, so that the store holds still.
+pub fn take_seed(book: std.sync.Shared<std.sync.Mutex<Book>>, run: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if runners_of(book) == 0 { return }
+    let next: u64 = std.sync.Shared.with_mutex<Book, u64>(book, |mut b: Book| -> u64 { b.seed + 1 })
+    let to: str = "$run/runners/seed-$next"
+    if std.sys.Fs.exists(to)? { std.sys.Fs.remove_tree(to)? }
+    copy_tree("$run/store", to)?
+    std.sync.Shared.with_mutex<Book, ()>(book, |mut b: Book| -> () {
+        b.seed = next
+        // The seed holds them.
+        for i in 0..b.free.len() { b.free[i].pending = [] }
+        b.away = Map.new<u64, Vec<Write>>()
+    })
+}
+
+/// Gives an accepted write to every runner, before the writer is answered: a try sent after that
+/// answer runs on code that has it.
+pub fn tell_runners(book: std.sync.Shared<std.sync.Mutex<Book>>, request: str, revision: str) {
+    std.sync.Shared.with_mutex<Book, ()>(book, |mut b: Book| -> () {
+        for i in 0..b.free.len() { b.free[i].pending.push(Write { request: request.clone(), revision: revision.clone() }) }
+        let held: Vec<u64> = [k for k in b.away.keys_view()]
+        for n in held {
+            let queue: Vec<Write> = b.away.remove(n) ?? []
+            queue.push(Write { request: request.clone(), revision: revision.clone() })
+            b.away.insert(n, move queue)
+        }
+    })
+}
+
+/// The revision an accepted write's answer names.
+pub fn revision_of(answer: str) -> str {
+    for word in answer.split(" ") {
+        if word.starts_with("rev=") { return word[4u64..word.len()].clone() }
+    }
+    ""
+}
+
+/// Takes a free runner; there is one, since no more tries run at once than there are runners.
+priv fn take_slot(book: std.sync.Shared<std.sync.Mutex<Book>>) -> (Slot, u64) fails { std.NotFound } {
+    std.sync.Shared.with_mutex<Book, (Slot, u64)>(book, |mut b: Book| {
+        let slot: Slot = b.free.pop()?
+        b.away.insert(slot.n, [])
+        (move slot, b.seed)
+    })
+}
+
+priv fn give_back(book: std.sync.Shared<std.sync.Mutex<Book>>, move slot: Slot) {
+    std.sync.Shared.with_mutex<Book, ()>(book, |mut b: Book| -> () {
+        let since: Vec<Write> = b.away.remove(slot.n) ?? []
+        // After a new seed, what the slot had left is in it.
+        if slot.seed != b.seed { slot.pending = [] }
+        for w in move since { slot.pending.push(move w) }
+        b.free.push(move slot)
+    })
+}
+
+/// Brings a held runner up to the writer: a new one from the seed when there is a newer seed,
+/// then the writes it has not replayed. Its revision after that.
+priv fn catch_up(mut slot: Slot, seed: u64, compiler: str, run: str) -> str needs { Pipe, std.sys.Fs } fails { Gone, std.sys.IoError } {
+    let home: str = "$run/runners/${slot.n}"
+    if slot.seed != seed {
+        if slot.handle != 0 { Pipe.stop(slot.handle) }
+        slot.handle = 0
+        if std.sys.Fs.exists(home)? { std.sys.Fs.remove_tree(home)? }
+        copy_tree("$run/runners/seed-$seed", "$home/store")?
+        slot.handle = start_compiler(compiler, home)
+        if slot.handle == 0 { fail Gone {} }
+        slot.seed = seed
+    }
+    // Stopped below, or never started: it stays gone until the next seed.
+    if slot.handle == 0 { fail Gone {} }
+    let writes: Vec<Write> = std.mem.take(mut slot.pending)
+    for w in writes {
+        let replayed: Answer = ask(slot.handle, w.request)?
+        // A runner that cannot follow must not answer for older code: it starts over.
+        if !replayed.ok || revision_of(replayed.body) != w.revision {
+            Pipe.stop(slot.handle)
+            slot.handle = 0
+            fail Gone {}
+        }
+    }
+    ask(slot.handle, "head\n")?.body
+}

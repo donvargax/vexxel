@@ -7,12 +7,19 @@ namespace live
 
 pub struct Got { status: u64, body: str, deployment: str }
 
+/// A try and a publish sent while it ran. `early`: the publish was answered first.
+pub struct Raced { tried: Got, published: Got, early: bool }
+
 pub service Driver {
-    fn start() fails { bdd.Failed }
+    /// `runners` is what `--runners` gets, or "" to leave it out.
+    fn start(runners: str) fails { bdd.Failed }
+    /// Sends `slow` to `try`, then `quick` to `op` while it runs. Built only.
+    fn during(slow: str, op: str, quick: str) -> Raced fails { bdd.Failed }
     /// A request at the control door, with the key when `keyed`, or else at the public one.
     fn send(control: bool, keyed: bool, post: bool, path: str, body: str) -> Got fails { bdd.Failed }
     /// A file under the server's data folder.
     fn data_file(name: str) -> str fails { bdd.Failed }
+    fn has_data(name: str) -> bool fails { bdd.Failed }
     fn example() -> str
     fn keep(name: str, value: str)
     fn kept(name: str) -> str
@@ -41,6 +48,12 @@ priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { bdd.Failed } {
     }
 }
 
+priv fn exists(path: str) -> bool needs { std.sys.Fs } fails { bdd.Failed } {
+    try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot look for $path" } },
+    }
+}
+
 priv fn answer_of(res: http.TestRes) -> Got fails { std.Malformed } {
     let id: str = match res.header("x-deployment") { .Some(v) => v.to_owned(), .None => "" }
     Got { status: res.status.to_u64(), body: res.body_text()?, deployment: id }
@@ -65,8 +78,9 @@ priv fn at_public(site: vexxeld.Site, req: http.TestReq) -> Got needs { apps.Run
 /// The compiler starts with the scenario and leaves with the test's process.
 pub layer InProcess(data: str, compiler: str, example_dir: str): Driver needs { Pipe, apps.Meter, apps.Gate, vexxeld.Stats, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
+    let book: std.sync.Shared<std.sync.Mutex<Book>> = new_book(1)
 
-    fn start() fails { bdd.Failed } {
+    fn start(runners: str) fails { bdd.Failed } {
         try {
             std.sys.Fs.make_dir_all("$data/apps")?
             vexxeld.first_key(data)?
@@ -74,6 +88,16 @@ pub layer InProcess(data: str, compiler: str, example_dir: str): Driver needs { 
         let fd: u64 = start_compiler(compiler, "$data/live")
         if fd == 0 { fail bdd.Failed { msg: "cannot start $compiler" } }
         put_kept(notes, "fd", "$fd")
+        try {
+            if !runners.is_empty() { set_runners(book, std.text.parse_u64(runners)?) }
+            take_seed(book, "$data/live")?
+        } catch {
+            std.Malformed { .. } | std.Overflow { .. } | std.sys.IoError { .. } => { fail bdd.Failed { msg: "no runners" } },
+        }
+    }
+
+    fn during(_slow: str, _op: str, _quick: str) -> Raced fails { bdd.Failed } {
+        fail bdd.Failed { msg: "needs the control door: built only" }
     }
 
     fn send(control: bool, keyed: bool, post: bool, path: str, body: str) -> Got fails { bdd.Failed } {
@@ -82,7 +106,7 @@ pub layer InProcess(data: str, compiler: str, example_dir: str): Driver needs { 
             let site: vexxeld.Site = vexxeld.Site { data: data.clone(), limits: apps.no_limits_file() }
             let req: http.TestReq = request(post, path, body)
             if keyed { req = req.bearer(read_text(vexxeld.key_path(data))?.trim().clone()) }
-            provide { std.Log.Null, apps.WasmRunner, vexxeld.NoReadings, LiveSource(fd, "$data/live") } {
+            provide { std.Log.Null, apps.WasmRunner, vexxeld.NoReadings, LiveSource(fd, "$data/live", compiler.clone(), book) } {
                 if control { at_control(site, req)? } else { at_public(site, req)? }
             }
         } catch {
@@ -92,6 +116,7 @@ pub layer InProcess(data: str, compiler: str, example_dir: str): Driver needs { 
     }
 
     fn data_file(name: str) -> str fails { bdd.Failed } { read_text("$data/$name")? }
+    fn has_data(name: str) -> bool fails { bdd.Failed } { exists("$data/$name")? }
     fn example() -> str { example_dir.clone() }
     fn keep(name: str, value: str) { put_kept(notes, name, value) }
     fn kept(name: str) -> str { get_kept(notes, name) }
@@ -139,6 +164,22 @@ priv fn fetch(url: str, post: bool, key: str, body: str) -> Got needs { std.sys.
     }
 }
 
+/// `fetch` posting with the key, with one kind of failure, as a fork takes.
+priv fn fetched(url: str, key: str, body: str) -> Got needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { bdd.Failed } {
+    try { fetch(url, true, key, body)? } catch {
+        _ => { fail bdd.Failed { msg: "request $url failed" } },
+    }
+}
+
+/// The second request, sent while the first runs: its answer, and whether it came first.
+priv fn meanwhile(url: str, key: str, body: str, record: str) -> (Got, bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } fails { bdd.Failed } {
+    // Long enough for the try to reach its runner, far shorter than it runs.
+    let _ = try std.tasks.sleep(std.time.seconds(2))
+    let got: Got = fetched(url, key, body)?
+    // The record gets a try's line when it ends.
+    (got, !read_text(record)?.contains("act=try"))
+}
+
 /// Stops the server `Built` started; its compiler leaves when the server's socket closes.
 pub fn stop_built(pid: std.sync.Shared<std.sync.Mutex<Map<str, str>>>) needs { std.sys.Process } {
     let text: str = get_kept(pid, "pid")
@@ -146,10 +187,14 @@ pub fn stop_built(pid: std.sync.Shared<std.sync.Mutex<Map<str, str>>>) needs { s
     if id != 0 { let _ = try std.sys.Process.kill(id, 15) }
 }
 
-pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>>): Driver needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Process, std.sys.Clock, http.HostLookup } {
-    fn start() fails { bdd.Failed } {
+pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>>): Driver needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Process, std.sys.Clock, http.HostLookup, std.tasks.Tasks } {
+    fn start(runners: str) fails { bdd.Failed } {
         let cmd: std.sys.Command = std.sys.command(bin)
         for a in ["serve", "--data", "data", "--compiler", compiler.clone(), "--public", "127.0.0.1:0", "--control", "127.0.0.1:0"] { cmd.args.push(a.clone()) }
+        if !runners.is_empty() {
+            cmd.args.push("--runners")
+            cmd.args.push(runners.clone())
+        }
         // A relative data folder, as the README's: the compiler needs it made absolute.
         std.sys.in_dir(mut cmd, root.clone())
         let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
@@ -198,7 +243,29 @@ pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std
         }
     }
 
+    fn during(slow: str, op: str, quick: str) -> Raced fails { bdd.Failed } {
+        let base: str = get_kept(notes, "control")
+        try {
+            let key: str = read_text("$root/data/key")?.trim().clone()
+            let pem: Vec<u8> = std.sys.Fs.read("$root/data/tls/ca.pem")?
+            provide { TestRoots(pem) } {
+                scope {
+                    let trying = fork { fetched("$base/control/more/try", key, slow)? }
+                    // Nothing may leave before the fork is joined.
+                    let second: Option<(Got, bool)> = try meanwhile("$base/control/more/$op", key, quick, "$root/data/live/record.log")
+                    let tried: Got = std.tasks.Task.join(move trying)?
+                    let .Some((published, early)) = second else { fail bdd.Failed { msg: "the second request failed" } }
+                    Raced { tried, published, early }
+                }
+            }
+        } catch {
+            bdd.Failed { msg } => { fail bdd.Failed { msg } },
+            _ => { fail bdd.Failed { msg: "the two requests failed" } },
+        }
+    }
+
     fn data_file(name: str) -> str fails { bdd.Failed } { read_text("$root/data/$name")? }
+    fn has_data(name: str) -> bool fails { bdd.Failed } { exists("$root/data/$name")? }
     fn example() -> str { example_dir.clone() }
     fn keep(name: str, value: str) { put_kept(notes, name, value) }
     fn kept(name: str) -> str { get_kept(notes, name) }
@@ -216,7 +283,7 @@ pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std
 // @end
 
 // @driver binary
-// provide { std.sys.Host, http.DnsLookup }
+// provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks }
 // let bin: str = env_of("LIVE_BIN")?
 // let compiler: str = env_of("LIVE_COMPILER")?
 // let example: str = env_of("LIVE_EXAMPLE")?
@@ -266,7 +333,10 @@ priv fn served(app: str) -> str needs { Driver } fails { bdd.Failed } {
 }
 
 /// @step a running live server
-pub fn a_live_server() needs { Driver } fails { bdd.Failed } { Driver.start()? }
+pub fn a_live_server() needs { Driver } fails { bdd.Failed } { Driver.start("")? }
+
+/// @step a running live server with {int} runners
+pub fn a_live_server_with(runners: u64) needs { Driver } fails { bdd.Failed } { Driver.start("$runners")? }
 
 /// @step the example is imported and {string} is deployed
 pub fn imported(app: str) needs { Driver } fails { bdd.Failed } {
@@ -341,6 +411,7 @@ pub fn try_passes(text: str) needs { Driver } fails { bdd.Failed } {
     let got: Got = act("try", body)?
     expect(got, 200, "published=false")?
     expect(got, 200, "passed=1")?
+    named_head(got)?
     Driver.keep("tried", body)
 }
 
@@ -357,4 +428,90 @@ pub fn rolled_back(app: str) needs { Driver } fails { bdd.Failed } {
 /// @step a live act without the key answers {int}
 pub fn needs_key(status: u64) needs { Driver } fails { bdd.Failed } {
     expect(Driver.send(true, false, true, "/control/more/head", "")?, status, "key.refused")?
+}
+
+// Runners.
+
+priv fn created(label: str, text: str) -> Op {
+    Op { kind: "create", file: "greetcore/text.blood", label: "", after: label.clone(), text: text.clone() }
+}
+
+priv fn marked(name: str) -> Op { created("pub fn greeting", "pub fn $name() -> str { \"!\" }\n") }
+
+priv fn change(move op: Op, base: str) -> str {
+    let ops: Vec<Op> = [move op]
+    std.json.encode(Change { base: base.clone(), ops: move ops, targets: ["greetcore"] })
+}
+
+/// The answer names the revision the store is at.
+priv fn named_head(got: Got) needs { Driver } fails { bdd.Failed } {
+    let at: str = head()?
+    bdd.expect_contains("the revision it used", got.body, "revision=$at\n")?
+}
+
+/// A greeting whose test takes many seconds: a loop the compiler cannot work out beforehand.
+priv fn slow_try() -> str {
+    greeting("let h: u64 = 1u64\n    for i in 0u64..2000000000u64 { h = (h ^ i).wrapping_mul(1099511628211u64) }\n    if h == 0u64 { \"never\" } else { \"hello, \" }", "")
+}
+
+/// @step a definition {string} is added to the greetings
+pub fn add_definition(name: str) needs { Driver } fails { bdd.Failed } {
+    expect(act("publish", change(marked(name), ""))?, 200, "\"ok\":true")?
+}
+
+/// @step a try of a greeting that uses {string} passes and names the store's head
+pub fn try_uses(name: str) needs { Driver } fails { bdd.Failed } {
+    let got: Got = act("try", greeting("if $name().len() == 1u64 { \"hello, \" } else { \"no\" }", ""))?
+    expect(got, 200, "passed=1")?
+    named_head(got)?
+}
+
+/// @step a try of the greeting {string} is refused with {string}
+pub fn try_refused(text: str, why: str) needs { Driver } fails { bdd.Failed } {
+    expect(act("try", greeting(quoted(text), ""))?, 409, why)?
+}
+
+/// @step a try over the noted head of the greeting {string} is refused with {string}
+pub fn stale_try_refused(text: str, why: str) needs { Driver } fails { bdd.Failed } {
+    expect(act("try", greeting(quoted(text), Driver.kept("head")))?, 409, why)?
+}
+
+/// @step a try over the noted head that adds {string} names the store's head
+pub fn stale_try_names_head(name: str) needs { Driver } fails { bdd.Failed } {
+    let got: Got = act("try", change(marked(name), Driver.kept("head")))?
+    expect(got, 200, "passed=1")?
+    named_head(got)?
+}
+
+/// @step the data folder has no runner {int}
+pub fn no_runner(n: u64) needs { Driver } fails { bdd.Failed } {
+    if Driver.has_data("live/runners/$n/store/HEAD")? { fail bdd.Failed { msg: "runner $n has a store" } }
+}
+
+/// @step the data folder has a runner {int}
+pub fn has_runner(n: u64) needs { Driver } fails { bdd.Failed } {
+    if !Driver.has_data("live/runners/$n/store/HEAD")? { fail bdd.Failed { msg: "runner $n has no store" } }
+}
+
+/// @step the greeting {string} is published while a slow try runs
+pub fn published_during(text: str) needs { Driver } fails { bdd.Failed } {
+    let raced: Raced = Driver.during(slow_try(), "publish", greeting(quoted(text), ""))?
+    expect(raced.published, 200, "\"ok\":true")?
+    if !raced.early { fail bdd.Failed { msg: "the write waited for the try" } }
+    expect(raced.tried, 200, "passed=1")?
+    Driver.keep("slow", raced.tried.body)
+}
+
+/// @step the slow try names the noted head
+pub fn slow_names_noted() needs { Driver } fails { bdd.Failed } {
+    bdd.expect_contains("the revision it used", Driver.kept("slow"), "revision=${Driver.kept("head")}\n")?
+}
+
+/// @step two slow tries at once both pass and name the store's head
+pub fn two_tries() needs { Driver } fails { bdd.Failed } {
+    let raced: Raced = Driver.during(slow_try(), "try", slow_try())?
+    expect(raced.tried, 200, "passed=1")?
+    expect(raced.published, 200, "passed=1")?
+    named_head(raced.tried)?
+    named_head(raced.published)?
 }

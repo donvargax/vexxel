@@ -1,12 +1,13 @@
 /// The client of the resident compiler (`compiler/`): it holds the code store and the loaded
-/// program, and is asked in lines. `shim.c` starts it. One request at a time: the control door
-/// answers its requests one after another, so nothing here guards against two.
+/// program, and is asked in lines. `shim.c` starts it. One request at a time to each compiler:
+/// the writing one is asked by the control door's own task, and each runner (`runners.blood`) by
+/// the one try that holds it.
 ///
 /// Where more of a swarm would land: a writer's name belongs in `framed` (`source.blood`) next to
-/// the base revision, and a runner for tests behind `attempt`, which today asks this one compiler.
+/// the base revision.
 namespace live
 
-/// `shareable` because the control door answers on its own task; only that task calls it.
+/// `shareable` because the control door and its try workers are tasks of their own.
 pub shareable extern service Pipe {
     /// `args`: the compiler, its store, root and database, each ending in a NUL.
     fn start(args: [u8]) -> u64 = "cc_start"

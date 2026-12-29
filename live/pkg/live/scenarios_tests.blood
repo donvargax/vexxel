@@ -52,7 +52,7 @@ test "id-live-01 one definition changed through the server is served [in-process
 test "id-live-01 one definition changed through the server is served [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -130,7 +130,7 @@ test "id-live-02 a refused edit leaves the store and what is served alone [in-pr
 test "id-live-02 a refused edit leaves the store and what is served alone [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -208,7 +208,7 @@ test "id-live-03 a private try publishes nothing, and its body publishes unchang
 test "id-live-03 a private try publishes nothing, and its body publishes unchanged [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -280,7 +280,7 @@ test "id-live-04 a publish is rolled back [in-process]" {
 test "id-live-04 a publish is rolled back [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -344,7 +344,7 @@ test "id-live-05 the live acts need the shared key [in-process]" {
 test "id-live-05 the live acts need the shared key [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -358,6 +358,370 @@ test "id-live-05 the live acts need the shared key [binary]" {
                 if false { let _ = main() }
                 let bdd_at: str = ""
                 try { sc_id_live_05(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_live_06(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/live/features/runners.feature:7: a running live server"
+    a_live_server()?
+    bdd_at = "pkg/live/features/runners.feature:8: the example is imported and \"greet\" is deployed"
+    imported("greet")?
+    bdd_at = "pkg/live/features/runners.feature:9: a definition \"mark\" is added to the greetings"
+    add_definition("mark")?
+    bdd_at = "pkg/live/features/runners.feature:10: a try of a greeting that uses \"mark\" passes and names the store's head"
+    try_uses("mark")?
+    bdd_at = "pkg/live/features/runners.feature:11: the greeting is published as \"hello again, \""
+    published("hello again, ")?
+    bdd_at = "pkg/live/features/runners.feature:12: a try of a greeting that uses \"mark\" passes and names the store's head"
+    try_uses("mark")?
+}
+
+@tag("id-live-06", "in-process")
+test "id-live-06 a try on a runner has every accepted write and names the revision it used [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let compiler: str = env_of("LIVE_COMPILER")?
+            let example: str = env_of("LIVE_EXAMPLE")?
+            let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters } {
+                provide { InProcess(root, compiler, example) } {
+                    let bdd_at: str = ""
+                    try { sc_id_live_06(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-live-06", "binary")
+test "id-live-06 a try on a runner has every accepted write and names the revision it used [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+            let bin: str = env_of("LIVE_BIN")?
+            let compiler: str = env_of("LIVE_COMPILER")?
+            let example: str = env_of("LIVE_EXAMPLE")?
+            let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let notes = new_notes()
+            defer std.sync.Shared.release_mutex(move notes)
+            defer stop_built(notes)
+            provide { Built(bin, compiler, example, root, notes) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_live_06(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_live_07(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/live/features/runners.feature:16: a running live server"
+    a_live_server()?
+    bdd_at = "pkg/live/features/runners.feature:17: the example is imported and \"greet\" is deployed"
+    imported("greet")?
+    bdd_at = "pkg/live/features/runners.feature:18: the store's head is noted"
+    note_head()?
+    bdd_at = "pkg/live/features/runners.feature:19: the greeting is published as \"hello again, \""
+    published("hello again, ")?
+    bdd_at = "pkg/live/features/runners.feature:20: a try over the noted head of the greeting \"goodbye, \" is refused with \"conflict: definition\""
+    stale_try_refused("goodbye, ", "conflict: definition")?
+    bdd_at = "pkg/live/features/runners.feature:21: a try over the noted head that adds \"mark\" names the store's head"
+    stale_try_names_head("mark")?
+}
+
+@tag("id-live-07", "in-process")
+test "id-live-07 a try over an older revision is refused, or tried on the head it names [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let compiler: str = env_of("LIVE_COMPILER")?
+            let example: str = env_of("LIVE_EXAMPLE")?
+            let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters } {
+                provide { InProcess(root, compiler, example) } {
+                    let bdd_at: str = ""
+                    try { sc_id_live_07(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-live-07", "binary")
+test "id-live-07 a try over an older revision is refused, or tried on the head it names [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+            let bin: str = env_of("LIVE_BIN")?
+            let compiler: str = env_of("LIVE_COMPILER")?
+            let example: str = env_of("LIVE_EXAMPLE")?
+            let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let notes = new_notes()
+            defer std.sync.Shared.release_mutex(move notes)
+            defer stop_built(notes)
+            provide { Built(bin, compiler, example, root, notes) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_live_07(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_live_08(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/live/features/runners.feature:25: a running live server with 0 runners"
+    a_live_server_with(0)?
+    bdd_at = "pkg/live/features/runners.feature:26: the example is imported and \"greet\" is deployed"
+    imported("greet")?
+    bdd_at = "pkg/live/features/runners.feature:27: the store's head is noted"
+    note_head()?
+    bdd_at = "pkg/live/features/runners.feature:28: a try of the greeting \"goodbye, \" fails with \"assert failed\""
+    try_fails("goodbye, ", "assert failed")?
+    bdd_at = "pkg/live/features/runners.feature:29: a try of the greeting \"hello again, \" passes"
+    try_passes("hello again, ")?
+    bdd_at = "pkg/live/features/runners.feature:30: the store's head has not moved"
+    head_still()?
+    bdd_at = "pkg/live/features/runners.feature:31: the data folder has no runner 0"
+    no_runner(0)?
+}
+
+@tag("id-live-08", "in-process")
+test "id-live-08 with no runners the writing compiler tries [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let compiler: str = env_of("LIVE_COMPILER")?
+            let example: str = env_of("LIVE_EXAMPLE")?
+            let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters } {
+                provide { InProcess(root, compiler, example) } {
+                    let bdd_at: str = ""
+                    try { sc_id_live_08(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-live-08", "binary")
+test "id-live-08 with no runners the writing compiler tries [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+            let bin: str = env_of("LIVE_BIN")?
+            let compiler: str = env_of("LIVE_COMPILER")?
+            let example: str = env_of("LIVE_EXAMPLE")?
+            let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let notes = new_notes()
+            defer std.sync.Shared.release_mutex(move notes)
+            defer stop_built(notes)
+            provide { Built(bin, compiler, example, root, notes) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_live_08(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_live_09(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/live/features/runners.feature:35: a running live server"
+    a_live_server()?
+    bdd_at = "pkg/live/features/runners.feature:36: the example is imported and \"greet\" is deployed"
+    imported("greet")?
+    bdd_at = "pkg/live/features/runners.feature:37: the store's head is noted"
+    note_head()?
+    bdd_at = "pkg/live/features/runners.feature:38: the greeting \"hello again, \" is published while a slow try runs"
+    published_during("hello again, ")?
+    bdd_at = "pkg/live/features/runners.feature:39: the slow try names the noted head"
+    slow_names_noted()?
+    bdd_at = "pkg/live/features/runners.feature:40: a try of the greeting \"hello once more, \" passes"
+    try_passes("hello once more, ")?
+}
+
+@tag("id-live-09", "only-binary", "binary")
+test "id-live-09 a write is accepted while a try runs on a runner [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+            let bin: str = env_of("LIVE_BIN")?
+            let compiler: str = env_of("LIVE_COMPILER")?
+            let example: str = env_of("LIVE_EXAMPLE")?
+            let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let notes = new_notes()
+            defer std.sync.Shared.release_mutex(move notes)
+            defer stop_built(notes)
+            provide { Built(bin, compiler, example, root, notes) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_live_09(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_live_10(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/live/features/runners.feature:44: a running live server with 2 runners"
+    a_live_server_with(2)?
+    bdd_at = "pkg/live/features/runners.feature:45: the example is imported and \"greet\" is deployed"
+    imported("greet")?
+    bdd_at = "pkg/live/features/runners.feature:46: two slow tries at once both pass and name the store's head"
+    two_tries()?
+    bdd_at = "pkg/live/features/runners.feature:47: the data folder has a runner 1"
+    has_runner(1)?
+}
+
+@tag("id-live-10", "only-binary", "binary")
+test "id-live-10 two runners try at once [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+            let bin: str = env_of("LIVE_BIN")?
+            let compiler: str = env_of("LIVE_COMPILER")?
+            let example: str = env_of("LIVE_EXAMPLE")?
+            let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let notes = new_notes()
+            defer std.sync.Shared.release_mutex(move notes)
+            defer stop_built(notes)
+            provide { Built(bin, compiler, example, root, notes) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_live_10(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_live_11(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/live/features/runners.feature:51: a running live server"
+    a_live_server()?
+    bdd_at = "pkg/live/features/runners.feature:52: a try of the greeting \"goodbye, \" is refused with \"unchecked_path\""
+    try_refused("goodbye, ", "unchecked_path")?
+    bdd_at = "pkg/live/features/runners.feature:53: the data folder has a runner 0"
+    has_runner(0)?
+    bdd_at = "pkg/live/features/runners.feature:54: the example is imported and \"greet\" is deployed"
+    imported("greet")?
+    bdd_at = "pkg/live/features/runners.feature:55: a try of the greeting \"hello again, \" passes"
+    try_passes("hello again, ")?
+}
+
+@tag("id-live-11", "in-process")
+test "id-live-11 an import starts a runner over [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let compiler: str = env_of("LIVE_COMPILER")?
+            let example: str = env_of("LIVE_EXAMPLE")?
+            let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters } {
+                provide { InProcess(root, compiler, example) } {
+                    let bdd_at: str = ""
+                    try { sc_id_live_11(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-live-11", "binary")
+test "id-live-11 an import starts a runner over [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+            let bin: str = env_of("LIVE_BIN")?
+            let compiler: str = env_of("LIVE_COMPILER")?
+            let example: str = env_of("LIVE_EXAMPLE")?
+            let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let notes = new_notes()
+            defer std.sync.Shared.release_mutex(move notes)
+            defer stop_built(notes)
+            provide { Built(bin, compiler, example, root, notes) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_live_11(mut bdd_at)? } catch {
                     bdd.Failed { msg } => {
                         bdd_failure = "$bdd_at: $msg"
                         let _ = dbg(bdd_failure.clone())

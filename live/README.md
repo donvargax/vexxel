@@ -76,6 +76,22 @@ A publish deploys as a push does, so a declared [database shape](../README.md#an
 handled the same way. Tried once by hand: publishing a changed shape of a store app that had written
 a row copied the file first and kept the row. No scenario covers it.
 
+## Runners
+
+A `try` runs on a runner, a second compiler beside the one that takes writes, so it does not make
+a write wait. `--runners N` says how many there are, for all apps together: one unless you say
+otherwise. `--runners 0` has none, and the writing compiler runs tries, so other control requests
+wait for them. In the container, add it to the image's arguments: `docker run ... $image --runners 2`.
+
+- Every `try` answer names the code it was tried on, in a `revision=` line: the store's head as
+  the runner had it, with every write answered before the try was sent. A `base` older than that
+  is applied over it, or refused.
+- A runner starts at its first try, from a copy of the store in `DATA/live/runners/`, and replays
+  each later write before a try. An `import` starts it over.
+- Up to N tries run at once; more wait their turn. None is refused for waiting.
+- Each runner holds its own compiler's memory and its own build cache. Its first try is slow.
+- A runner whose compiler dies answers 503 until the next `import` or a restart of the server.
+
 ## Who can do what
 
 **The shared key now also runs code on the server itself.** A pushed app only ever runs inside
@@ -94,15 +110,15 @@ jobs do not: building the compiler takes more memory than their runners have.
 
 ## Known limits
 
-- The control door answers one request at a time, so other control requests wait while the
-  compiler works. Public requests do not wait.
+- The control door answers one request at a time, except a `try` on a runner, so other control
+  requests wait while the writing compiler works. Public requests do not wait.
 - A rollback moves what is served only. The store keeps the newer code, so the next publish
   ships it again.
 - A change that passes the check but then fails to build stays in the store while the old module
   is served (the answer is 500 and says so). No test exercises this.
 - Apps are created only by `import`. Manifests cannot be edited through the server.
 - A stale write is detected only when the same definition changed: there is no read check.
-- One compiler serves all apps, with no cap on its memory and no timeout. In earlier measurements, small apps took a few
+- One compiler takes the writes for all apps, with no cap on its memory and no timeout. In earlier measurements, small apps took a few
   hundred MiB, and about 1.5 GiB at the peak of a first build. If it dies, restart the server.
 - A first Wasm build takes about 20 seconds with a cold cache.
 - The compiler is patched v0.0.25. Later Blood has removed the server these patches build on.

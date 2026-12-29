@@ -4,8 +4,10 @@
 /// test it through `live/workspace.sh`, which puts it in one workspace with the server.
 namespace live
 
-/// The command line with `--compiler PATH` taken out: (the rest, PATH or "").
-priv fn split_args(args: Vec<str>) -> (Vec<str>, str, str) {
+/// The command line with the live way's options taken out: (the rest, `--compiler`'s path or "",
+/// `--data`'s folder, `--runners` or "1").
+priv fn split_args(args: Vec<str>) -> (Vec<str>, str, str, str) {
+    let runners: str = "1"
     let rest: Vec<str> = []
     let compiler: str = ""
     let data: str = ""
@@ -16,11 +18,16 @@ priv fn split_args(args: Vec<str>) -> (Vec<str>, str, str) {
             at += 2
             continue
         }
+        if args[at] == "--runners" && at + 1 < args.len() {
+            runners = args[at + 1].clone()
+            at += 2
+            continue
+        }
         if args[at] == "--data" && at + 1 < args.len() { data = args[at + 1].clone() }
         rest.push(args[at].clone())
         at += 1
     }
-    (rest, compiler, data)
+    (rest, compiler, data, runners)
 }
 
 /// `path` from the root: the compiler takes no other.
@@ -36,7 +43,7 @@ priv fn absolute(path: str) -> str needs { std.sys.FsSys, std.sys.Stdio } {
 
 pub fn main() -> u8 {
     let args: Vec<str> = provide { std.sys.Host } { std.os.args() }
-    let (rest, compiler, data) = split_args(args)
+    let (rest, compiler, data, runners) = split_args(args)
     provide {
         std.sys.Host,
         std.sys.FsSys,
@@ -46,8 +53,9 @@ pub fn main() -> u8 {
         Pipe,
     } {
         if rest.is_empty() || rest[0] != "serve" { return provide { vexxeld.NoSource } { vexxeld.start(rest) } }
-        if compiler.is_empty() || data.is_empty() {
-            std.sys.Stdio.eprintln("vexxeld-live: serve needs --data DIR and --compiler PATH, then takes vexxeld's options")
+        let count: Option<u64> = try std.text.parse_u64(runners)
+        if compiler.is_empty() || data.is_empty() || count is .None {
+            std.sys.Stdio.eprintln("vexxeld-live: serve needs --data DIR and --compiler PATH, takes --runners N (1; 0 runs tries on the writing compiler), then vexxeld's options")
             return 80
         }
         let run: str = absolute("$data/live")
@@ -58,6 +66,18 @@ pub fn main() -> u8 {
             return 1
         }
         std.sys.Stdio.eprintln("vexxeld-live: the compiler is ready")
-        provide { LiveSource(fd, run.clone()) } { vexxeld.start(rest) }
+        let book = new_book(count ?? 0)
+        defer std.sync.Shared.release_mutex(move book)
+        try {
+            // What an earlier run's runners left, their stores included.
+            if std.sys.Fs.exists("$run/runners")? { std.sys.Fs.remove_tree("$run/runners")? }
+            take_seed(book, run)?
+        } catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("vexxeld-live: cannot use $path")
+                return 1
+            },
+        }
+        provide { LiveSource(fd, run.clone(), compiler.clone(), book) } { vexxeld.start(rest) }
     }
 }
