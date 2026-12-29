@@ -28,6 +28,8 @@ pub service Driver {
     fn restart() fails { bdd.Failed }
     /// Whether the control door answers a request made in plain HTTP.
     fn answers_plain_http() -> bool fails { bdd.Failed }
+    /// Whether the process the last start made is still the one answering.
+    fn same_server() -> bool fails { bdd.Failed }
     /// The fingerprint the last start printed, and that of the certificate it should serve.
     fn printed_fingerprint() -> str fails { bdd.Failed }
     fn expected_fingerprint() -> str fails { bdd.Failed }
@@ -342,6 +344,8 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
 
     fn start_with_certificate() fails { bdd.Failed } { only_binary()? }
     fn restart() fails { bdd.Failed } { only_binary()? }
+    fn same_server() -> bool fails { bdd.Failed } { only_binary()?; false }
+
     fn answers_plain_http() -> bool fails { bdd.Failed } {
         only_binary()?
         false
@@ -507,6 +511,8 @@ priv fn fetch(url: str, post: bool, name: str, value: str, move body: Vec<u8>) -
     provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let req: http.ClientRequest = if post { http.ClientRequest.post(url).with_bytes_body(move body) } else { http.ClientRequest.get(url) }
         if !name.is_empty() { req = req.with_header(name, value)? }
+        // A native deploy builds before it answers: no deadline, as `vexxel deploy` has none.
+        req = req.with_timeout(http.ClientTimeout { headers_ms: 0, total_ms: 0 })
         // A redirect is the sign-in's answer, and is looked at, not followed.
         let res: http.ClientResponse = http.Client.execute(req)?
         let id: str = match res.header("x-deployment") { .Some(v) => v.clone(), .None => "" }
@@ -624,6 +630,13 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
 
     fn keep(name: str, value: str) { put_kept(notes, name, value) }
     fn kept(name: str) -> str { get_kept(notes, name) }
+
+    fn same_server() -> bool fails { bdd.Failed } {
+        let now: Running = running(run)
+        try { !std.sys.Fs.read("/proc/${now.server}/cmdline")?.is_empty() } catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
 
     fn answers_plain_http() -> bool fails { bdd.Failed } {
         let url: str = running(run).control_url.replace("https://", "http://")
@@ -758,10 +771,20 @@ priv const NATIVE_PACKAGE: str = r###"Package {
 "###
 
 /// The app of the native scenarios, after its `says` line and `page`: it answers `GET /NAME`
-/// with what it says and the name, reads past the end of a list for `boom`, and sends a `POST /echo`
-/// its body back.
+/// with what it says and the name, and sends a `POST /echo` its body back. It reads past the end
+/// of a list for `boom`, recurses until its stack is gone for `crash`, and answers `count` with how
+/// many times this instance was asked.
 priv const NATIVE_MAIN: str = r###"
+fn deep(n: u64, seed: [u8]) -> u64 {
+    let pad: [u8; 512] = [0u8; 512]
+    pad[n % 512] = seed[n % seed.len()]
+    let below: u64 = deep(n + 1, pad[0..512])
+    below + pad[(n + 1) % 512].to_u64()
+}
+
 pub layer Web: http.App {
+    let asked: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_endpoint(http.get_route("/{name}"), 0u32)?
         b.add_endpoint(http.post_route("/echo"), 1u32)?
@@ -778,6 +801,18 @@ pub layer Web: http.App {
         if name == "boom" {
             let none: Vec<u8> = []
             let _ = none[name.len()]
+        }
+        if name == "crash" {
+            let seed: [u8; 4] = [1u8; 4]
+            let got: u64 = deep(0, seed[0..4])
+            return http.Response.text(200u16, move "$got")
+        }
+        if name == "count" {
+            let n: u64 = std.sync.Shared.with_mutex<u64, u64>(asked, |mut c: u64| -> u64 {
+                c += 1
+                c
+            })
+            return http.Response.text(200u16, move "$n")
         }
         let said: str = page()
         http.Response.text(200u16, move "$said $name")
@@ -837,6 +872,16 @@ pub fn sends_back(app: str, size: u64) needs { Driver } fails { bdd.Failed } {
 /// @step a native app that does not build is refused for {string} with {int} {string}
 pub fn native_refused(app: str, status: u64, rule: str) needs { Driver } fails { bdd.Failed } {
     refused_with(Driver.send(true, true, "/control/apps/$app/deploy", native_source("never", "{ 1 }"))?, status, rule)?
+}
+
+/// @step {int} seconds pass
+pub fn seconds_pass(seconds: u64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(seconds.to_i64() * 1000))
+}
+
+/// @step the server has not been started again
+pub fn not_restarted() needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("the server process is the one first started", Driver.same_server(), true)?
 }
 
 /// @step {string} lists {int} deployments

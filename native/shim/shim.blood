@@ -17,6 +17,8 @@ priv shareable extern service Thread {
     fn fsync(fd: i32) -> i32 = "fsync";
     fn ppoll(fds: u64, nfds: u64, @ptr timeout: [u8], mask: u64) -> i32 = "ppoll";
     fn nanosleep(clock: i32, flags: i32, @ptr time: [u8], left: u64) -> i32 = "clock_nanosleep";
+    fn resume(context: u64) -> i32 = "setcontext";
+    fn sigaction(signal: i32, act: u64, old: u64) -> i32 = "sigaction";
 }
 
 priv fn block() -> u64 needs { Thread, std.Unsafe } {
@@ -124,3 +126,33 @@ fn wait_sync(_fd: u64, _datasync: u64) -> u8 { 1u8 }
 
 @export("blood_sm_sync_result")
 fn sync_result(fd: u64) -> i32 { provide { Thread } { Thread.fsync(fd.to_i32()) } }
+
+priv fn read_at(at: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.read(std.ffi.Ptr.from_raw<u64>(at)) }
+
+priv fn write_at(at: u64, value: u64) needs { std.Unsafe } {
+    std.ffi.MutPtr.write(std.ffi.MutPtr.from_raw<u64>(at), value)
+}
+
+/// The server's SIGSEGV handler. A fault in the code of the app this thread has entered, or past
+/// the end of the stack that app runs on, goes back to the server as that call's end. Anything
+/// else is put back to the handler there was before, which has it when the access is made again.
+///
+/// The record the block points at (offset 24): the server's context (0), armed (2048), hit
+/// (2056), the app's code from and to (2064, 2072), and its stack's guard page (2080).
+@export("blood_sm_on_fault")
+fn on_fault(_signal: i32, info: u64, context: u64) { provide { std.Unsafe } { provide { Thread } {
+    let at: u64 = block()
+    let record: u64 = if at == 0 { 0 } else { read_at(at + 24) }
+    if record != 0 && read_at(record + 2048) != 0 {
+        // `gregs[REG_RIP]` of the context, and `si_addr` of the signal.
+        let pc: u64 = read_at(context + 168)
+        let address: u64 = read_at(info + 16)
+        let guard: u64 = read_at(record + 2080)
+        if (pc >= read_at(record + 2064) && pc < read_at(record + 2072)) || (address >= guard && address < guard + 4096) {
+            write_at(record + 2048, 0)
+            write_at(record + 2056, 1)
+            let _ = Thread.resume(record)
+        }
+    }
+    let _ = Thread.sigaction(11, KEY_AT + 64, 0)
+} } }

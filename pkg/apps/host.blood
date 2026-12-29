@@ -12,6 +12,15 @@
 /// serving is not the app's folder.
 ///
 /// A version that is replaced is told to stop, so its `main` cleans up. Its library stays loaded.
+///
+/// An app's calls run on a stack of the app's own. A segfault in the app's code, or past the end
+/// of that stack, ends the call there (`shim.so`'s handler) and retires the instance: it is never
+/// entered again. The app answers 503 while it waits, then the next request starts a fresh copy
+/// of the same version, its library loaded again under another name so nothing is shared with the
+/// one that crashed. The waits are 10, 20, 40, 80, 160 and then 300 seconds, from the start again
+/// after an instance has run for 10 minutes. A deploy or a rollback waits for nothing. This does
+/// not undo what the app wrote before the fault, free a lock it held or catch a fault on a thread
+/// the app started itself.
 namespace apps
 
 pub shareable extern service Native {
@@ -21,6 +30,15 @@ pub shareable extern service Native {
     fn pthread_key_create(key: u64, destructor: u64) -> i32 = "pthread_key_create";
     fn pthread_setspecific(key: u32, value: u64) -> i32 = "pthread_setspecific";
     fn chdir(@ptr path: [u8]) -> i32 = "chdir";
+    fn sigaction(signal: i32, act: u64, old: u64) -> i32 = "sigaction";
+    fn getcontext(context: u64) -> i32 = "getcontext";
+    fn makecontext(context: u64, entry: u64, args: i32) = "makecontext";
+    fn swapcontext(from: u64, to: u64) -> i32 = "swapcontext";
+    fn mprotect(addr: u64, len: u64, prot: i32) -> i32 = "mprotect";
+    fn pthread_self() -> u64 = "pthread_self";
+    fn pthread_getattr_np(thread: u64, attr: u64) -> i32 = "pthread_getattr_np";
+    fn pthread_attr_getstacksize(attr: u64, size: u64) -> i32 = "pthread_attr_getstacksize";
+    fn pthread_attr_destroy(attr: u64) -> i32 = "pthread_attr_destroy";
     /// Out of a mapped page, and into one: the only two ways its bytes are touched.
     fn copy_out(@ptr mut to: [u8], from: u64, len: u64) -> u64 = "memcpy";
     fn copy_in(to: u64, @ptr from: [u8], len: u64) -> u64 = "memmove";
@@ -50,6 +68,18 @@ struct Hosted {
     trap: u64,
     running: bool,
     busy: bool,
+    /// Where the fault handler and this server leave each other's state (see the shim).
+    record: u64,
+    stack: u64,
+    stack_bytes: u64,
+    /// This version's instance crashed and is retired.
+    dead: bool,
+    /// Crashes in a row, when the next instance may start, and when this one did.
+    crashes: u64,
+    wake_ns: u64,
+    since_ns: u64,
+    /// The libraries whose instance crashed.
+    crashed: Vec<str>,
 }
 
 /// Loads the shim and makes the key; why not, when it could not.
@@ -58,7 +88,16 @@ priv fn load_shim(shim: str) -> Option<str> needs { Native } {
     if Native.mmap(KEY_AT, 4096, 3, 0x100022, -1i32, 0i64) != KEY_AT { return .Some("cannot map the native apps' page") }
     if Native.pthread_key_create(KEY_AT, 0) != 0 { return .Some("cannot make a thread key") }
     // RTLD_NOW | RTLD_GLOBAL: the apps' libraries take their host calls from it
-    if Native.dlopen(c_text(shim).view_of(), 0x102) == 0 { return .Some("cannot load $shim") }
+    let handle: u64 = Native.dlopen(c_text(shim).view_of(), 0x102)
+    if handle == 0 { return .Some("cannot load $shim") }
+    let handler: u64 = Native.dlsym(handle, c_text("blood_sm_on_fault").view_of())
+    // A `struct sigaction`: the handler, a mask of 128 bytes, the flags at 136.
+    let act: u64 = KEY_AT + 256
+    put_at(act, handler)
+    // SA_SIGINFO | SA_ONSTACK
+    put_at(act + 136, 0x08000004)
+    // SIGSEGV; the handler before is kept at `KEY_AT + 64`, for what is not an app's.
+    if handler == 0 || Native.sigaction(11, act, KEY_AT + 64) != 0 { return .Some("cannot watch the apps for faults") }
     .None
 }
 
@@ -103,7 +142,7 @@ priv fn take(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, folder: str) -> 
                     return .Some(hosted_copy(apps[i]))
                 }
             }
-            apps.push(Hosted { folder: folder.clone(), library: "", block: 0, start: 0, trap: 0, running: false, busy: true })
+            apps.push(Hosted { folder: folder.clone(), library: "", block: 0, start: 0, trap: 0, running: false, busy: true, record: 0, stack: 0, stack_bytes: 0, dead: false, crashes: 0, wake_ns: 0, since_ns: 0, crashed: Vec.new<str>() })
             .Some(hosted_copy(apps[apps.len() - 1]))
         })
         if got is .Some(app) { return app }
@@ -112,7 +151,7 @@ priv fn take(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, folder: str) -> 
 }
 
 priv fn hosted_copy(a: Hosted) -> Hosted {
-    Hosted { folder: a.folder.clone(), library: a.library.clone(), block: a.block, start: a.start, trap: a.trap, running: a.running, busy: a.busy }
+    Hosted { folder: a.folder.clone(), library: a.library.clone(), block: a.block, start: a.start, trap: a.trap, running: a.running, busy: a.busy, record: a.record, stack: a.stack, stack_bytes: a.stack_bytes, dead: a.dead, crashes: a.crashes, wake_ns: a.wake_ns, since_ns: a.since_ns, crashed: a.crashed.clone() }
 }
 
 priv fn give_back(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, app: Hosted) {
@@ -131,10 +170,49 @@ priv fn mailbox(app: Hosted) -> u64 needs { Native } {
     if word_at(app.block) == 0 { 0 } else { word_at(app.block + 32) }
 }
 
+/// How long after a crash the app's next instance may start, in seconds, when it crashed
+/// `crashes` times in a row before.
+pub fn wait_after(crashes: u64) -> u64 {
+    if crashes >= 5 { 300 } else { 10u64 << crashes }
+}
+
+/// The crashes in a row left standing by an instance that ran `ran_ns`: none after 10 minutes.
+pub fn standing(crashes: u64, ran_ns: u64) -> u64 {
+    if ran_ns >= 600000000000 { 0 } else { crashes }
+}
+
+/// Runs the app until it pauses in `serve` or its `main` ends; `false` when it crashed, which
+/// retires this instance.
+priv fn run(mut app: Hosted) -> bool needs { Native, std.sys.Clock } {
+    // The record: the server's context at 0, the app's at 1024, then what the handler reads.
+    let record: u64 = app.record
+    let entry: u64 = record + 1024
+    put_at(app.block + 24, record)
+    put_at(record + 2056, 0)
+    let _ = Native.getcontext(entry)
+    // `uc_link`, then `uc_stack`'s pointer and size.
+    put_at(entry + 8, record)
+    put_at(entry + 16, app.stack + 4096)
+    put_at(entry + 32, app.stack_bytes)
+    Native.makecontext(entry, app.start, 0i32)
+    put_at(record + 2048, 1)
+    let _ = Native.swapcontext(record, entry)
+    put_at(record + 2048, 0)
+    if word_at(record + 2056) == 0 { return true }
+    let now: u64 = std.sys.Clock.now()
+    app.crashes = standing(app.crashes, now - app.since_ns)
+    app.wake_ns = now + wait_after(app.crashes) * 1000000000
+    app.crashes += 1
+    app.dead = true
+    app.running = false
+    app.crashed.push(app.library.clone())
+    false
+}
+
 /// Enters the app until `serve` is done with the word in its mailbox; why it could not.
-priv fn enter(app: Hosted) -> Option<str> needs { Native } {
+priv fn enter(mut app: Hosted) -> Option<str> needs { Native, std.sys.Clock } {
     loop {
-        let _ = Native.start(app.start)
+        if !run(mut app) { return .Some("the app crashed") }
         if Native.code(app.trap) != 0 { return .Some("the app's code trapped") }
         if word_at(app.block) == 0 { return .Some("the app's main ended") }
         let mail: u64 = word_at(app.block + 32)
@@ -143,44 +221,128 @@ priv fn enter(app: Hosted) -> Option<str> needs { Native } {
 }
 
 /// Tells a running version to end: its `serve` returns and its `main` cleans up.
-priv fn stop(mut app: Hosted) needs { Native } {
+priv fn stop(mut app: Hosted) needs { Native, std.sys.Clock } {
     let mail: u64 = mailbox(app)
     if mail != 0 {
         put_at(mail + 16, STOP)
         loop {
-            let _ = Native.start(app.start)
-            if Native.code(app.trap) != 0 || word_at(app.block) == 0 { break }
+            if !run(mut app) || Native.code(app.trap) != 0 || word_at(app.block) == 0 { break }
         }
     }
     app.running = false
 }
 
-/// Makes this thread the app's, and loads `library` if it is not the app's version.
-priv fn ready(mut app: Hosted, library: str) -> Option<str> needs { Native } {
-    if app.block == 0 {
-        app.block = Native.mmap(0, BLOCK_BYTES, 3, 0x22, -1i32, 0i64)
-        if app.block == 0 || app.block == std.u64.MAX { app.block = 0; return .Some("the server has no memory for the app") }
+/// A mapping for one app: the block, the record or the stack; 0 when there is no memory.
+priv fn mapped(len: u64) -> u64 needs { Native } {
+    let at: u64 = Native.mmap(0, len, 3, 0x22, -1i32, 0i64)
+    if at == std.u64.MAX { 0 } else { at }
+}
+
+/// Makes the app's block, record and stack, once; its instances use them in turn. The stack is
+/// as large as a serving thread's, which the app would otherwise run on, with a guard page.
+priv fn equip(mut app: Hosted) -> bool needs { Native } {
+    if app.block == 0 { app.block = mapped(BLOCK_BYTES) }
+    if app.record == 0 { app.record = mapped(4096) }
+    if app.block == 0 || app.record == 0 { return false }
+    if app.stack == 0 {
+        // A `pthread_attr_t` and the size, past what the record uses.
+        let attr: u64 = app.record + 3072
+        if Native.pthread_getattr_np(Native.pthread_self(), attr) != 0 { return false }
+        let _ = Native.pthread_attr_getstacksize(attr, attr + 256)
+        let _ = Native.pthread_attr_destroy(attr)
+        app.stack_bytes = word_at(attr + 256)
+        app.stack = mapped(app.stack_bytes + 4096)
+        if app.stack == 0 || Native.mprotect(app.stack, 4096, 0i32) != 0 { app.stack = 0; return false }
+        put_at(app.record + 2080, app.stack)
     }
+    true
+}
+
+/// Where the code of the library loaded from `path` is mapped, as `/proc/self/maps` says.
+priv fn code_range(maps: str, path: str) -> Option<(u64, u64)> {
+    let lo: u64 = std.u64.MAX
+    let hi: u64 = 0
+    for line in maps.split("\n") {
+        if !line.ends_with(path) || !line.contains(" r-xp ") { continue }
+        let at: u64 = 0
+        let from: u64 = 0
+        let to: u64 = 0
+        let second: bool = false
+        while at < line.len() && line.byte(at) != 32u8 {
+            let c: u8 = line.byte(at)
+            at += 1
+            if c == 45u8 { second = true; continue }
+            let digit: u64 = if c <= 57u8 { (c - 48u8).to_u64() } else { (c - 87u8).to_u64() }
+            if second { to = to * 16 + digit } else { from = from * 16 + digit }
+        }
+        lo = std.num.min<u64>(lo, from)
+        hi = std.num.max<u64>(hi, to)
+    }
+    if hi == 0 { .None } else { .Some((lo, hi)) }
+}
+
+/// Loads `library` as the app's instance. After a crash it is loaded from a copy of its own, so
+/// that the loader gives fresh code and data and not the crashed one's again.
+priv fn load(mut app: Hosted, library: str, again: bool) -> bool needs { Native, std.sys.Clock, std.sys.Fs } {
+    let path: str = library.clone()
+    if again {
+        path = "$library.${std.sys.Clock.now()}"
+        try { std.sys.Fs.write(path, std.sys.Fs.read(library)?)? } catch { std.sys.IoError { .. } => return false }
+    }
+    // RTLD_NOW
+    let handle: u64 = Native.dlopen(c_text(path).view_of(), 2)
+    let range: Option<(u64, u64)> = if handle == 0 {
+        .None
+    } else {
+        try { code_range(std.sys.Fs.read_text("/proc/self/maps")?, path) } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => .None,
+        }
+    }
+    // The mapping keeps what it needs; a copy that cannot be removed is only a file left.
+    if again { std.sys.Fs.remove(path) ?? () }
+    let .Some((from, to)) = range else { return false }
+    app.start = Native.dlsym(handle, c_text("t_start").view_of())
+    app.trap = Native.dlsym(handle, c_text("blood_last_trap_code").view_of())
+    if app.start == 0 || app.trap == 0 { return false }
+    put_at(app.record + 2064, from)
+    put_at(app.record + 2072, to)
+    true
+}
+
+/// Makes this thread the app's, and loads `library` if the app's instance is not one of it; why
+/// the request cannot go on.
+priv fn ready(mut app: Hosted, library: str) -> Option<str> needs { Native, std.sys.Clock, std.sys.Fs } {
+    if !equip(mut app) { return .Some("the server has no memory for the app") }
     let _ = Native.pthread_setspecific((word_at(KEY_AT) & 4294967295).to_u32(), app.block)
-    if app.library != library {
+    if app.library == library && !app.dead && app.start != 0 { return .None }
+    if app.library == library && app.dead {
+        let now: u64 = std.sys.Clock.now()
+        if now < app.wake_ns { return .Some("the app crashed; it restarts in ${(app.wake_ns - now + 999999999) / 1000000000} s") }
+    } else {
         if app.running { stop(mut app) }
-        // RTLD_NOW
-        let handle: u64 = Native.dlopen(c_text(library).view_of(), 2)
-        if handle == 0 { return .Some("the server cannot load this version") }
-        app.start = Native.dlsym(handle, c_text("t_start").view_of())
-        app.trap = Native.dlsym(handle, c_text("blood_last_trap_code").view_of())
-        if app.start == 0 || app.trap == 0 { return .Some("the server cannot load this version") }
-        app.library = library.clone()
-        app.running = false
+        // Another version: it has crashed no times.
+        app.crashes = 0
+    }
+    // A version that crashed before, and is deployed or rolled back to again, is loaded from a
+    // copy too.
+    let again: bool = false
+    for one in app.crashed { if one == library { again = true } }
+    app.library = library.clone()
+    app.running = false
+    app.dead = false
+    app.since_ns = std.sys.Clock.now()
+    if !load(mut app, library, again) {
+        app.library = ""
+        return .Some("the server cannot load this version")
     }
     .None
 }
 
 /// Enters the app's `main` until it waits in `serve`.
-priv fn begin(mut app: Hosted) -> Option<str> needs { Native } {
+priv fn begin(mut app: Hosted) -> Option<str> needs { Native, std.sys.Clock } {
     put_bytes(app.block, Vec.filled(BLOCK_BYTES, 0u8).view_of())
     loop {
-        let _ = Native.start(app.start)
+        if !run(mut app) { return .Some("the app crashed while it started") }
         if Native.code(app.trap) != 0 { return .Some("the app's code trapped while it started") }
         if word_at(app.block) == 0 { return .Some("the app's main ended without serving") }
         if word_at(app.block + 32) != 0 {
@@ -211,7 +373,7 @@ priv fn started(starting: std.sync.Shared<std.sync.Mutex<bool>>, mut app: Hosted
 
 /// Hands `serve` the request, piece by piece, and takes back its reply the same way; why it could
 /// not.
-priv fn exchange(app: Hosted, request: [u8]) -> Result<Vec<u8>, str> needs { Native } {
+priv fn exchange(mut app: Hosted, request: [u8]) -> Result<Vec<u8>, str> needs { Native, std.sys.Clock } {
     let mail: u64 = mailbox(app)
     let at: u64 = 0
     loop {
@@ -219,7 +381,7 @@ priv fn exchange(app: Hosted, request: [u8]) -> Result<Vec<u8>, str> needs { Nat
         put_bytes(mail + REQUEST_AT, request[at..at + n])
         at += n
         put_at(mail + 16, if at < request.len() { n | MORE } else { n })
-        if enter(app) is .Some(why) { return .Err(why) }
+        if enter(mut app) is .Some(why) { return .Err(why) }
         if at == request.len() { break }
     }
     let out: Vec<u8> = []
@@ -229,7 +391,7 @@ priv fn exchange(app: Hosted, request: [u8]) -> Result<Vec<u8>, str> needs { Nat
         for i in 0u64..piece.len() { out.push(piece[i]) }
         if (word & MORE) == 0 { return .Ok(out) }
         put_at(mail + 16, NEXT)
-        if enter(app) is .Some(why) { return .Err(why) }
+        if enter(mut app) is .Some(why) { return .Err(why) }
     }
 }
 
@@ -257,7 +419,7 @@ priv fn reply_of(bytes: Vec<u8>) -> Reply {
 }
 
 /// Runs libraries in this process.
-pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock } {
+pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock, std.sys.Fs } {
     let all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>> = std.sync.Shared.new_mutex<Vec<Hosted>>(Vec.new<Hosted>())
     /// Held while a `main` sets up, when the process works in that app's folder.
     let starting: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
@@ -275,7 +437,7 @@ pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock } {
             give_back(all, app)
             return no_reply(said)
         }
-        let answer: Reply = match exchange(app, request) {
+        let answer: Reply = match exchange(mut app, request) {
             .Ok(bytes) => reply_of(bytes),
             .Err(why) => {
                 // The next request starts the app again.

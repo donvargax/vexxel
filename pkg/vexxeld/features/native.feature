@@ -45,3 +45,27 @@ Feature: Native apps are built from their source and served by version
     When "web" is rolled back
     Then "/web/ana" answers 200 with "one ana"
     And "/alpha/bo" answers 200 with "hi bo"
+
+  @ID-NATIVE-03 @only-binary @linux @native-compiler
+  Scenario: A native app that segfaults is started again after a wait, and nothing else stops
+    Given a running server
+    When "hello" is deployed to "alpha"
+    And a native app that says "one" is deployed to "web"
+    Then "/web/count" answers 200 with "1"
+    And "/web/count" answers 200 with "2"
+    And "/web/crash" answers 503 with "the app crashed"
+    And the server has not been started again
+    And "/alpha/bo" answers 200 with "hi bo"
+    And "/web/count" answers 503 with "restarts in 10 s"
+    When 11 seconds pass
+    Then "/web/count" answers 200 with "1"
+    And "/web/crash" answers 503 with "the app crashed"
+    And "/web/count" answers 503 with "restarts in 20 s"
+    When a native app that says "two" is deployed to "web"
+    Then "/web/ana" answers 200 with "two ana"
+    When "web" is rolled back
+    Then "/web/ana" answers 200 with "one ana"
+    And "/web/count" answers 200 with "1"
+    And "/alpha/bo" answers 200 with "hi bo"
+    And the server has not been started again
+

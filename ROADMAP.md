@@ -13,12 +13,16 @@ limits, are in the [README](README.md#native-apps).
     does not free waiters already there.
   - Counting memory per app means intercepting allocations for the app's lifetime, including
     resizing, mappings and `aligned_alloc`, which the rig's hooks missed.
+
+  Once we can measure CPU and memory use per app, chart both over time on each app’s dashboard.
+- **Liveness and readiness checks.** The server learns that an app is broken only when a
+  request crashes it.
 - **Hardware memory domains.** Keep one app's memory out of reach of another's, using what the
-  processor offers. Today a fault in native code, such
-  as a segfault, ends the whole server.
+  processor offers. Today a fault can damage what
+  the whole process shares.
 - **Time-slicing compute.** Let a long computation yield, so it shares a thread instead of holding
   it until it ends.
-- **Memory leaked by failed calls.** A trapped call does not free what it held.
+- **Memory leaked by failed calls.** A trapped call or a crashed copy does not free what it held.
 - **Unloading.** Free an old version's code and memory after a deploy or a rollback. A loaded
   library cannot yet be assumed safe to close.
 - **Code the operator does not trust.** Split each app into its own code and a wrapper that alone

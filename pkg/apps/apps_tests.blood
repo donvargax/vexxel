@@ -165,3 +165,13 @@ test "requests are let in as the model says" {
     let real: Counted = Counted { use_: fresh_use(small(), 0), now_ns: 0, said: 0 }
     spec.conform(found.space, mut real, .{ name: "admission" })
 }
+
+// An example test because the waits add up to ten minutes and more, which no scenario can sit
+// through: ID-NATIVE-03 sees the first two in a running server.
+test "a crashed native app waits 10, 20, 40, 80, 160 and then 300 seconds, afresh after 10 minutes" {
+    let waits: Vec<u64> = []
+    for crashes in 0u64..8 { waits.push(wait_after(crashes)) }
+    assert waits == [10u64, 20, 40, 80, 160, 300, 300, 300]
+    assert standing(3, 599999999999) == 3
+    assert standing(3, 600000000000) == 0
+}

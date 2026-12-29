@@ -408,6 +408,9 @@ at most 8 KiB with 32 header lines (Blood's defaults).
 
 ### Native apps
 
+**For a real app, use a native app.** Until after the first release, the public door gives a Wasm
+app only `GET` requests; a native app takes every method.
+
 **Early work, on x86-64 Linux.** A server started with
 `--native DIR` also takes ordinary Blood programs: it builds them from source and runs them as
 native code inside its own process.
@@ -438,11 +441,20 @@ running version keeps answering.
 
 - **A call that traps** (an index out of bounds, say) answers 503, and the app's next request
   starts it again. The memory the failed call held is lost until the server restarts.
+- **A segfault in the app's code**, such as recursion that runs out of stack, ends that call with
+  503, and the server and the other apps carry on. The instance that crashed is never entered
+  again. The app answers 503 while it waits 10, 20, 40, 80, 160 and then 300 seconds; after the
+  wait the next request starts a fresh copy of the same version. An instance that ran for 10
+  minutes starts the waits over. A deploy or a rollback waits for nothing.
+  - What the crashed copy held stays until the server restarts: in a small app with a database,
+    12 to 19 MB of memory and 3 open files each time. Restarting interrupts every app.
+  - It does not undo what the app wrote into memory before the fault, or free a lock it held: a
+    lock shared by the whole process stays held. A fault outside the app's code, or on a thread
+    the app started itself, still ends the server.
 - **No limit on time or memory.** `fuel`, `fuel_per_sec` and `max_pages` do not apply. A loop
   that never ends holds a shared serving thread, and four of those stop every app. A leak grows
   until the server restarts, and can take the server with it. Restarting the server is the remedy;
   it interrupts every app.
-- **A crash in native code**, such as a segfault, ends the whole server.
 - One request at a time per app; the others wait, and `slots` sets how many may. Requests and
   replies have no size limit of their own. `max_native_source`, `slots` and `max_deployments`
   apply.
