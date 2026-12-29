@@ -96,16 +96,31 @@ pub layer SystemTrust: TrustStore needs { std.sys.Env, std.sys.Fs, std.sys.Proce
         let sha1: str = std.enc.hex_str_in(std.crypto.sha1(bytes.view_of()), .Upper)
         let system: System = if std.os.macos() { System.MacOs } else if std.os.windows() { System.Windows } else { System.Linux }
         let stores: Vec<(str, bool)> = if system is .Linux { nss_stores(home) } else { [] }
-        // The tools take a file. In the home folder no other user can swap it.
-        let file: str = std.path.join(home, ".vexxel-authority.pem")
-        try { std.sys.write_text(file, certificate)? } catch {
-            std.sys.IoError { .. } => { fail refused("trust.home", "cannot write $file", "Run it as the person whose browsers are to trust the server.", bdd.exitcode.REQUIREMENT) }
-        }
-        defer { let _ = try std.sys.Fs.remove(file) }
+        // The tools take a file. In a new folder in the home folder it is no file of the person's, and
+        // no other user can swap it.
+        let folder: str = own_folder(home, 0)?
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let file: str = std.path.join(folder, "authority.pem")
+        try { std.sys.write_text(file, certificate)? } catch { std.sys.IoError { .. } => { fail no_home(home) } }
         let out: Vec<Placed> = []
         for c in commands_for(system, home, stores, file, name, sha1) { out.push(placed(c, sha1)?) }
         out
     }
+}
+
+priv fn no_home(home: str) -> Refused {
+    refused("trust.home", "cannot write in $home", "Run it as the person whose browsers are to trust the server.", bdd.exitcode.REQUIREMENT)
+}
+
+/// Makes a folder in `home` under the first of the numbered names from `n` on that nothing has.
+priv fn own_folder(home: str, n: u64) -> str needs { std.sys.Fs } fails { Refused } {
+    let folder: str = std.path.join(home, ".vexxel-trust-$n")
+    // It fails when anything has the name, so that what is removed afterwards is what was made.
+    try { std.sys.Fs.create_dir(folder)? } catch {
+        std.sys.IoError { kind: .Exists, .. } => { return own_folder(home, n + 1)? },
+        std.sys.IoError { .. } => { fail no_home(home) },
+    }
+    folder
 }
 
 priv fn no_certificate() -> Refused {

@@ -62,3 +62,16 @@ Feature: Trusting a server's hostnames with the vexxel command
     Then it exits 0
     And the browser store trusts 1 authority
     And the home folder has those files and nothing new but the store
+    When vexxel is run with "trust"
+    Then it exits 0
+    And it says "to undo: "
+    And the home folder has those files and nothing new but the store
+
+  @ID-CLI-TRUST-08 @only-binary @linux @certutil
+  Scenario: A store that cannot be used leaves the person's files alone too
+    Given the home folder has ".vexxel-authority.pem" and ".vexxel-trust-0" that say "mine"
+    And the browser store is broken
+    When vexxel is run with "trust --json"
+    Then it exits 1
+    And it says '"rule":"trust.failed"'
+    And the home folder has those files and nothing new but the store

@@ -1650,6 +1650,14 @@ fn sc_id_cli_trust_07(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     store_trusts_one(1)?
     bdd_at = "pkg/vexxel/features/trust.feature:64: the home folder has those files and nothing new but the store"
     home_unchanged()?
+    bdd_at = "pkg/vexxel/features/trust.feature:65: vexxel is run with \"trust\""
+    run_with("trust")?
+    bdd_at = "pkg/vexxel/features/trust.feature:66: it exits 0"
+    exits(0)?
+    bdd_at = "pkg/vexxel/features/trust.feature:67: it says \"to undo: \""
+    says("to undo: ")?
+    bdd_at = "pkg/vexxel/features/trust.feature:68: the home folder has those files and nothing new but the store"
+    home_unchanged()?
 }
 
 @tag("id-cli-trust-07", "only-binary", "linux", "certutil", "binary")
@@ -1668,6 +1676,49 @@ test "ID-CLI-TRUST-07 Trusting touches no file of the person's [binary]" {
                     if false { let _ = main() }
                     let bdd_at: str = ""
                     try { sc_id_cli_trust_07(mut bdd_at)? } catch {
+                        bdd.Failed { msg } => {
+                            bdd_failure = "$bdd_at: $msg"
+                            let _ = dbg(bdd_failure.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_cli_trust_08(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxel/features/trust.feature:72: the home folder has \".vexxel-authority.pem\" and \".vexxel-trust-0\" that say \"mine\""
+    home_has(".vexxel-authority.pem", ".vexxel-trust-0", "mine")?
+    bdd_at = "pkg/vexxel/features/trust.feature:73: the browser store is broken"
+    store_is_broken()?
+    bdd_at = "pkg/vexxel/features/trust.feature:74: vexxel is run with \"trust --json\""
+    run_with("trust --json")?
+    bdd_at = "pkg/vexxel/features/trust.feature:75: it exits 1"
+    exits(1)?
+    bdd_at = "pkg/vexxel/features/trust.feature:76: it says '\"rule\":\"trust.failed\"'"
+    says("\"rule\":\"trust.failed\"")?
+    bdd_at = "pkg/vexxel/features/trust.feature:77: the home folder has those files and nothing new but the store"
+    home_unchanged()?
+}
+
+@tag("id-cli-trust-08", "only-binary", "linux", "certutil", "binary")
+test "ID-CLI-TRUST-08 A store that cannot be used leaves the person's files alone too [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                let bin: str = built("VEXXEL_BIN")?
+                let server_bin: str = built("VEXXELD_BIN")?
+                let dir: std.test.TempDir = temp_dir()?
+                defer std.r#test.TempDir.close_quiet(move dir)
+                let server: Server = start_server(server_bin, std.path.join(dir.path(), "data"))?
+                defer stop_server(move server)
+                provide { Binary(move bin, dir.path().clone(), server.public.clone(), server.control.clone()) } {
+                    if false { let _ = main() }
+                    let bdd_at: str = ""
+                    try { sc_id_cli_trust_08(mut bdd_at)? } catch {
                         bdd.Failed { msg } => {
                             bdd_failure = "$bdd_at: $msg"
                             let _ = dbg(bdd_failure.clone())

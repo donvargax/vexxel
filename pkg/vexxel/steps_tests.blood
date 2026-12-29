@@ -196,7 +196,7 @@ pub layer Binary(move bin: str, move root: str, move public: str, move control: 
     let seen: std.sync.Shared<std.sync.Mutex<Seen>> = new_seen()
     fn file(name: str, text: str) fails { bdd.Failed } {
         try {
-            std.sys.Fs.make_dir_all("$root/home")?
+            std.sys.Fs.make_dir_all("$root/home/.pki/nssdb")?
             std.sys.write_text("$root/$name", text)?
         } catch { std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot write $name" } } }
     }
@@ -324,3 +324,6 @@ pub fn home_unchanged() needs { Driver } fails { bdd.Failed } {
     bdd.expect_eq("names in the home folder", std.text.join(Driver.home_names()?, " "), ".pki ${MINE[0]} ${MINE[1]}")?
     for name in MINE { bdd.expect_eq("what $name says", Driver.home_text(name)?, "mine")? }
 }
+
+/// @step the browser store is broken
+pub fn store_is_broken() needs { Driver } fails { bdd.Failed } { Driver.file("home/.pki/nssdb/cert9.db", "not a database")? }
