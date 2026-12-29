@@ -234,6 +234,7 @@ pub fn lane_of(site: Site, app: str, lane: u64) -> Option<u64> needs { apps.Runn
 /// One public request inside its app's root span, its app's gate entered. The gate is left with the
 /// answer: here, or in `finished_app` when the app's call is suspended.
 pub fn started_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>, on: Option<On>) -> Step needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(2))
     let root: Option<Open> = open_span(app, "GET /$app/$path")
     let run: Option<Open> = .None
     let got: Got = try { run_app(site, app, path, get, request, on, mut run)? } catch {
