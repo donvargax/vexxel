@@ -636,7 +636,8 @@ priv fn turned(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, mut lane: Lane
     put_at(limit + 8, left % 1000000000)
     let _ = Native.ppoll(fds, n, if forever { 0 } else { limit }, 0)
     let _ = Native.read(lane.wake, time, 8)
-    let cancels: u64 = word_at(CANCELLED_AT)
+    // The counter is in the shim's page, which is there whenever a call is suspended.
+    let cancels: u64 = if slots.is_empty() { lane.cancelled } else { word_at(CANCELLED_AT) }
     let cancelled: bool = cancels != lane.cancelled
     lane.cancelled = cancels
     let after: u64 = now_at(time)
