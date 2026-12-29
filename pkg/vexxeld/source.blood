@@ -3,8 +3,9 @@
 /// it hands back are deployed as a push's are. This server has no such source.
 namespace vexxeld
 
-/// A module built for `app`.
-pub struct Module { pub app: str, pub bytes: Vec<u8> }
+/// A module built for `app`, out of the source's `revision` when it has revisions. The answer
+/// for one with a revision says which was saved and which version serves (`server.blood`).
+pub struct Module { pub app: str, pub bytes: Vec<u8>, pub revision: str }
 
 /// The answer of an act, and the modules to deploy after it.
 pub struct Done { pub status: u16, pub body: str, pub ship: Vec<Module> }

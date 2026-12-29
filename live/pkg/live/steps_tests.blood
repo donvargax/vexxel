@@ -13,6 +13,10 @@ pub struct Raced { tried: Got, published: Got, early: bool }
 pub service Driver {
     /// `runners` is what `--runners` gets, or "" to leave it out.
     fn start(runners: str) fails { bdd.Failed }
+    /// As `start`, with native apps turned on. Built only.
+    fn start_native(runners: str) fails { bdd.Failed } { fail bdd.Failed { msg: "needs the built server" } }
+    /// Stops the server and starts it again over the same data, as it was started. Built only.
+    fn restart() fails { bdd.Failed } { fail bdd.Failed { msg: "needs the built server" } }
     /// Sends `slow` to `try`, then each `(op, body)` of `then` while it runs. `published` is the
     /// last one's answer. Built only.
     fn during(slow: str, then: Vec<(str, str)>) -> Raced fails { bdd.Failed }
@@ -77,7 +81,7 @@ priv fn at_public(site: vexxeld.Site, req: http.TestReq) -> Got needs { apps.Run
 }
 
 /// The compiler starts with the scenario and leaves with the test's process.
-pub layer InProcess(data: str, compiler: str, example_dir: str): Driver needs { Pipe, apps.Meter, apps.Gate, vexxeld.Stats, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub layer InProcess(data: str, compiler: str, example_dir: str): Driver needs { Pipe, apps.Meter, apps.Gate, vexxeld.Stats, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
     let book: std.sync.Shared<std.sync.Mutex<Book>> = new_book(1)
 
@@ -107,7 +111,7 @@ pub layer InProcess(data: str, compiler: str, example_dir: str): Driver needs { 
             let site: vexxeld.Site = vexxeld.Site { data: data.clone(), limits: apps.no_limits_file() }
             let req: http.TestReq = request(post, path, body)
             if keyed { req = req.bearer(read_text(vexxeld.key_path(data))?.trim().clone()) }
-            provide { std.Log.Null, apps.WasmRunner, vexxeld.NoReadings, LiveSource(fd, "$data/live", compiler.clone(), book) } {
+            provide { std.Log.Null, apps.WasmRunner, vexxeld.NoReadings, LiveSource(fd, "$data/live", compiler.clone(), false, book) } {
                 if control { at_control(site, req)? } else { at_public(site, req)? }
             }
         } catch {
@@ -157,7 +161,8 @@ priv fn fetch(url: str, post: bool, key: str, body: str) -> Got needs { std.sys.
     // A first build of an app for Wasm takes longer than the client would wait.
     provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let req: http.ClientRequest = if post { http.ClientRequest.post(url).with_bytes_body(std.bytes.of_str(body)) } else { http.ClientRequest.get(url) }
-        req = req.with_timeout(http.ClientTimeout { headers_ms: 300000, total_ms: 300000, idle_ms: 300000 })
+        // A native build takes minutes, and the request waits for it.
+        req = req.with_timeout(http.ClientTimeout { headers_ms: 1800000, total_ms: 1800000, idle_ms: 1800000 })
         if !key.is_empty() { req = req.with_header("Authorization", "Bearer $key")? }
         let res: http.ClientResponse = http.Client.execute(req)?
         let id: str = match res.header("x-deployment") { .Some(v) => v.clone(), .None => "" }
@@ -189,10 +194,18 @@ pub fn stop_built(pid: std.sync.Shared<std.sync.Mutex<Map<str, str>>>) needs { s
     if id != 0 { let _ = try std.sys.Process.kill(id, 15) }
 }
 
-pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>>): Driver needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Process, std.sys.Clock, http.HostLookup, std.tasks.Tasks } {
-    fn start(runners: str) fails { bdd.Failed } {
+/// Starts the program and waits until it serves; `native`: with native apps turned on.
+priv fn launch(bin: str, compiler: str, root: str, runners: str, native: bool, notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>>) needs { std.sys.Process, std.sys.Clock } fails { bdd.Failed } {
+        put_kept(notes, "runners", runners)
+        put_kept(notes, "native", if native { "yes" } else { "" })
         let cmd: std.sys.Command = std.sys.command(bin)
-        for a in ["serve", "--data", "data", "--compiler", compiler.clone(), "--public", "127.0.0.1:0", "--control", "127.0.0.1:0"] { cmd.args.push(a.clone()) }
+        // `--native` takes only absolute paths.
+        let data: str = if native { "$root/data" } else { "data" }
+        for a in ["serve", "--data", data, "--compiler", compiler.clone(), "--public", "127.0.0.1:0", "--control", "127.0.0.1:0"] { cmd.args.push(a.clone()) }
+        if native {
+            cmd.args.push("--native")
+            cmd.args.push("${std.path.parent(compiler) ?? "."}")
+        }
         if !runners.is_empty() {
             cmd.args.push("--runners")
             cmd.args.push(runners.clone())
@@ -210,7 +223,8 @@ pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std
         try {
             let child: std.sys.IoChild = std.sys.spawn_io(cmd, options)?
             let said: std.bytes.Bytes = std.bytes.Bytes.new()
-            for _ in 0..300 {
+            // 180 s: a restarted server has stayed silent over 30 s on a loaded machine.
+            for _ in 0..1800 {
                 if started(std.text.from_utf8_lossy(said.view_of())) { break }
                 let _ = try { child.read_stderr_within(mut said, 100000000)? } catch { std.sys.IoError { .. } => 0 }
             }
@@ -230,6 +244,18 @@ pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std
             bdd.Failed { msg } => { fail bdd.Failed { msg } },
             std.sys.IoError { path, .. } => { fail bdd.Failed { msg: "cannot start: $path" } },
         }
+}
+
+pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>>): Driver needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Process, std.sys.Clock, http.HostLookup, std.tasks.Tasks } {
+    fn start(runners: str) fails { bdd.Failed } { launch(bin, compiler, root, runners, false, notes)? }
+
+    fn start_native(runners: str) fails { bdd.Failed } { launch(bin, compiler, root, runners, true, notes)? }
+
+    fn restart() fails { bdd.Failed } {
+        stop_built(notes)
+        // Its compiler leaves when the server's socket closes, and lets go of the store.
+        std.sys.Clock.sleep(std.time.seconds(3))
+        launch(bin, compiler, root, get_kept(notes, "runners"), !get_kept(notes, "native").is_empty(), notes)?
     }
 
     fn send(control: bool, keyed: bool, post: bool, path: str, body: str) -> Got fails { bdd.Failed } {
@@ -308,6 +334,11 @@ priv fn named(app: str, dir: str) -> str {
     "{\"app\":\"$app\",\"file\":\"\",\"label\":\"\",\"dir\":\"$dir\"}"
 }
 
+/// The first deploy of a native app.
+priv fn natively(app: str) -> str {
+    "{\"app\":\"$app\",\"file\":\"\",\"label\":\"\",\"dir\":\"\",\"native\":true}"
+}
+
 priv fn expect(got: Got, status: u64, text: str) fails { bdd.Failed } {
     bdd.expect_eq("status (${got.body})", got.status, status)?
     bdd.expect_contains("answer", got.body, text)?
@@ -329,8 +360,9 @@ priv fn head() -> str needs { Driver } fails { bdd.Failed } {
 }
 
 priv fn served(app: str) -> str needs { Driver } fails { bdd.Failed } {
-    let got: Got = Driver.send(false, false, false, "/$app", "")?
-    bdd.expect_eq("status of /$app (${got.body})", got.status, 200)?
+    // A path both `greet` and `notes` answer.
+    let got: Got = Driver.send(false, false, false, "/$app/ana", "")?
+    bdd.expect_eq("status of /$app/ana (${got.body})", got.status, 200)?
     got.deployment.clone()
 }
 
@@ -525,4 +557,153 @@ pub fn reimported_during(text: str) needs { Driver } fails { bdd.Failed } {
     expect(raced.published, 200, "\"ok\":true")?
     if !raced.early { fail bdd.Failed { msg: "the write waited for the try" } }
     expect(raced.tried, 200, "passed=1")?
+}
+
+// Native apps: `testdata/notes`, the app `notes` with its `noteslib`, beside the Wasm `greet`. The
+// package `notes` is in the folder `web`: an app goes by its package's name, not its folder's.
+
+priv fn notes_dir() -> str needs { Driver } { "${Driver.example()}/../../testdata/notes" }
+
+priv fn update(file: str, label: str, text: str) -> Op {
+    Op { kind: "update", file: file.clone(), label: label.clone(), after: "", text: "$text\n" }
+}
+
+priv fn notes_change(ops: Vec<Op>) -> str {
+    std.json.encode(Change { base: "", ops: ops.clone(), targets: ["noteslib"] })
+}
+
+priv fn notes_greeting(body: str) -> str {
+    notes_change([update("noteslib/lib.blood", "pub fn greeting", "pub fn greeting() -> str { $body }\n")])
+}
+
+priv const NOTES_MAIN: str = "pub fn main() -> u8 {\n    provide { std.sys.Host } {\n        provide { Web } {\n            try {\n                http.serve(3000)?\n                0u8\n            } catch { _ => 1u8 }\n        }\n    }\n}\n"
+
+priv fn notes_main(text: str) -> str { notes_change([update("web/main.blood", "pub fn main", text)]) }
+
+/// The publish's answer, kept for the steps after it.
+priv fn publish_kept(body: str, status: u64) needs { Driver } fails { bdd.Failed } {
+    let got: Got = act("publish", body)?
+    bdd.expect_eq("status (${got.body})", got.status, status)?
+    Driver.keep("published", got.body)
+}
+
+/// @step a running native live server
+pub fn a_native_server() needs { Driver } fails { bdd.Failed } { Driver.start_native("")? }
+
+/// @step a running native live server with {int} runners
+pub fn a_native_server_with(runners: u64) needs { Driver } fails { bdd.Failed } { Driver.start_native("$runners")? }
+
+/// @step the notes workspace is imported
+pub fn notes_imported() needs { Driver } fails { bdd.Failed } {
+    expect(act("import", named("", notes_dir()))?, 200, "imported")?
+}
+
+/// @step the notes workspace is imported and {string} is deployed natively
+pub fn notes_deployed(app: str) needs { Driver } fails { bdd.Failed } {
+    notes_imported()?
+    expect(act("deploy", natively(app))?, 200, "\"app\":\"$app\"")?
+    expect(act("deploy", named("greet", ""))?, 200, "\"app\":\"greet\"")?
+}
+
+/// @step the dashboard page of {string} says {string} is its kind
+pub fn page_kind(app: str, kind: str) needs { Driver } fails { bdd.Failed } {
+    expect(Driver.send(true, true, false, "/apps/$app", "")?, 200, "<span class=\"label\">Kind</span><span class=\"mono\">$kind</span>")?
+}
+
+/// @step a try of the notes greeting {string} passes
+pub fn notes_try(text: str) needs { Driver } fails { bdd.Failed } {
+    let got: Got = act("try", notes_greeting(quoted(text)))?
+    expect(got, 200, "passed=1")?
+    named_head(got)?
+}
+
+/// @step the notes greeting {string} is published
+pub fn notes_published(text: str) needs { Driver } fails { bdd.Failed } {
+    publish_kept(notes_greeting(quoted(text)), 200)?
+}
+
+/// @step the publish named the deployment {string} serves
+pub fn publish_named(app: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_contains("the publish's answer", Driver.kept("published"), "\"id\":\"${served(app)?}\"")?
+}
+
+/// @step the store's notes greeting is {string}
+pub fn stored_greeting(text: str) needs { Driver } fails { bdd.Failed } {
+    expect(act("read", "{\"app\":\"\",\"file\":\"noteslib/lib.blood\",\"label\":\"pub fn greeting\",\"dir\":\"\"}")?, 200, quoted(text))?
+}
+
+/// @step {string} is deployed again from the store
+pub fn deployed_again(app: str) needs { Driver } fails { bdd.Failed } {
+    let got: Got = act("deploy", named(app, ""))?
+    expect(got, 200, "\"app\":\"$app\"")?
+    Driver.keep("published", got.body)
+}
+
+/// @step the server is restarted
+pub fn restarted() needs { Driver } fails { bdd.Failed } { Driver.restart()? }
+
+/// @step the store's head has moved
+pub fn head_moved() needs { Driver } fails { bdd.Failed } {
+    if head()? == Driver.kept("head") { fail bdd.Failed { msg: "the store's head is where it was" } }
+}
+
+/// @step publishing a notes greeting that returns a number is refused with {string}
+pub fn notes_number_refused(why: str) needs { Driver } fails { bdd.Failed } {
+    expect(act("publish", notes_greeting("7u64"))?, 409, why)?
+}
+
+/// A space before the parentheses: the check takes it, and the server does not find `main`.
+/// @step publishing a notes main the server cannot find is saved and not deployed
+pub fn lost_main() needs { Driver } fails { bdd.Failed } {
+    publish_kept(notes_main(NOTES_MAIN.replace("fn main()", "fn main ()")), 400)?
+    bdd.expect_contains("the publish's answer", Driver.kept("published"), "saved, deployment failed")?
+    bdd.expect_contains("the publish's answer", Driver.kept("published"), "`main` was not found")?
+}
+
+/// @step the notes main is published as it was
+pub fn main_back() needs { Driver } fails { bdd.Failed } {
+    publish_kept(notes_main(NOTES_MAIN), 200)?
+    bdd.expect_contains("the publish's answer", Driver.kept("published"), "\"app\":\"notes\"")?
+    if Driver.kept("published").contains("\"app\":\"web\"") { fail bdd.Failed { msg: "the folder was built as an app: ${Driver.kept("published")}" } }
+}
+
+/// @step publishing a second serving loop is not deployed
+pub fn two_loops() needs { Driver } fails { bdd.Failed } {
+    let twice: str = "pub fn main() -> u8 {\n    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {\n        provide { Web } {\n            scope {\n                let a = fork { try { http.serve(3000)? } catch { _ => () } }\n                let b = fork { try { http.serve(3001)? } catch { _ => () } }\n            }\n            0u8\n        }\n    }\n}\n"
+    let got: Got = act("publish", notes_main(twice))?
+    if got.status == 200 { fail bdd.Failed { msg: "two serving loops were deployed: ${got.body}" } }
+    bdd.expect_contains("the refusal", got.body, "worker_violation")?
+}
+
+/// @step a wait through a value is published
+pub fn wait_published() needs { Driver } fails { bdd.Failed } {
+    let nap: str = "fn nap() -> u32 {\n    let flag: std.sync.WaitFlag = std.sync.WaitFlag.new()\n    let _ = flag.wait_timeout(1000000u64)\n    1u32\n}\n"
+    let through: str = "@inline(never)\nfn through(f: () -> u32) -> u32 { f() }\n"
+    let ops: Vec<Op> = [
+        update("web/main.blood", "fn pause", "fn pause() -> u32 { through(nap) }\n"),
+        Op { kind: "create", file: "web/main.blood", label: "", after: "fn pause", text: "$nap\n" },
+        Op { kind: "create", file: "web/main.blood", label: "", after: "fn pause", text: "$through\n" },
+    ]
+    publish_kept(notes_change(ops), 200)?
+}
+
+/// @step the publish warns that a call holds a worker thread
+pub fn warned() needs { Driver } fails { bdd.Failed } {
+    bdd.expect_contains("the publish's answer", Driver.kept("published"), "shared worker threads")?
+}
+
+/// @step deploying {string} natively is refused with {string}
+pub fn deploy_refused(app: str, why: str) needs { Driver } fails { bdd.Failed } {
+    expect(act("deploy", natively(app))?, 409, why)?
+}
+
+/// @step {string} is deployed and answers {string}
+pub fn deployed_answers(app: str, text: str) needs { Driver } fails { bdd.Failed } {
+    expect(act("deploy", named(app, ""))?, 200, "\"app\":\"$app\"")?
+    expect(Driver.send(false, false, false, "/$app/ana", "")?, 200, text)?
+}
+
+/// @step {int} seconds pass
+pub fn seconds_pass(seconds: u64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.seconds(seconds.to_i64()))
 }

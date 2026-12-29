@@ -9,16 +9,15 @@
 /// A wait through a function value, which the pass does not rewrite, is no refusal: the pass says so while the
 /// library links, and what it said is kept beside the library, so that every deploy of it says so.
 ///
-/// The module: the marker, then per file `//vexxel:file BYTES PATH`, a newline, the bytes and a
-/// newline.
+/// The module is written by `packed`.
+///
+/// The live way makes the same packages ready for its compiler (`live/pkg/live/native.blood`),
+/// with `member_patterns`, `takes` and `field_span`.
 namespace apps
-
-priv const MARK: str = "//vexxel:native 1\n"
-priv const FILE_MARK: str = "//vexxel:file "
 
 /// Whether a module is a native app's source.
 pub fn is_native(module: [u8]) -> bool {
-    let mark: Vec<u8> = std.bytes.of_str(MARK)
+    let mark: Vec<u8> = std.bytes.of_str(packed.MARK)
     if module.len() < mark.len() { return false }
     for i in 0..mark.len() { if module[i] != mark[i] { return false } }
     true
@@ -30,14 +29,14 @@ pub struct SourceFile { pub path: str, pub text: str }
 pub fn files_of(module: [u8]) -> Option<Vec<SourceFile>> {
     if !is_native(module) { return .None }
     let files: Vec<SourceFile> = []
-    let at: u64 = MARK.len()
+    let at: u64 = packed.MARK.len()
     while at < module.len() {
         let end: u64 = std.bytes.find_byte(module, at, module.len(), 10u8)
         if end >= module.len() { return .None }
         let head: str = std.text.from_utf8_lossy(module[at..end])
-        if !head.starts_with(FILE_MARK) { return .None }
+        if !head.starts_with(packed.FILE_MARK) { return .None }
         let words: Vec<str> = []
-        let named: str = head[FILE_MARK.len()..head.len()].clone()
+        let named: str = head[packed.FILE_MARK.len()..head.len()].clone()
         for word: str in std.text.split(named, " ") { words.push(word.clone()) }
         if words.len() != 2 || words[1].is_empty() { return .None }
         let size: u64 = std.num.parse_u64(words[0]) catch {
@@ -238,7 +237,7 @@ priv fn folder_of(path: str) -> str {
 }
 
 /// Whether a workspace's `members` pattern takes `dir`.
-priv fn takes(pattern: str, dir: str) -> bool {
+pub fn takes(pattern: str, dir: str) -> bool {
     if pattern.ends_with("/**") { return dir.starts_with(pattern[0..pattern.len() - 2]) }
     if pattern.ends_with("/*") {
         let under: str = pattern[0..pattern.len() - 1].clone()
@@ -248,7 +247,7 @@ priv fn takes(pattern: str, dir: str) -> bool {
 }
 
 /// The strings of the workspace file's `members`.
-priv fn member_patterns(workspace: str) -> Vec<str> {
+pub fn member_patterns(workspace: str) -> Vec<str> {
     let out: Vec<str> = []
     let parts: Vec<str> = workspace.split("members:")
     if parts.len() < 2 { return out }
@@ -377,7 +376,7 @@ priv fn with_unloaded_under(manifest: str, under: str) -> str {
 
 /// Where `grants: [...]`, or another `name: [...]` field, starts and ends, comments and strings
 /// passed over; both 0 when the file has none.
-priv fn field_span(text: str, name: str) -> (u64, u64) {
+pub fn field_span(text: str, name: str) -> (u64, u64) {
     let at: u64 = 0
     let from: u64 = 0
     let found: bool = false

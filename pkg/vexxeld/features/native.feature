@@ -131,6 +131,7 @@ Feature: Native apps are built from their source and served by version
     And "waits" answers a second request while the first sleeps its whole time
     And "waits" ends a sleep with Cancelled, once, when its scope is cancelled
     And "waits" ends a sleep with Cancelled, once, when a parent scope is cancelled
+    And "waits" ends a sleep with Cancelled, once, when it is cancelled under Tasks.Deterministic
     And "waits" flushes a file both ways and is told when a flush fails
     And "waits" takes no request of its own while one waits holding a mutex, and "alpha" still answers
     And "waits" keeps an ordinary route's requests one at a time

@@ -79,6 +79,7 @@ pub fn main() -> u8 {
                 return 1
             },
         }
-        provide { LiveSource(fd, run.clone(), compiler.clone(), book) } { vexxeld.start(rest) }
+        let native: bool = rest.contains("--native")
+        provide { LiveSource(fd, run.clone(), compiler.clone(), native, book) } { vexxeld.start(rest) }
     } } }
 }

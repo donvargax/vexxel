@@ -1,0 +1,304 @@
+/// Native apps in the live way. The first `deploy` of one says `"native": true`, and the server
+/// remembers it, as an empty file `DATA/live/native-apps/APP`, until a `deploy` says `false`. No
+/// file of the project names it. An app is the package of its name in the store, with the store's
+/// packages that one depends on, however far; every app not marked keeps the Wasm convention
+/// (`app_of`, in `source.blood`).
+///
+/// Two things are done for them. `prepare` gives a compiler's working folder the standard library
+/// and the packages the store's manifests take from Blood, as `apps.PatchedCompiler` gives a
+/// build's, so that the whole program checks with no network. They are in that folder only, never
+/// in the store or in an export. `packed_from` makes an export's folders into the module a deploy
+/// takes.
+namespace live
+
+struct NativeApp { name: str, dirs: Vec<str> }
+
+/// A package of the store: its folder, and the store's packages its manifest names.
+struct Package { dir: str, name: str, deps: Vec<str>, entry: bool }
+
+priv fn marks(run: str) -> str { "$run/native-apps" }
+
+priv fn is_marked(run: str, app: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.exists("${marks(run)}/$app")?
+}
+
+priv fn mark(run: str, app: str, native: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = "${marks(run)}/$app"
+    if native {
+        std.sys.Fs.make_dir_all(marks(run))?
+        std.sys.Fs.write(path, [])?
+    } else if std.sys.Fs.exists(path)? {
+        std.sys.Fs.remove(path)?
+    }
+}
+
+/// The store's package folders, out of its `list` answer.
+priv fn package_dirs(list: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new<str>()
+    for line in list.split("\n") {
+        let parts: Vec<str> = line.split("\t")
+        if !parts[0u64].ends_with("/package.blood") { continue }
+        let dir: str = parts[0u64][0u64..parts[0u64].len() - "/package.blood".len()].clone()
+        if seen.insert(dir.clone()) { out.push(dir) }
+    }
+    move out
+}
+
+/// What the manifests of `dirs` under `root` say. A manifest's name, and that of each of its
+/// dependencies, is what follows `name:` in its `plain` text.
+priv fn packages_in(root: str, dirs: [str]) -> Vec<Package> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<Package> = []
+    for dir in dirs {
+        let text: str = plain(std.sys.Fs.read_text("$root/$dir/package.blood")?)
+        let tests: str = field(text, "test_deps:")
+        let rest: str = without_field(text, "test_deps:")
+        let deps: Vec<str> = names_in(field(rest, "deps:"))
+        for d in names_in(tests) { deps.push(d.clone()) }
+        let names: Vec<str> = names_in(without_field(rest, "deps:"))
+        let name: str = if names.is_empty() { "" } else { names[0u64].clone() }
+        out.push(Package { dir: dir.clone(), name, deps: move deps, entry: rest.contains("entry:") })
+    }
+    move out
+}
+
+/// The folders of the app `name`: its package's, then those of the store's packages it depends
+/// on. None when the store has no package of that name.
+priv fn folders_of(packages: [Package], name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let wanted: Vec<str> = [name.clone()]
+    let seen: Set<str> = Set.new<str>()
+    while !wanted.is_empty() {
+        let next: str = try { wanted.pop()? } catch { std.NotFound {} => break }
+        if !seen.insert(next.clone()) { continue }
+        for p in packages {
+            if p.name != next { continue }
+            out.push(p.dir.clone())
+            for d in p.deps { wanted.push(d.clone()) }
+        }
+    }
+    out.sort()
+    move out
+}
+
+/// The marked apps as the store's packages have them now.
+priv fn natives(run: str, packages: [Package]) -> Vec<NativeApp> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<NativeApp> = []
+    if !std.sys.Fs.exists(marks(run))? { return move out }
+    for entry in std.sys.Fs.list(marks(run))? {
+        out.push(NativeApp { name: entry.name.clone(), dirs: folders_of(packages, entry.name) })
+    }
+    move out
+}
+
+/// The native apps that have `file`: a package two apps share is both's.
+priv fn owners(found: [NativeApp], file: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for app in found {
+        for dir in app.dirs {
+            if file.starts_with("$dir/") {
+                out.push(app.name.clone())
+                break
+            }
+        }
+    }
+    move out
+}
+
+priv fn is_listed(found: [NativeApp], name: str) -> bool {
+    for app in found { if app.name == name { return true } }
+    false
+}
+
+/// Whether `dir` is the folder of a marked app's own package, the one of its name, or `file` is in
+/// it. Such a folder is that app's, whatever the folder is called.
+priv fn own_folder(packages: [Package], found: [NativeApp], dir: str, file: str) -> bool {
+    for p in packages {
+        if is_listed(found, p.name) && (p.dir == dir || file.starts_with("${p.dir}/")) { return true }
+    }
+    false
+}
+
+/// Whether `dir` is a package with an `entry`: a program, and so an app.
+priv fn is_program(packages: [Package], dir: str) -> bool {
+    for p in packages { if p.dir == dir && p.entry { return true } }
+    false
+}
+
+/// `text` without its comments, and without spaces and tabs outside strings, so that a manifest
+/// reads one way however it is written. Line ends stay: they separate fields.
+priv fn plain(text: str) -> str {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let quoted: bool = false
+    while at < text.len() {
+        let b: u8 = text.byte(at)
+        if quoted {
+            out.push(b)
+            if b == '\\' && at + 1 < text.len() {
+                at += 1
+                out.push(text.byte(at))
+            } else if b == '"' { quoted = false }
+        } else if b == '/' && at + 1 < text.len() && text.byte(at + 1) == '/' {
+            while at < text.len() && text.byte(at) != '\n' { at += 1 }
+            continue
+        } else if b != ' ' && b != '\t' && b != '\r' {
+            out.push(b)
+            if b == '"' { quoted = true }
+        }
+        at += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// What follows each `name:"` in `text`, which is `plain`.
+priv fn names_in(text: str) -> Vec<str> {
+    let parts: Vec<str> = text.split("name:\"")
+    let out: Vec<str> = []
+    for i in 1u64..parts.len() {
+        let quoted: Vec<str> = parts[i].split("\"")
+        out.push(quoted[0u64].clone())
+    }
+    move out
+}
+
+priv fn field(text: str, name: str) -> str {
+    let (from, to) = apps.field_span(text, name)
+    text[from..to].clone()
+}
+
+priv fn without_field(text: str, name: str) -> str {
+    let (from, to) = apps.field_span(text, name)
+    "${text[0..from]}${text[to..text.len()]}"
+}
+
+/// The packages an app's manifest, `plain`, takes from Blood.
+priv fn from_blood(manifest: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts: Vec<str> = manifest.split("Dep{")
+    for i in 1u64..parts.len() {
+        let dep: Vec<str> = parts[i].split("}")
+        if !dep[0u64].contains("source:.Blood") { continue }
+        for name in names_in(dep[0u64]) { out.push(name.clone()) }
+    }
+    move out
+}
+
+/// Every package under `dir` of Blood's, by name.
+priv fn index_packages(dir: str, mut out: Map<str, str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for entry in std.sys.Fs.list(dir)? {
+        let path: str = "$dir/${entry.name}"
+        if entry.kind is .Dir {
+            index_packages(path, mut out)?
+        } else if entry.name == "package.blood" {
+            let names: Vec<str> = names_in(plain(std.sys.Fs.read_text(path)?))
+            if !names.is_empty() { out.insert(names[0u64].clone(), dir.clone()) }
+        }
+    }
+}
+
+/// A package's own files: not its tests, and not the packages inside it, which come when wanted.
+priv fn copy_package(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.make_dir_all(to)?
+    for entry in std.sys.Fs.list(from)? {
+        let source: str = "$from/${entry.name}"
+        let target: str = "$to/${entry.name}"
+        if entry.kind is .Dir {
+            if !std.sys.Fs.exists("$source/package.blood")? { copy_package(source, target)? }
+        } else if entry.name == "package.blood" {
+            let manifest: str = std.sys.Fs.read_text(source)?
+            std.sys.write_text(target, without_field(without_field(manifest, "test_deps:"), "batches:"))?
+        } else if !entry.name.ends_with("_tests.blood") {
+            std.sys.Fs.write(target, std.sys.Fs.read(source)?)?
+        }
+    }
+}
+
+priv fn prepare_in(root: str, repo: str, dirs: [str]) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let local: Vec<Package> = packages_in(root, dirs)?
+    let own: Set<str> = Set.new<str>()
+    for p in local { let _ = own.insert(p.name.clone()) }
+    // Their manifests take Blood's packages by name, from the workspace.
+    let wanted: Vec<str> = []
+    for p in local {
+        let path: str = "$root/${p.dir}/package.blood"
+        let manifest: str = plain(std.sys.Fs.read_text(path)?)
+        let taken: Vec<str> = from_blood(manifest)
+        if taken.is_empty() { continue }
+        for name in taken { wanted.push(name.clone()) }
+        std.sys.write_text(path, manifest.replace("source:.Blood,", "").replace(",source:.Blood", ""))?
+    }
+    if wanted.is_empty() { return .None }
+    let at: Map<str, str> = Map.new<str, str>()
+    index_packages("$repo/pkg", mut at)?
+    copy_tree("$repo/std", "$root/std")?
+    let members: Vec<str> = ["std"]
+    let taken: Set<str> = Set.new<str>()
+    while !wanted.is_empty() {
+        let name: str = try { wanted.pop()? } catch { std.NotFound {} => break }
+        if own.contains_str(name) || !taken.insert(name.clone()) { continue }
+        // The check names a package that nothing here has.
+        let .Some(from) = at.lookup(name) else { continue }
+        let under: str = from["$repo/".len()..from.len()].clone()
+        copy_package(from, "$root/$under")?
+        members.push(under.clone())
+        let manifest: str = without_field(plain(std.sys.Fs.read_text("$from/package.blood")?), "test_deps:")
+        for dep in names_in(field(manifest, "deps:")) { wanted.push(dep.clone()) }
+    }
+    let path: str = "$root/workspace.blood"
+    let workspace: str = plain(std.sys.Fs.read_text(path)?)
+    let listed: Vec<str> = apps.member_patterns(workspace)
+    // Prepared already: the compiler writes its files anew only when it starts or imports.
+    for m in listed { if m == "std" { return .None } }
+    for m in members {
+        let there: bool = false
+        for pattern in listed { if apps.takes(pattern, m) { there = true } }
+        if !there { listed.push(m.clone()) }
+    }
+    let quoted: Vec<str> = ["\"$m\"" for m in listed]
+    let (from, to) = apps.field_span(workspace, "members:")
+    std.sys.write_text(path, "${workspace[0..from]}members: [${std.text.join(quoted, ", ")}]${workspace[to..workspace.len()]}")?
+    .None
+}
+
+/// Readies the folder a compiler at `compiler` works in, whose store holds `dirs`, for packages
+/// taken from Blood; why not, when it cannot. A compiler with none shipped beside it (one not
+/// built by native/build.sh) is left as it is.
+pub fn prepare(root: str, compiler: str, dirs: [str]) -> Option<str> needs { std.sys.Fs } {
+    try {
+        let repo: str = "${std.path.parent(compiler) ?? "."}/repo"
+        if !std.sys.Fs.exists("$root/workspace.blood")? || !std.sys.Fs.exists("$repo/std")? { return .None }
+        prepare_in(root, repo, dirs)?
+    } catch {
+        std.sys.IoError { path, .. } => .Some("cannot use $path"),
+        std.Malformed { .. } => .Some("a manifest or a package of Blood's is not text"),
+    }
+}
+
+priv fn blood_files(root: str, under: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list("$root/$under")? {
+        if entry.name.starts_with(".") { continue }
+        let path: str = "$under/${entry.name}"
+        if entry.kind is .Dir { blood_files(root, path, mut out)? }
+        else if path.ends_with(".blood") { out.push(path) }
+    }
+}
+
+/// The module of one native app out of an export of the store: its folders' source, and a
+/// workspace of those alone, with the grants of the store's. Packed as `vexxel deploy --native`
+/// packs, so the same files are the same version.
+priv fn packed_from(export: str, app: NativeApp) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let workspace: str = std.sys.Fs.read_text("$export/workspace.blood")?
+    let quoted: Vec<str> = ["\"$d\"" for d in app.dirs]
+    let grants: str = field(workspace, "grants:")
+    let kept: str = if grants.is_empty() { "" } else { ", $grants" }
+    let paths: Vec<str> = ["workspace.blood"]
+    for dir in app.dirs { blood_files(export, dir, mut paths)? }
+    paths.sort()
+    let files: Vec<packed.File> = []
+    for path in paths {
+        let text: str = if path == "workspace.blood" { "Workspace { members: [${std.text.join(quoted, ", ")}]$kept }\n" } else { std.sys.Fs.read_text("$export/$path")? }
+        files.push(packed.File { path: path.clone(), text })
+    }
+    packed.module(files.view_of())
+}

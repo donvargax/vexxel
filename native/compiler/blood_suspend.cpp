@@ -319,6 +319,29 @@ struct Builder {
     }
   }
 
+  // `std.tasks.vexxel_det_cancelled(cell)`, the patched library's marker on the cancel paths of
+  // `Tasks.Deterministic`, which may hold no extern call: its body becomes the shim's call, the one
+  // the other cancel paths make (`std.os.vexxel_cancelled`).
+  bool noteDetCancels() {
+    bool Changed = false;
+    for (Function &F : M) {
+      if (F.isDeclaration() || !F.getName().contains("std.tasks.vexxel_det_cancelled"))
+        continue;
+      F.deleteBody();
+      F.setLinkage(GlobalValue::InternalLinkage);
+      IRBuilder<> B(BasicBlock::Create(Cx, "cancelled", &F));
+      B.CreateCall(host("blood_sm_vx_cancelled", Void, {}), {});
+      if (F.getReturnType()->isVoidTy())
+        B.CreateRetVoid();
+      else
+        B.CreateRet(Constant::getNullValue(F.getReturnType()));
+      for (Attribute::AttrKind K : {Attribute::Memory, Attribute::WillReturn})
+        F.removeFnAttr(K);
+      Changed = true;
+    }
+    return Changed;
+  }
+
   // `std.sync.vexxel_permits(sem, before, after)`, the patched library's marker: its body becomes a
   // call to the shim, which keeps what the running request holds of each semaphore.
   bool countPermits() {
@@ -935,6 +958,7 @@ struct BloodSuspend : PassInfoMixin<BloodSuspend> {
 
     Builder B(M);
     bool Counts = B.countPermits();
+    Counts |= B.noteDetCancels();
 
     SetVector<Function *> Set;
     for (Function &F : M)

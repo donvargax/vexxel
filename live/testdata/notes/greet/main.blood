@@ -1,0 +1,16 @@
+namespace greet
+
+pub fn main() -> u8 { provide { Http, Log } { handle() } }
+
+/// Answers the greeting followed by the path asked for.
+priv fn handle() -> u8 needs { Http, Log } {
+    let buf: [u8; 256] = [0; 256]
+    let n = Http.read(mut buf).to_u64()
+    if n > 256 { return 1 }
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(greetcore.greeting()) { out.push(b) }
+    for b in buf[..n] { out.push(b) }
+    let _ = Log.line(b"greeted")
+    let _ = Http.respond(out.items.slice(0, out.len()))
+    0
+}

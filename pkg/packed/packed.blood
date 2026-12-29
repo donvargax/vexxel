@@ -1,0 +1,22 @@
+/// A native app's module as the control door takes it: its source files in one. `vexxel deploy
+/// --native` and the live way both write it here, so the same files are the same version; `apps`
+/// reads it (`files_of`). A package of its own, so that the command does not link the server's.
+///
+/// The marker, then per file `//vexxel:file BYTES PATH`, a newline, the bytes and a newline.
+namespace packed
+
+pub const MARK: str = "//vexxel:native 1\n"
+pub const FILE_MARK: str = "//vexxel:file "
+
+pub struct File { pub path: str, pub text: str }
+
+/// The module of `files`, in the order given: give them in the order of their paths.
+pub fn module(files: [File]) -> Vec<u8> {
+    let out: str = MARK.clone()
+    for f in files {
+        out.push("$FILE_MARK${f.text.len()} ${f.path}\n")
+        out.push(f.text)
+        out.push("\n")
+    }
+    std.bytes.of_str(out)
+}

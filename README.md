@@ -70,7 +70,8 @@ echo
 
 The app answers `hello, ana` and then `hello there, ana`. The change is kept in the data volume.
 **Whoever holds the shared key can run native code in the container through the live way**, outside
-the Wasm sandbox: `try` builds and runs an app's tests as ordinary programs on the server. See
+the Wasm sandbox: `try` builds and runs an app's tests as ordinary programs on the server, and a
+[native app](#native-apps) runs inside the server's process. See
 [who can do what](live/README.md#who-can-do-what).
 
 Port 8080 serves the apps; port 8081 is the control door, where apps are deployed and rolled back
@@ -186,8 +187,9 @@ This is an internal build, and much of what the platform is meant to be is not t
 - **The image's server always runs the live way**, so there the shared key can run native code in the
   container, not only in the sandbox ([who can do what](live/README.md#who-can-do-what)). The
   compiler stays in memory beside the server.
-- **An app is a small Wasm module, not an ordinary Blood program**, unless the server has been
-  given a compiler for [native apps](#native-apps), which are far less contained. Read
+- **A deployed app is a small Wasm module, not an ordinary Blood program**, unless the server has
+  been given a compiler for [native apps](#native-apps), as the image's has. Native apps are far
+  less contained. Read
   [what a hosted app can do](#what-a-hosted-app-can-do), [its limits](#limits-of-each-app) and the
   server's [known limits](#known-limits) before writing one.
 
@@ -439,8 +441,9 @@ it says it needs; they do not confine it.
 Native code can reach everything the server can: its files, the shared key, its environment, every
 app's data and the network. Deploy only code you would run as the server's user.
 
-The container image carries the compiler, off unless you ask for it: add
-`--native /opt/vexxel/compiler` after the image name.
+The container image carries the compiler and turns native apps on. An app kept in the live store can
+be a native app too: it is changed, tried and published as any other, and the next request runs the
+new code ([how](live/README.md#native-apps)).
 
 Outside the image, build the compiler once (about 8 GiB of memory and ten minutes; it needs a checkout of Blood at
 v0.0.25, that release's toolchain, clang, lld, g++ and LLVM's `llvm-config`), then start the
@@ -522,7 +525,8 @@ code of a worker route (its head check and `on_send`), and apps served with `htt
 `http.serve_on`.
 
 A worker route gives up its thread while it waits for a socket or another descriptor to be ready,
-in `std.tasks.sleep` (which a cancelled scope still ends early), in SQLite's wait for a locked
+in `std.tasks.sleep` (which cancelling its own scope or a parent scope from the worker pool still ends
+early; no other way of cancelling is claimed), in SQLite's wait for a locked
 database, and in a file sync (`fsync` or `fdatasync`), which a helper thread makes. It does so also
 when the wait is in a closure or other function passed to a function and called there.
 
