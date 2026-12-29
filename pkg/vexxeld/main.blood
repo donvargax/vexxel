@@ -132,10 +132,26 @@ priv fn tell(ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>
     ready.notify_all()
 }
 
-/// The control door, HTTPS only. It has no worker lane: its requests are answered on this task,
-/// one at a time, so a Devour that is slow to answer the dashboard holds them up.
+/// The control door's loop. Its requests are answered on this task, one at a time, except what
+/// a worker lane around it takes.
+priv fn serve_control(move server: http.BoundServer, move secured: tls.TlsServer, watched: http.ServerHandle, stop: std.sync.WaitFlag) needs { http.Exchange, http.WorkerLane, http.SseHub, http.Ticker, http.PipeLane, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, http.RouteConflict } {
+    scope {
+        let shut = fork { shut_on(stop, watched) }
+        defer std.tasks.Task.cancel(move shut)
+        server.run_tls(move secured)?
+    }
+}
+
+/// The control door, HTTPS only. Its requests are answered on this task, one at a time, so a
+/// Devour that is slow to answer the dashboard holds them up. A source that can take tries beside
+/// them gets a worker for each. More tries than that wait in a queue as long as the server's
+/// ceiling on connections, so that the queue refuses none.
 priv fn run_control(o: Options, site: Site, ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>>, stop: std.sync.WaitFlag) needs { Source, apps.Runner, apps.Gate, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     try {
+        let tries: u64 = Source.tries_at_once()
+        // Made before the door is bound; with no tries to take it is never run.
+        let pool = http.WorkerPool.new(http.WorkerConfig { workers: std.num.max<u64>(tries, 1), offload: http.OffloadOptions { max_in_flight: http.ServerConfig {}.max_conns }, max_response_bytes: std.u32.MAX.to_u64() })?
+        defer pool.release()
         let files: CertFiles = CertFiles { cert: o.tls_cert.clone(), key: o.tls_key.clone(), host: o.host.clone() }
         let secured: tls.TlsServer = control_tls(site.data, files)?
         let (server, door) = try { http.BoundServer.bind(http.ServerConfig { addr: o.control_at.host, port: o.control_at.port })? } catch {
@@ -149,11 +165,18 @@ priv fn run_control(o: Options, site: Site, ready: std.sync.WaitFlag, port: std.
         defer watched.release()
         std.sys.Stdio.eprintln("vexxeld: the shared key is in ${key_path(site.data)}")
         tell(ready, port, server.port().to_u64())
-        provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, http.WorkerLane.None, Control(site) } {
-            scope {
-                let shut = fork { shut_on(stop, watched) }
-                defer std.tasks.Task.cancel(move shut)
-                server.run_tls(move secured)?
+        provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Control(site.clone()) } {
+            if tries == 0 {
+                provide { http.WorkerLane.None } { serve_control(move server, move secured, watched, stop)? }
+            } else {
+                provide { TryLane(site.clone()) } {
+                    scope {
+                        let workers = fork { pool.run() }
+                        defer std.tasks.Task.cancel(move workers)
+                        defer pool.close()
+                        provide { http.WorkerLane.FromPool(pool) } { serve_control(move server, move secured, watched, stop)? }
+                    }
+                }
             }
         }
     } catch {
