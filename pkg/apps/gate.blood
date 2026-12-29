@@ -3,7 +3,7 @@
 /// refused.
 ///
 /// It also keeps the version each app serves, so that a request reads no deployment file
-/// (`served_version` in `store.blood` fills it). It is kept here because what an app serves
+/// (`store.blood` fills it: `keep_served` at startup, then each deploy and rollback). It is kept here because what an app serves
 /// changes only while its gate is closed.
 namespace apps
 

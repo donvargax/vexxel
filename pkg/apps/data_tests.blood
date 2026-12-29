@@ -249,3 +249,30 @@ test "a stored module that no longer matches its name is not loaded, and a loade
         }
     }
 }
+
+// An example test: what a restart finds on a damaged disk, which no scenario step can make.
+test "a startup keeps every sound version and names the apps it could not keep" {
+    provide { std.sys.Host } {
+        let checks: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+        defer std.sync.Shared.release_mutex(move checks)
+        provide { std.sys.MemFs, Gates, Checked(checks) } {
+            let limits: Limits = limits_of(no_limits_file(), "app")
+            for app in ["sound", "altered", "missing"] {
+                assert deploy("/data", app, native_version(1).view_of(), limits)? is .Ok(_)
+                // As after a restart.
+                Gate.keep(app, .None)
+            }
+            let id: str = hex(native_version(1).view_of())
+            std.sys.Fs.write("/data/apps/altered/deployments/$id.blood", native_version(2))?
+            std.sys.Fs.remove("/data/apps/missing/deployments/$id.blood")?
+            let unkept: Vec<(str, str)> = keep_served("/data")?
+            assert unkept.len() == 2
+            for (app, why) in unkept {
+                if app == "altered" { assert why == "the deployment does not match its name" } else { assert app == "missing" && why == "the server could not read the app" }
+            }
+            assert Gate.kept_native("sound") == .Some(true)
+            assert Gate.kept("altered") is .None
+            assert Gate.kept("missing") is .None
+        }
+    }
+}

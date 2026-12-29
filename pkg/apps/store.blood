@@ -98,6 +98,24 @@ pub fn served_version(data: str, app: str) -> Result<Version, str> needs { Gate,
     }
 }
 
+/// Keeps the version of every app that serves something. The server calls it before its doors
+/// open, so that no request is the first to read one and no switch runs beside it. Gives back each
+/// app whose version could not be kept, with why; its requests read it again, and are answered as
+/// they find it then.
+pub fn keep_served(data: str) -> Vec<(str, str)> needs { Gate, std.sys.Fs } fails { std.sys.IoError } {
+    let unkept: Vec<(str, str)> = []
+    for entry in std.sys.Fs.list("$data/apps")? {
+        try {
+            if !history_of(data, entry.name)?.ids.is_empty() {
+                if served_version(data, entry.name)? is .Err(_) { unkept.push((entry.name.clone(), "the deployment does not match its name")) }
+            }
+        } catch {
+            std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => unkept.push((entry.name.clone(), "the server could not read the app")),
+        }
+    }
+    unkept
+}
+
 /// The version the history points at, as `served_version` gives it.
 priv fn version_on_disk(data: str, app: str) -> Result<Version, str> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let id: str = history_of(data, app)?.current()
