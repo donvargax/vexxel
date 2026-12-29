@@ -165,9 +165,11 @@ pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switc
     let path: str = module_path(data, app, id, is_native(module))
     // Before the check: a native app's builds it, and a refused version is to leave nothing. A
     // version already kept is deployed again.
-    if !std.sys.Fs.exists(path)? && std.sys.Fs.exists(all)? && std.sys.Fs.list(all)?.len() >= limits.max_deployments {
-        audit(data, app, "deploy refused=deploy.limit")?
-        return .Err(refusal("deploy.limit", 409, "the app already keeps ${limits.max_deployments} deployments"))
+    if limits.max_deployments is .Some(most) {
+        if !std.sys.Fs.exists(path)? && std.sys.Fs.exists(all)? && std.sys.Fs.list(all)?.len() >= most {
+            audit(data, app, "deploy refused=deploy.limit")?
+            return .Err(refusal("deploy.limit", 409, "the app already keeps $most deployments"))
+        }
     }
     if Runner.check(app, module) is .Some(why) { return .Err(refusal("module.invalid", 400, why)) }
     std.sys.Fs.make_dir_all(all)?

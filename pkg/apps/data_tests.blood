@@ -201,3 +201,18 @@ test "a new version over max_deployments is refused before it is checked, and a 
         }
     }
 }
+
+test "an app keeps any number of versions unless max_deployments is set, for it or for all" {
+    provide { std.sys.Host } {
+        let checks: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+        defer std.sync.Shared.release_mutex(move checks)
+        let file: LimitsFile = parse_limits("{\"apps\":{\"small\":{\"max_deployments\":1}}}")?
+        provide { std.sys.MemFs, Gates, Checked(checks) } {
+            for n in 0u64..40 { assert deploy("/data", "app", native_version(n).view_of(), limits_of(file, "app"))? is .Ok(_) }
+            assert deploy("/data", "small", native_version(0).view_of(), limits_of(file, "small"))? is .Ok(_)
+            let .Err(refused) = deploy("/data", "small", native_version(1).view_of(), limits_of(file, "small"))? else { assert false; return }
+            assert refused.rule == "deploy.limit"
+            assert limits_of(parse_limits("{\"default\":{\"max_deployments\":5}}")?, "app").max_deployments == .Some(5u64)
+        }
+    }
+}

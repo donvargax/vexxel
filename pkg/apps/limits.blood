@@ -21,8 +21,8 @@ pub struct Limits {
     /// The largest packed source of a native app a deploy may send, in bytes; unlimited when
     /// left out.
     pub max_native_source: Option<u64>,
-    /// The most modules kept for the app.
-    pub max_deployments: u64,
+    /// The most modules kept for the app; unlimited when left out.
+    pub max_deployments: Option<u64>,
 }
 
 pub const DEFAULTS: Limits = Limits {
@@ -34,7 +34,7 @@ pub const DEFAULTS: Limits = Limits {
     kv_value: 4096,
     max_wasm: .None,
     max_native_source: .None,
-    max_deployments: 32,
+    max_deployments: .None,
 }
 
 /// Part of a `Limits`: what is left out keeps the value below it.
@@ -68,7 +68,7 @@ priv fn over(base: Limits, c: Change) -> Limits {
         kv_value: c.kv_value ?? base.kv_value,
         max_wasm: match c.max_wasm { .Some(most) => .Some(most), .None => base.max_wasm },
         max_native_source: match c.max_native_source { .Some(most) => .Some(most), .None => base.max_native_source },
-        max_deployments: c.max_deployments ?? base.max_deployments,
+        max_deployments: match c.max_deployments { .Some(most) => .Some(most), .None => base.max_deployments },
     }
 }
 

@@ -395,7 +395,7 @@ was written after the copy is then gone, so keep the file you replace.
 | `slots` | 2 | Requests admitted at once, those still waiting their turn included. A native app handles them one at a time. The server runs 4 requests at once in all. |
 | `kv_keys`, `kv_value` | 32, 4096 | Keys in the store, and bytes in a value. |
 | `max_wasm`, `max_native_source` | none | Bytes in a module, and in a native app's packed source. Unlimited unless you set them. |
-| `max_deployments` | 32 | Modules kept. |
+| `max_deployments` | none | Versions kept; unlimited unless set. A new version over it is refused. |
 
 Nothing limits the size of a database, and the work SQLite does is not counted in `fuel`.
 
