@@ -41,3 +41,9 @@ limits, are in the [README](README.md#native-apps).
   one. A default may return after measuring what a waiting try costs and how many wait in practice.
 - **A hostname for each app.** Serve an app at the root of `NAME.<domain>`, alongside `/APP/`, so
   root-relative links and browser calls work unchanged.
+- **Liveness and readiness checks for apps.** A liveness check would tell the server that an app's
+  running copy is stuck and needs replacing; a readiness check, that it cannot take requests yet.
+  Today a crash is noticed without either: a copy that segfaults is retired and started again after
+  growing delays. A call that never ends is not noticed. Open: what an app would provide to be
+  checked, how a check gets an answer while the app is busy, what the server does with an app that
+  is not ready, and how to replace a stuck copy when stopping its call can leave a lock held.
