@@ -1,12 +1,201 @@
-/// Hostnames, not built yet.
+/// Which app a hostname names, and who signs for it. An app NAME is at `NAME.localhost`, which
+/// browsers take to be this machine, and at `NAME.DOMAIN` when `--domain` is given. Hostnames have
+/// an authority of their own in `DATA/hostnames`, apart from the control door's in `DATA/tls`: a
+/// person puts it in their browser (`vexxel trust`), so its certificate says, in a critical
+/// extension, that nothing it signs is good for another name or for any address. `https.blood` is
+/// the door that answers there.
 namespace vexxeld
 
+pub const LOCALHOST: str = "localhost"
+
+/// What a client needs to trust: the authority's certificate, PEM, and the names it is good for.
 @derive(std.Json)
 pub struct Authority { pub certificate: str, pub names: Vec<str> }
 
-pub layer Hosted(_site: Site, _domain: str): http.Exchange {
-    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
-    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        http.Outcome.Reply(problem(404, "app.unknown", "no hostnames"))
+/// `authority.json`: the authority and its private key, in one file so that they change together.
+/// `from` and `until` are nanoseconds since 1970.
+@derive(std.Json)
+priv struct KeptAuthority { certificate: str, key: str, names: Vec<str>, from: i64, until: i64 }
+
+/// The domains apps are served under: `localhost` and the configured one, if any.
+pub fn domains_of(domain: str) -> Vec<str> {
+    if domain.is_empty() || domain == LOCALHOST { [LOCALHOST] } else { [LOCALHOST, domain.clone()] }
+}
+
+/// Whether an app's name can be the first label of a hostname. An app may have 64 characters or
+/// end in `-`; a label may not.
+pub fn can_be_host(app: str) -> bool {
+    apps.valid_name(app) && app.len() <= 63 && !app.ends_with("-")
+}
+
+/// `host`, as a `Host` header has it, without its port and a final dot, in lower case.
+priv fn bare_host(host: str) -> str {
+    let name: str = host.split(":")[0].lower()
+    if name.ends_with(".") { name[0..name.len() - 1].clone() } else { name }
+}
+
+/// The app a `Host` header names.
+pub fn app_at(host: str, domain: str) -> Option<str> {
+    let name: str = bare_host(host)
+    for under in domains_of(domain) {
+        let suffix: str = ".$under"
+        if !name.ends_with(suffix) { continue }
+        let app: str = name[0..name.len() - suffix.len()].clone()
+        if can_be_host(app) { return .Some(app) }
     }
+    .None
+}
+
+/// The hostnames of an app; none when its name cannot be one. A whole hostname has at most 253
+/// characters, which a long domain can leave no room in.
+pub fn hosts_of(app: str, domain: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !can_be_host(app) { return out }
+    for under in domains_of(domain) { if app.len() + 1 + under.len() <= 253 { out.push("$app.$under") } }
+    out
+}
+
+/// `https://HOST/`, with the port when it is not HTTPS's own.
+pub fn address_at(host: str, port: u64) -> str {
+    if port == 443 { "https://$host/" } else { "https://$host:$port/" }
+}
+
+/// One DER value: its tag, its length and `body`.
+priv fn der(tag: u8, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [tag]
+    let n: u64 = body.len()
+    if n < 128 {
+        out.push(n.to_u8())
+    } else if n < 256 {
+        out.push(0x81u8)
+        out.push(n.to_u8())
+    } else {
+        out.push(0x82u8)
+        out.push((n >> 8).to_u8())
+        out.push((n & 255).to_u8())
+    }
+    out.push_bytes(body)
+    out
+}
+
+/// Where the body of the DER value at `at` starts and ends.
+priv fn der_body(bytes: [u8], at: u64) -> (u64, u64) {
+    let first: u64 = bytes[at + 1].to_u64()
+    if first < 128 { return (at + 2, at + 2 + first) }
+    let width: u64 = first - 128
+    let n: u64 = 0
+    for i in 0..width { n = n * 256 + bytes[at + 2 + i].to_u64() }
+    (at + 2 + width, at + 2 + width + n)
+}
+
+/// The critical `nameConstraints` extension (RFC 5280, 4.2.1.10): DNS names under `names` only,
+/// and no address of either kind. The addresses are named because a constraint on DNS names says
+/// nothing about them.
+priv fn name_constraints(names: Vec<str>) -> Vec<u8> {
+    let permitted: Vec<u8> = []
+    for name in names { permitted.push_bytes(der(0x30, der(0x82, std.bytes.of_str(name).view_of()).view_of()).view_of()) }
+    let v4: [u8; 8] = [0u8; 8]
+    let v6: [u8; 32] = [0u8; 32]
+    let excluded: Vec<u8> = der(0x30, der(0x87, v4).view_of())
+    excluded.push_bytes(der(0x30, der(0x87, v6).view_of()).view_of())
+    let body: Vec<u8> = der(0xa0, permitted.view_of())
+    body.push_bytes(der(0xa1, excluded.view_of()).view_of())
+    // id-ce-nameConstraints, 2.5.29.30, then critical.
+    let extension: Vec<u8> = [0x06u8, 0x03u8, 0x55u8, 0x1du8, 0x1eu8, 0x01u8, 0x01u8, 0xffu8]
+    extension.push_bytes(der(0x04, der(0x30, body.view_of()).view_of()).view_of())
+    der(0x30, extension.view_of())
+}
+
+/// `ca`, a certificate `tls.cert_ca_p256` made with `key`, with one more extension and signed
+/// again: that function takes no constraints. Its last field is the list of extensions.
+priv fn constrained(ca: [u8], key: [u8; 32], names: Vec<str>) -> Vec<u8> {
+    let (body, _) = der_body(ca, 0)
+    let (start, end) = der_body(ca, body)
+    // The fields before the extensions, and the extensions in their two wrappers.
+    let at: u64 = start
+    while ca[at] != 0xa3u8 { at = der_body(ca, at).1 }
+    let (list, _) = der_body(ca, at)
+    let (from, to) = der_body(ca, list)
+    let extensions: Vec<u8> = ca[from..to].to_vec()
+    extensions.push_bytes(name_constraints(names).view_of())
+    let fields: Vec<u8> = ca[start..at].to_vec()
+    fields.push_bytes(der(0xa3, der(0x30, extensions.view_of()).view_of()).view_of())
+    let signed: Vec<u8> = der(0x30, fields.view_of())
+    // The algorithm stays; the signature is a bit string with no unused bits.
+    let algorithm: u64 = der_body(ca, end).1
+    let bits: Vec<u8> = [0u8]
+    bits.push_bytes(tls.ecdsa_p256_sign(key, std.crypto.sha256(signed.view_of())).view_of())
+    let out: Vec<u8> = signed.clone()
+    out.push_bytes(ca[end..algorithm])
+    out.push_bytes(der(0x03, bits.view_of()).view_of())
+    der(0x30, out.view_of())
+}
+
+priv fn serial() -> [u8; 16] needs { std.sys.Random } fails { std.sys.IoError } {
+    let got: Vec<u8> = random(16)?
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16 { out[i] = got[i] }
+    out
+}
+
+/// The authority as it signs. `issuer` is its certificate's bytes.
+priv struct Signer { kept: KeptAuthority, issuer: Vec<u8>, key: [u8; 32] }
+
+priv fn new_authority(names: Vec<str>, days: u64) -> KeptAuthority needs { std.sys.Clock, std.sys.Random } fails { std.sys.IoError, tls.CertWriteError } {
+    let now: i64 = std.sys.Clock.wall().ns
+    let hour: i64 = 3600000000000
+    let from: i64 = now - hour
+    let until: i64 = std.i64.saturating_add(now, std.i64.saturating_mul(hour * 24, std.num.min<u64>(days, std.i64.MAX.to_u64()).to_i64()))
+    let key: [u8; 32] = random32()?
+    let validity: tls.CertValidity = tls.CertValidity { not_before: std.time.Timestamp { ns: from }, not_after: std.time.Timestamp { ns: until } }
+    let plain: Vec<u8> = tls.cert_ca_p256(tls.CertAuthority { common_name: "Vexxel apps", key, serial: serial()?, validity })?
+    let pem: Vec<u8> = tls.cert_pem(constrained(plain.view_of(), key, names).view_of())
+    KeptAuthority { certificate: std.text.from_utf8_lossy(pem.view_of()), key: std.enc.hex_str(key), names: names.clone(), from, until }
+}
+
+/// The authority in `DATA/hostnames`, made at first start. One that is not good for a name now
+/// wanted is replaced; the second value says so, because it has to be trusted again.
+priv fn signer(data: str, domain: str, days: u64) -> (Signer, bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, tls.CertWriteError, tls.ServerConfigError, std.json.Bad, std.Malformed } {
+    let dir: str = "$data/hostnames"
+    let file: str = "$dir/authority.json"
+    let wanted: Vec<str> = domains_of(domain)
+    let replaced: bool = false
+    let kept: Option<KeptAuthority> = .None
+    if std.sys.Fs.exists(file)? {
+        let old: KeptAuthority = std.json.decode<KeptAuthority>(std.sys.Fs.read_text(file)?)?
+        for name in wanted { if !old.names.contains(name) { replaced = true } }
+        if !replaced { kept = .Some(old) }
+    }
+    let now: KeptAuthority = match kept {
+        .Some(old) => old.clone(),
+        .None => {
+            let made: KeptAuthority = new_authority(wanted, days)?
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$file.new", std.json.encode(made))?
+            std.sys.Fs.rename("$file.new", file)?
+            made
+        },
+    }
+    // For clients that take a file, as `curl --cacert` does.
+    std.sys.write_text("$dir/ca.pem", now.certificate)?
+    let issuer: Vec<u8> = tls.cfg_chain_pem(std.bytes.of_str(now.certificate).view_of())?[0].clone()
+    let bytes: Vec<u8> = std.enc.hex_decode_vec(now.key)?
+    if bytes.len() != 32 { fail std.sys.io(std.sys.IoKind.Invalid, file) }
+    let key: [u8; 32] = [0u8; 32]
+    for i in 0..32 { key[i] = bytes[i] }
+    (Signer { kept: now, issuer, key }, replaced)
+}
+
+/// A certificate for `host`, good for as long as the authority is, and its private key.
+priv struct Leaf { host: str, certificate: Vec<u8>, issuer: Vec<u8>, key: [u8; 32] }
+
+priv fn leaf(by: Signer, host: str) -> Leaf needs { std.sys.Random } fails { std.sys.IoError, tls.CertWriteError } {
+    let key: [u8; 32] = random32()?
+    let validity: tls.CertValidity = tls.CertValidity { not_before: std.time.Timestamp { ns: by.kept.from }, not_after: std.time.Timestamp { ns: by.kept.until } }
+    let certificate: Vec<u8> = tls.cert_leaf_p256(host, validity, by.issuer.view_of(), by.key, key, serial()?)?
+    Leaf { host: host.clone(), certificate, issuer: by.issuer.clone(), key }
+}
+
+priv fn identity(of: Leaf) -> tls.ServerIdentity fails { tls.ServerConfigError } {
+    tls.ServerIdentity { chain: [of.certificate.clone(), of.issuer.clone()], key: tls.ServerKey.p256(of.key)?, names: [of.host.clone()] }
 }

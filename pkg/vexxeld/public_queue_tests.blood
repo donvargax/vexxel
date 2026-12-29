@@ -88,19 +88,21 @@ priv fn send_waiting(port: u64, mut waiting: Vec<std.os.Fd>) needs { std.sys.Net
 @tag("linux")
 test "the public door answers every request, however many are waiting" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe } {
-        provide { std.sys.MemFs } {
+        provide { std.sys.MemFs, NoHostnames } {
             let stop = std.sync.WaitFlag.new()
-            provide { Answers, Held, apps.Meters, Counters, apps.LoadedHost } {
+            provide { Answers, Held, apps.Meters, Counters, apps.LoadedHost, apps.LinuxDescriptors } {
                 try {
                     // The app's own slots are not what is tested here.
                     let site: Site = Site { data: "/data", limits: apps.parse_limits("{\"default\":{\"slots\":1000}}")? }
                     std.sys.Fs.make_dir_all("/data/apps")?
                     assert(deploy(site, "slow", std.bytes.of_str("module").view_of())?.status == 200)
                     let port: u64 = free_port()?
-                    let o: Options = Options { data: "/data", public_at: Address { host: http.LOOPBACK, port: port.to_u16() }, control_at: Address { host: http.LOOPBACK, port: 0 }, devour: "", devour_api: "", limits: "", native: "", host: "", tls_cert: "", tls_key: "", max_tries: .None }
+                    let o: Options = Options { data: "/data", public_at: Address { host: http.LOOPBACK, port: port.to_u16() }, control_at: Address { host: http.LOOPBACK, port: 0 }, devour: "", devour_api: "", limits: "", native: "", host: "", tls_cert: "", tls_key: "", max_tries: .None, https: false }
+                    let https: HttpsDoor = open_https(o, "/data")
+                    defer released_https(move https)
                     scope {
                         let server = fork {
-                            try { run_public(o, site, 0, stop)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
+                            try { run_public(o, site, 0, stop, https)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
                         }
                         defer std.tasks.Task.join(move server)
                         // Both, also when an assert or a socket fails: the workers and the door must end.
@@ -204,22 +206,24 @@ priv fn native_version(says: str) -> Vec<u8> { std.bytes.of_str("//vexxel:native
 @tag("linux")
 test "a native app's requests reach its owning lane with no other lane between, across version switches" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe } {
-        provide { std.sys.MemFs } {
+        provide { std.sys.MemFs, NoHostnames } {
             let stop = std.sync.WaitFlag.new()
             let owners = std.sync.Shared.new_mutex<Map<str, u64>>(Map.new<str, u64>())
             let seen = std.sync.Shared.new_mutex<Vec<Seen>>(Vec.new<Seen>())
             defer std.sync.Shared.release_mutex(move owners)
             defer std.sync.Shared.release_mutex(move seen)
-            provide { Owned(owners, seen), apps.Gates, apps.Meters, Counters, apps.LoadedHost } {
+            provide { Owned(owners, seen), apps.Gates, apps.Meters, Counters, apps.LoadedHost, apps.LinuxDescriptors } {
                 try {
                     let site: Site = Site { data: "/data", limits: apps.parse_limits("{\"default\":{\"slots\":1000}}")? }
                     std.sys.Fs.make_dir_all("/data/apps")?
                     for app in APPS { assert(deploy(site, app, native_version("v1").view_of())?.status == 200) }
                     let port: u64 = free_port()?
-                    let o: Options = Options { data: "/data", public_at: Address { host: http.LOOPBACK, port: port.to_u16() }, control_at: Address { host: http.LOOPBACK, port: 0 }, devour: "", devour_api: "", limits: "", native: "", host: "", tls_cert: "", tls_key: "", max_tries: .None }
+                    let o: Options = Options { data: "/data", public_at: Address { host: http.LOOPBACK, port: port.to_u16() }, control_at: Address { host: http.LOOPBACK, port: 0 }, devour: "", devour_api: "", limits: "", native: "", host: "", tls_cert: "", tls_key: "", max_tries: .None, https: false }
+                    let https: HttpsDoor = open_https(o, "/data")
+                    defer released_https(move https)
                     scope {
                         let server = fork {
-                            try { run_public(o, site, 0, stop)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
+                            try { run_public(o, site, 0, stop, https)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
                         }
                         defer std.tasks.Task.join(move server)
                         defer stop.notify_all()

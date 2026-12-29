@@ -58,6 +58,7 @@ pub shareable extern service Native {
     fn errno() -> u64 = "__errno_location";
     fn clock_gettime(id: i32, time: u64) -> i32 = "clock_gettime";
     fn free(at: u64) = "free";
+    fn fcntl(fd: i32, command: i32, arg: i32) -> i32 = "fcntl";
     /// Out of a mapped page, and into one: the only two ways its bytes are touched.
     fn copy_out(@ptr mut to: [u8], from: u64, len: u64) -> u64 = "memcpy";
     fn copy_in(to: u64, @ptr from: [u8], len: u64) -> u64 = "memmove";

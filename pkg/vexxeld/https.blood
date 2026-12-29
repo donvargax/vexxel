@@ -1,0 +1,370 @@
+/// The apps' door over HTTPS, where each app has the root of its own hostname. A request goes to
+/// the lanes as one of the plain door does (`Hosted`, `named`); only where its app is written
+/// differs, so an app, its limits and its waiting are the same at both.
+///
+/// Blood's TLS server takes its certificates once, when it starts. So the first deploy of a name
+/// starts a second server on the same listening socket with that name's certificate too, and tells
+/// the first to take no more connections: it answers the requests it has and ends. The socket
+/// itself never closes, so no connection is turned away in between. `open` returns when the first
+/// has let the socket go, and a request made after the deploy's reply finds the name.
+///
+/// Nothing here can stop the server or refuse a deploy: what goes wrong is printed or logged, and
+/// the apps stay at their `/APP/` paths.
+namespace vexxeld
+
+/// Route numbers from here on are the hostnames'.
+priv const HOSTED: u32 = 100
+
+/// Whether a request came to its app's hostname, so that its path is the app's own.
+priv fn at_hostname(req: http.Request) -> bool { req.route_id >= HOSTED && req.route_id != http.NO_ROUTE }
+
+/// Notes the app of a request to a hostname where the plain door's routes put it: the first
+/// parameter is the app and the second the path. `Hosted.check_head` has let only an app's
+/// hostname through. The app is read from the `Host` header in place, so that a body is not copied.
+pub fn named(mut req: http.Request) {
+    if !at_hostname(req) || req.param_count > 1 { return }
+    let host: std.bytes.Span = try { http.header(req.rx.view_of(), req.head(), "host")? } catch { std.NotFound => return }
+    let len: u32 = 0
+    for i in 0..host.len.to_u64() {
+        let b: u8 = req.rx.view_of()[host.off.to_u64() + i]
+        if b == 46u8 { break }
+        // An app's name is in lower case, whatever the client wrote.
+        if b >= 65u8 && b <= 90u8 { req.rx.set(host.off.to_u64() + i, b + 32) }
+        len += 1
+    }
+    if req.param_count == 1 { req.params[1] = req.params[0] }
+    req.params[0] = std.bytes.Span { off: host.off, len }
+    req.param_count += 1
+}
+
+/// The apps at their hostnames, under `localhost` and `domain`.
+pub layer Hosted(site: Site, domain: str): http.Exchange needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0u64..TAKEN.len() {
+            b.add_with_plan(TAKEN[i], "/", HOSTED + 2 * i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
+            b.add_with_plan(TAKEN[i], "/*path", HOSTED + 1 + 2 * i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
+        }
+    }
+
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let host: str = req.header("host") ?? ""
+        if app_at(host, domain) is .Some(_) { return http.ExchangeHeadVerdict.Proceed }
+        http.ExchangeHeadVerdict.Reply(problem(404, "app.unknown", "no app is at $host"))
+    }
+
+    /// Reached only without a worker lane, as in tests.
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(res) { return http.Outcome.Reply(move res) }
+        named(mut req)
+        http.Outcome.Reply(app_request(site, mut req))
+    }
+}
+
+/// What the deploys ask of the door.
+pub shareable service Hostnames {
+    /// The addresses of an app that is deployed, which answer from then on, or why it has none.
+    fn opened(app: str) -> Named
+    /// What a client trusts; `.None` when no hostnames are served.
+    fn authority() -> Option<Authority>
+}
+
+/// `addresses` is empty and `none` says why, or else `none` is empty.
+@derive(std.Json)
+pub struct Named { pub addresses: Vec<str>, pub none: str }
+
+/// Where an app is when the hostnames are at `port`.
+pub fn named_at(app: str, domain: str, port: u64) -> Named {
+    if !can_be_host(app) { return Named { addresses: [], none: "$app cannot be a hostname: a name with one has at most 63 characters and does not end in '-'" } }
+    let addresses: Vec<str> = []
+    for host in hosts_of(app, domain) { addresses.push(address_at(host, port)) }
+    Named { addresses, none: "" }
+}
+
+/// Where no hostnames are served.
+pub layer NoHostnames: Hostnames {
+    fn opened(_app: str) -> Named { Named { addresses: [], none: "" } }
+    fn authority() -> Option<Authority> { .None }
+}
+
+/// A server about to run: `run_doors` runs it.
+pub linear struct Opening { server: http.BoundServer, secured: tls.TlsServer }
+
+/// The server that takes the connections now, and its socket's number in this process.
+priv struct Live { door: http.ServerHandle, socket: i32 }
+
+/// The listening socket and what answers there. `socket` is `.None` when no hostnames are served,
+/// and `port` then 0.
+priv struct Doors {
+    socket: Option<std.os.Fd>,
+    host: u32,
+    port: u64,
+    signer: Option<Signer>,
+    leaves: Vec<Leaf>,
+    live: Option<Live>,
+    closed: bool,
+}
+
+pub struct HttpsDoor { all: std.sync.Shared<std.sync.Mutex<Doors>>, coming: std.sync.Channel<Opening>, more: std.sync.Channel<bool> }
+
+/// A second descriptor of a socket.
+priv fn second(socket: std.os.Fd) -> std.os.Fd needs { apps.Descriptors } fails { std.sys.IoError } {
+    let raw: i32 = apps.Descriptors.second(socket.borrow().raw_fd())
+    if raw < 0 { fail std.sys.io(std.sys.IoKind.Invalid, "the HTTPS socket") }
+    std.os.from_raw(raw)
+}
+
+/// Which socket a descriptor of this process is, as Linux names it; empty when it is closed.
+priv fn socket_of(raw: i32) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_link("/proc/self/fd/$raw")? } catch { std.sys.IoError { .. } => "" }
+}
+
+/// A server on the shared socket with every certificate there is now, and the number of the socket
+/// of the one it takes over from, -1 when there was none.
+priv fn next_server(mut d: Doors) -> (Opening, i32) needs { apps.Descriptors, std.sys.Net } fails { std.sys.IoError, tls.ServerConfigError } {
+    let .Some(socket) = d.socket else { fail std.sys.io(std.sys.IoKind.Invalid, "the HTTPS socket") }
+    // An unknown name ends the handshake: no certificate is offered that a person could be asked
+    // to accept. A client that sends no name gets the first certificate, `localhost`.
+    let config: tls.ServerConfig = tls.ServerConfig { identities: Vec.new_linear<tls.ServerIdentity>(), fallback: .None, alpn: ["http/1.1"] }
+    for one in d.leaves {
+        match try identity(one) {
+            .Ok(ready) => config.identities.push_linear(move ready),
+            .Err(e) => {
+                config.wipe()
+                fail e
+            },
+        }
+    }
+    let secured: tls.TlsServer = tls.TlsServer.from_config(move config)?
+    let own: std.os.Fd = try { second(socket)? } catch {
+        e => {
+            secured.close()
+            fail e
+        },
+    }
+    let raw: i32 = own.borrow().raw_fd()
+    // A request that came before a deploy takes as long as it takes. `run_doors` ends it with the
+    // server.
+    let (server, door) = http.BoundServer.from_listener(move own, http.BoundAddr.Tcp { addr: d.host, port: d.port.to_u16() }, http.ServerConfig { config: door_config(), drain_ms: std.u64.MAX })
+    let before: i32 = -1
+    if std.mem.replace<Option<Live>>(mut d.live, .Some(Live { door, socket: raw })) is .Some(old) {
+        let Live { door: last, socket: at } = move old
+        last.shutdown()
+        last.release()
+        before = at
+    }
+    (Opening { server, secured }, before)
+}
+
+priv fn unopened(move o: Opening) needs { std.sys.Net } {
+    let Opening { server, secured } = move o
+    secured.close()
+    http.BoundServer.close(move server)
+}
+
+/// Hands a server to `run_doors`, unless the doors are closing.
+priv fn handed(coming: std.sync.Channel<Opening>, move o: Opening) needs { std.sys.Net } {
+    match coming.try_send(move o) {
+        .Ok(_) => (),
+        .Err(.Full { item }) => unopened(move item),
+        .Err(.Closed { item }) => unopened(move item),
+    }
+}
+
+/// Binds the first of these ports that is free. Port 0 takes any.
+priv fn listen_at(host: u32, ports: Vec<u64>) -> Option<(std.os.Fd, u64)> needs { std.sys.Net, std.sys.Stdio } {
+    for port in ports {
+        try {
+            let socket: std.os.Fd = http.listen_on(host, port.to_u16())?
+            errdefer std.sys.Net.close_quiet(move socket)
+            let at: u64 = std.sys.Net.local_port(socket)?.to_u64()
+            return .Some((move socket, at))
+        } catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("vexxeld: HTTPS cannot use ${dotted(host)}:$port (${why_not(kind)})"),
+        }
+    }
+    .None
+}
+
+priv fn why_not(kind: std.sys.IoKind) -> str {
+    match kind {
+        .Denied | .NotPermitted => "not permitted",
+        .Exists => "taken",
+        .Other { code } => if code == std.os.EADDRINUSE { "taken" } else { "error $code" },
+        _ => "refused",
+    }
+}
+
+/// The authority, and certificates for the apps deployed already.
+priv fn signed(o: Options, data: str) -> (Signer, Vec<Leaf>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, tls.CertWriteError, tls.ServerConfigError, std.json.Bad, std.Malformed } {
+    let (by, replaced) = signer(data, o.domain, o.certificate_days)?
+    if replaced { std.sys.Stdio.eprintln("vexxeld: a new authority signs for the hostnames, as the last one was not good for ${o.domain}: run `vexxel trust` again") }
+    let leaves: Vec<Leaf> = [leaf(by, LOCALHOST)?]
+    for app in apps.deployed(data)? { for host in hosts_of(app, o.domain) { leaves.push(leaf(by, host)?) } }
+    (by, leaves)
+}
+
+/// Opens the hostnames' door before the control door takes a deploy. Without a port or an
+/// authority the server runs without hostnames.
+priv fn open_https(o: Options, data: str) -> HttpsDoor needs { apps.Descriptors, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let coming: std.sync.Channel<Opening> = std.sync.Channel.new<Opening>(0)
+    let by: Option<Signer> = .None
+    let leaves: Vec<Leaf> = []
+    if o.https {
+        try {
+            let (one, all) = signed(o, data)?
+            by = .Some(one)
+            leaves = all
+        } catch {
+            std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("vexxeld: no hostnames, as $path cannot be used"),
+            _ => std.sys.Stdio.eprintln("vexxeld: no hostnames, as $data/hostnames cannot be used"),
+        }
+    }
+    let found: Option<(std.os.Fd, u64)> = if by is .Some(_) { listen_at(o.https_at.host, [o.https_at.port.to_u64(), o.https_fallback, 0]) } else { .None }
+    if by is .Some(_) && found is .None { std.sys.Stdio.eprintln("vexxeld: no hostnames, as there is no port for HTTPS") }
+    let (socket, port): (Option<std.os.Fd>, u64) = match move found { .Some((fd, at)) => (.Some(move fd), at), .None => (.None, 0) }
+    let all: Doors = Doors { socket, host: o.https_at.host, port, signer: by, leaves, live: .None, closed: false }
+    if port != 0 {
+        let ready: Option<(Opening, i32)> = try next_server(mut all)
+        match move ready {
+            .Some((first, _)) => {
+                handed(coming, move first)
+                for under in domains_of(o.domain) { std.sys.Stdio.eprintln("vexxeld: apps at ${address_at("APP.$under", port)}") }
+            },
+            .None => {
+                all.port = 0
+                std.sys.Stdio.eprintln("vexxeld: no hostnames, as HTTPS cannot start")
+            },
+        }
+    }
+    HttpsDoor { all: std.sync.Shared.new_mutex<Doors>(move all), coming, more: std.sync.Channel.new<bool>(0) }
+}
+
+/// A deploy's certificates and the server that has them; the number of the socket it takes over.
+priv fn add_app(mut d: Doors, app: str, domain: str) -> Option<(Opening, i32)> needs { apps.Descriptors, std.sys.Net, std.sys.Random } fails { std.sys.IoError, tls.CertWriteError, tls.ServerConfigError } {
+    if d.closed || d.socket is .None { return .None }
+    let .Some(by) = d.signer else { return .None }
+    let new: Vec<Leaf> = []
+    for host in hosts_of(app, domain) {
+        let known: bool = false
+        for one in d.leaves { if one.host == host { known = true } }
+        if !known { new.push(leaf(by, host)?) }
+    }
+    if new.is_empty() { return .None }
+    for one in new { d.leaves.push(one.clone()) }
+    .Some(next_server(mut d)?)
+}
+
+pub layer HttpsHostnames(all: std.sync.Shared<std.sync.Mutex<Doors>>, coming: std.sync.Channel<Opening>, domain: str): Hostnames needs { apps.Descriptors, std.Log, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    fn opened(app: str) -> Named {
+        let port: u64 = std.sync.Shared.with_mutex<Doors, u64>(all, |mut d: Doors| -> u64 { d.port })
+        if port == 0 { return Named { addresses: [], none: "" } }
+        let more: Option<Option<(Opening, i32)>> = std.sync.Shared.with_mutex(all) { mut d =>
+            let made: Option<Option<(Opening, i32)>> = try add_app(mut d, app, domain)
+            move made
+        }
+        let before: i32 = match move more {
+            .Some(.Some((next, last))) => {
+                handed(coming, move next)
+                last
+            },
+            .Some(.None) => -1,
+            .None => {
+                std.Log.log(.Error, app, "no certificate for its hostname", [])
+                return Named { addresses: [], none: "the server could not make a certificate for $app" }
+            },
+        }
+        // The last server may take one more connection until it lets the socket go.
+        let ours: str = std.sync.Shared.with_mutex<Doors, str>(all, |mut d: Doors| -> str { match d.socket { .Some(s) => socket_of(s.borrow().raw_fd()), .None => "" } })
+        while before >= 0 && !ours.is_empty() && socket_of(before) == ours && !closing(all) { std.sys.Clock.sleep(std.time.millis(1)) }
+        named_at(app, domain, port)
+    }
+    fn authority() -> Option<Authority> {
+        std.sync.Shared.with_mutex<Doors, Option<Authority>>(all, |mut d: Doors| -> Option<Authority> {
+            if d.port == 0 { return .None }
+            match d.signer { .Some(by) => .Some(Authority { certificate: by.kept.certificate.clone(), names: by.kept.names.clone() }), .None => .None }
+        })
+    }
+}
+
+priv fn closing(all: std.sync.Shared<std.sync.Mutex<Doors>>) -> bool { std.sync.Shared.with_mutex<Doors, bool>(all, |mut d: Doors| -> bool { d.closed }) }
+
+/// Takes no more connections or deploys, so that `run_doors` ends.
+priv fn shut_https(door: HttpsDoor) {
+    std.sync.Shared.with_mutex<Doors, ()>(door.all, |mut d: Doors| {
+        d.closed = true
+        if d.live is .Some(live) { live.door.shutdown() }
+    })
+    door.coming.close()
+    door.more.close()
+}
+
+priv fn run_door(move o: Opening) needs { http.Exchange, http.WorkerLane, http.SseHub, http.Ticker, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let Opening { server, secured } = move o
+    try { server.run_tls(move secured)? } catch {
+        std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("vexxeld: the hostnames stopped: $path"),
+        _ => std.sys.Stdio.eprintln("vexxeld: the hostnames stopped"),
+    }
+}
+
+/// How many `runner`s wait for a server, and how many have one.
+@derive(Copy)
+priv struct Runners { idle: u64, busy: u64 }
+
+/// Runs one server after another until the doors close. When the last idle runner is given one it
+/// asks for another runner: a request that takes long keeps the server it came to, and its runner.
+priv fn runner(coming: std.sync.Channel<Opening>, more: std.sync.Channel<bool>, count: std.sync.Shared<std.sync.Mutex<Runners>>) needs { http.Exchange, http.WorkerLane, http.SseHub, http.Ticker, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    while true {
+        let next: Opening = try { coming.recv()? } catch { std.sync.ChannelClosed => { return } }
+        let last: bool = std.sync.Shared.with_mutex<Runners, bool>(count, |mut r: Runners| -> bool {
+            r.idle -= 1
+            r.busy += 1
+            r.idle == 0
+        })
+        if last { let _ = more.try_send(true) }
+        run_door(move next)
+        std.sync.Shared.with_mutex<Runners, ()>(count, |mut r: Runners| {
+            r.idle += 1
+            r.busy -= 1
+        })
+    }
+}
+
+/// Runs the hostnames' servers. Two runners are there from the start, one for the server that
+/// answers and one for the next, because a task begun when a deploy comes can wait a third of a
+/// second for a thread. When the doors close, what is under way gets the time the plain door
+/// gives it.
+priv fn run_doors(door: HttpsDoor) needs { http.Exchange, http.WorkerLane, http.SseHub, http.Ticker, http.PipeLane, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let count = std.sync.Shared.new_mutex<Runners>(Runners { idle: 0, busy: 0 })
+    defer std.sync.Shared.release_mutex(move count)
+    scope {
+        let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let wanted: u64 = 2
+        while wanted > 0 {
+            for _ in 0..wanted {
+                std.sync.Shared.with_mutex<Runners, ()>(count, |mut r: Runners| { r.idle += 1 })
+                all.push_linear(fork { runner(door.coming, door.more, count) })
+            }
+            wanted = if (try door.more.recv()) is .Ok(_) { 1 } else { 0 }
+        }
+        let until: u64 = std.sys.Clock.now() + http.ServerConfig {}.drain_ms * 1000000
+        while std.sync.Shared.with_mutex<Runners, u64>(count, |mut r: Runners| -> u64 { r.busy }) > 0 && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(1)) }
+        for task in move all { std.tasks.Task.cancel(move task) }
+    }
+}
+
+priv fn released_https(move door: HttpsDoor) needs { std.sys.Net } {
+    let HttpsDoor { all, coming, more } = move door
+    std.sync.Channel.release(move more)
+    coming.close_drain { move o => unopened(move o) }
+    std.sync.Shared.release_mutex_with(move all) { move d =>
+        let Doors { socket, host: _, port: _, signer: _, leaves: _, live, closed: _ } = move d
+        match move socket { .Some(s) => std.sys.Net.close_quiet(move s), .None => () }
+        match move live {
+            .Some(l) => {
+                let Live { door: h, socket: _ } = move l
+                h.release()
+            },
+            .None => (),
+        }
+    }
+}

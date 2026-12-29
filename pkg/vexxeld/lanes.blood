@@ -5,10 +5,20 @@
 /// notes whose it is (`Board.homes`), and the door then queues the app's requests for that lane
 /// itself; a request the door queued for any lane is passed on to the owner.
 /// The door refuses no request for how many are outstanding.
+///
+/// The plain door and each server of the hostnames' (`https.blood`) have the lanes in common. What
+/// a door asks goes to the lanes under a number of its own, and its answer back to that door.
 namespace vexxeld
 
 /// `at` orders the jobs as they arrived; `homed` marks one the door queued for its app's lane.
 priv struct Job { conn: http.ConnId, meta: http.RequestMeta, req: http.Request, at: u64, homed: bool }
+
+/// A server the lanes answer: how it is woken, and the answers it has not taken yet.
+priv struct Waker { id: u64, wake: http.OffloadWake, done: Vec<http.OffloadResult<http.Outcome>> }
+
+/// Whose request a number stands for.
+@derive(Copy)
+priv struct Asker { door: u64, conn: http.ConnId }
 
 priv struct Board {
     /// For any lane, and each lane's own.
@@ -18,8 +28,8 @@ priv struct Board {
     homes: Map<str, u64>,
     arrived: u64,
     idle: Vec<u64>,
-    done: Vec<http.OffloadResult<http.Outcome>>,
-    door: Option<http.OffloadWake>,
+    doors: Vec<Waker>,
+    asked: Map<u64, Asker>,
     out: u64,
     closed: bool,
 }
@@ -27,13 +37,37 @@ priv struct Board {
 priv fn board() -> Board {
     let own: Vec<std.VecDeque<Job>> = []
     for _ in 0u64..apps.LANES { own.push(std.VecDeque.new<Job>()) }
-    Board { any: std.VecDeque.new<Job>(), own, homes: Map.new<str, u64>(), arrived: 0, idle: Vec.new<u64>(), done: Vec.new<http.OffloadResult<http.Outcome>>(), door: .None, out: 0, closed: false }
+    Board { any: std.VecDeque.new<Job>(), own, homes: Map.new<str, u64>(), arrived: 0, idle: Vec.new<u64>(), doors: Vec.new_linear<Waker>(), asked: Map.new<u64, Asker>(), out: 0, closed: false }
 }
 
 priv fn released(move b: Board) {
-    let Board { any: _, own: _, homes: _, arrived: _, idle: _, done: _, door, out: _, closed: _ } = move b
-    match move door { .Some(wake) => wake.release(), .None => () }
+    let Board { any: _, own: _, homes: _, arrived: _, idle: _, doors, asked: _, out: _, closed: _ } = move b
+    for door in move doors { let _ = gone(move door) }
 }
+
+/// Gives back a door's wake; how many answers it had not taken.
+priv fn gone(move door: Waker) -> u64 {
+    let Waker { id: _, wake, done } = move door
+    wake.release()
+    done.len()
+}
+
+priv fn door_at(b: Board, id: u64) -> Option<u64> {
+    for i in 0..b.doors.len() { if b.doors[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Forgets a door, with the answers it had not taken.
+priv fn forget(mut b: Board, id: u64) {
+    let .Some(i) = door_at(b, id) else { return }
+    match try b.doors.swap_remove(i) {
+        .Ok(door) => b.out -= gone(move door),
+        .Err(_) => (),
+    }
+}
+
+/// The number a job goes by in place of its connection, which two doors can have the same of.
+priv fn numbered(at: u64) -> http.ConnId { http.ConnId { slot: (at & 0xffffffff).to_u32(), gen: (at >> 32).to_u32() } }
 
 /// Merge the two queues by arrival. Neither has priority over older work.
 priv fn oldest(mut own: std.VecDeque<Job>, mut any: std.VecDeque<Job>) -> Option<Job> {
@@ -58,8 +92,15 @@ priv fn taken(all: std.sync.Shared<std.sync.Mutex<Board>>, lane: u64) -> Option<
 
 priv fn lane_answered(all: std.sync.Shared<std.sync.Mutex<Board>>, conn: http.ConnId, move res: http.Response) {
     std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| {
-        b.done.push(http.OffloadResult<http.Outcome> { conn, value: http.Outcome.Reply(move res) })
-        if b.door is .Some(wake) { wake.signal() }
+        let .Some(asker) = b.asked.remove(conn.slot.to_u64() | (conn.gen.to_u64() << 32)) else { return }
+        match door_at(b, asker.door) {
+            .Some(i) => {
+                b.doors[i].done.push(http.OffloadResult<http.Outcome> { conn: asker.conn, value: http.Outcome.Reply(move res) })
+                b.doors[i].wake.signal()
+            },
+            // The door has closed, and the connection with it.
+            .None => b.out -= 1,
+        }
     })
 }
 
@@ -177,23 +218,27 @@ pub layer Lanes(all: std.sync.Shared<std.sync.Mutex<Board>>): http.WorkerLane ne
     fn is_active() -> bool { true }
     fn is_closed() -> bool { std.sync.Shared.with_mutex<Board, bool>(all, |mut b: Board| -> bool { b.closed }) }
     fn max_response_bytes() -> u64 { std.u32.MAX.to_u64() }
-    fn claim_reactor(_reactor_id: u64, move wake: http.OffloadWake) -> bool {
+    fn claim_reactor(reactor_id: u64, move wake: http.OffloadWake) -> bool {
         std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| {
-            if std.mem.replace<Option<http.OffloadWake>>(mut b.door, .Some(move wake)) is .Some(old) { old.release() }
+            forget(mut b, reactor_id)
+            b.doors.push_linear(Waker { id: reactor_id, wake, done: Vec.new<http.OffloadResult<http.Outcome>>() })
         })
         true
     }
-    fn release_reactor(_reactor_id: u64) {
+    fn release_reactor(reactor_id: u64) {
         std.sync.Shared.with_mutex<Board, ()>(all, |mut b: Board| {
-            if std.mem.replace<Option<http.OffloadWake>>(mut b.door, .None) is .Some(wake) { wake.release() }
+            forget(mut b, reactor_id)
         })
     }
-    fn try_submit(_reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move _body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+    fn try_submit(reactor_id: u64, asked_on: http.ConnId, meta: http.RequestMeta, move req: http.Request, move _body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        named(mut req)
         let app: str = req.param(0) ?? ""
         let idle: Option<u64> = std.sync.Shared.with_mutex<Board, Option<u64>>(all, |mut b: Board| -> Option<u64> {
             b.out += 1
             b.arrived += 1
             let at: u64 = b.arrived
+            let conn: http.ConnId = numbered(at)
+            b.asked.insert(at, Asker { door: reactor_id, conn: asked_on })
             if b.homes.lookup(app) is .Some(lane) {
                 b.own[lane].push_back(Job { conn, meta, req: move req, at, homed: true })
                 if !b.idle.contains(lane) { return .None }
@@ -207,9 +252,12 @@ pub layer Lanes(all: std.sync.Shared<std.sync.Mutex<Board>>): http.WorkerLane ne
         if idle is .Some(lane) { apps.NativeHost.wake(lane) }
         .Ok(())
     }
-    fn drain_into(_reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+    fn drain_into(reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
         std.sync.Shared.with_mutex<Board, u64>(all, |mut b: Board| -> u64 {
-            let ready: Vec<http.OffloadResult<http.Outcome>> = std.mem.replace<Vec<http.OffloadResult<http.Outcome>>>(mut b.done, Vec.new<http.OffloadResult<http.Outcome>>())
+            let ready: Vec<http.OffloadResult<http.Outcome>> = match door_at(b, reactor_id) {
+                .Some(i) => std.mem.replace<Vec<http.OffloadResult<http.Outcome>>>(mut b.doors[i].done, Vec.new<http.OffloadResult<http.Outcome>>()),
+                .None => [],
+            }
             let n: u64 = ready.len()
             b.out -= n
             for one in move ready { out.push(move one) }

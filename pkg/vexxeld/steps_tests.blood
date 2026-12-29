@@ -431,8 +431,14 @@ priv fn site_of(limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>) 
 /// the route's word.
 priv fn test_config() -> http.Config { http.Config { max_body: std.u32.MAX.to_u64() } }
 
+/// Every app at its hostname under `localhost`, as with HTTPS's own port.
+priv layer AtPort443: Hostnames {
+    fn opened(app: str) -> Named { named_at(app, "", 443) }
+    fn authority() -> Option<Authority> { .None }
+}
+
 priv fn at_control(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
-    provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, NoSource, Control(site) } {
+    provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, NoSource, AtPort443, Control(site) } {
         answer_of(http.call_exchange(req, test_config()))
     }
 }

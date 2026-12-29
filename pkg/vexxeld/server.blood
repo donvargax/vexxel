@@ -9,9 +9,10 @@ pub struct Site {
     pub limits: apps.LimitsFile,
 }
 
-/// The reply to a deploy or a rollback; `apps.Switched` says what the fields are.
+/// The reply to a deploy or a rollback; `apps.Switched` says what the fields are, and `Named` the
+/// last two.
 @derive(std.Json)
-pub struct Deployed { app: str, id: str, previous: str, changes: Vec<str>, copy: str, warning: str, offered: str }
+pub struct Deployed { app: str, id: str, previous: str, changes: Vec<str>, copy: str, warning: str, offered: str, addresses: Vec<str>, no_address: str }
 
 /// What became of one module of a `Source` that has revisions: `id` is its source's, `current`
 /// the version that serves now, `ms` the time the deploy took.
@@ -43,13 +44,14 @@ priv fn list(site: Site) -> http.Response needs { std.sys.Fs } fails { std.sys.I
 /// What a deploy or a rollback answers.
 pub enum Published { Done(Deployed), Refused(u16, Problem) }
 
-priv fn outcome(app: str, verb: str, result: Result<apps.Switched, apps.Refusal>) -> Published needs { std.Log } {
+priv fn outcome(app: str, verb: str, result: Result<apps.Switched, apps.Refusal>) -> Published needs { Hostnames, std.Log } {
     match result {
         .Ok(s) => {
             let fields: [std.log.Field; 1] = [std.log.Field.Str("deployment", s.id[0..12].clone())]
             std.Log.log(.Info, app, verb, fields)
             if !s.warning.is_empty() { std.Log.log(.Warn, app, s.warning, [std.log.Field.Str("offered", s.offered.clone())]) }
-            Published.Done(Deployed { app: app.clone(), id: s.id.clone(), previous: s.previous.clone(), changes: s.changes.clone(), copy: s.copy.clone(), warning: s.warning.clone(), offered: s.offered.clone() })
+            let at: Named = Hostnames.opened(app)
+            Published.Done(Deployed { app: app.clone(), id: s.id.clone(), previous: s.previous.clone(), changes: s.changes.clone(), copy: s.copy.clone(), warning: s.warning.clone(), offered: s.offered.clone(), addresses: at.addresses.clone(), no_address: at.none.clone() })
         },
         .Err(r) => Published.Refused(r.status, Problem { error: r.rule.clone(), message: r.message.clone() }),
     }
@@ -63,15 +65,15 @@ priv fn reply(p: Published) -> http.Response {
 }
 
 /// One deploy of one app, for any route that makes one.
-pub fn publish(site: Site, app: str, module: [u8]) -> Published needs { apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+pub fn publish(site: Site, app: str, module: [u8]) -> Published needs { Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     outcome(app, "deployed", apps.deploy(site.data, app, module, apps.limits_of(site.limits, app))?)
 }
 
-pub fn deploy(site: Site, app: str, module: [u8]) -> http.Response needs { apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+pub fn deploy(site: Site, app: str, module: [u8]) -> http.Response needs { Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     reply(publish(site, app, module)?)
 }
 
-pub fn rollback(site: Site, app: str) -> http.Response needs { apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+pub fn rollback(site: Site, app: str) -> http.Response needs { Hostnames, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     reply(outcome(app, "rolled back", apps.rollback(site.data, app)?))
 }
 
@@ -272,7 +274,7 @@ pub fn serve_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>) -
 }
 
 /// An act of the server's `Source`, then the deploys it asks for, a line of JSON each.
-priv fn more(site: Site, op: str, body: [u8]) -> http.Response needs { Source, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+priv fn more(site: Site, op: str, body: [u8]) -> http.Response needs { Hostnames, Source, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let done: Done = Source.act(op, std.text.from_utf8_lossy(body))
     let out: str = done.body.clone()
     let status: u16 = done.status
@@ -302,10 +304,16 @@ priv fn more(site: Site, op: str, body: [u8]) -> http.Response needs { Source, a
     http.Response.text(status, out)
 }
 
-priv fn control_act(site: Site, req_path: str, app: str, body: [u8]) -> http.Response needs { Source, apps.Runner, apps.Gate, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn control_act(site: Site, req_path: str, app: str, body: [u8]) -> http.Response needs { Hostnames, Source, apps.Runner, apps.Gate, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     try {
         if req_path == "/metrics" { return http.Response.text(200, Stats.render()) }
         if req_path == "/control/apps" { return list(site)? }
+        if req_path == "/control/authority" {
+            return match Hostnames.authority() {
+                .Some(authority) => http.Response.json(200, authority),
+                .None => problem(404, "trust.nothing", "this server serves no hostnames over HTTPS"),
+            }
+        }
         if req_path.starts_with("/control/more/") { return more(site, req_path[14u64..req_path.len()], body)? }
         if req_path.ends_with("/deploy") { return deploy(site, app, body)? }
         rollback(site, app)?
@@ -349,7 +357,7 @@ priv fn read_page(site: Site, path: str, theme: str, req: http.Request) -> http.
 
 /// One control request. The sign-in form is the only thing served without the key. `/control`
 /// takes it in the header only; the reading pages also take the browser's cookie.
-priv fn operate(site: Site, mut req: http.Request) -> http.Response needs { Source, apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn operate(site: Site, mut req: http.Request) -> http.Response needs { Hostnames, Source, apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     let path: str = std.text.from_utf8_slice(req.path()) ?? ""
     let theme: str = theme_of(req)
     if path == "/login" && http.unmatched_response(req) is .None {
@@ -369,7 +377,7 @@ priv fn operate(site: Site, mut req: http.Request) -> http.Response needs { Sour
 /// The most a route that takes an upload reads: what Blood's HTTP server can address.
 priv const BODY_MAX: u64 = std.u32.MAX.to_u64()
 
-pub layer Control(site: Site): http.Exchange needs { Source, apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
+pub layer Control(site: Site): http.Exchange needs { Hostnames, Source, apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, "/metrics", 0, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
         b.add_with_plan(.Get, "/control/apps", 1, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
@@ -383,6 +391,7 @@ pub layer Control(site: Site): http.Exchange needs { Source, apps.Runner, apps.G
         b.add_with_plan(.Get, "/apps/{app}", 9, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
         b.add_with_plan(.Get, "/logs", 10, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
         b.add_with_plan(.Get, "/traces", 11, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Get, "/control/authority", 13, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
         // The one route that leaves the accept loop when there is a worker lane (`TryLane`).
         b.add_with_plan(.Post, "/control/more/try", 12, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
     }
@@ -394,14 +403,14 @@ pub layer Control(site: Site): http.Exchange needs { Source, apps.Runner, apps.G
 }
 
 /// `POST /control/more/try` on a worker task, signed in as every other control request.
-pub layer TryLane(site: Site): http.WorkerHandler needs { Source, apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
+pub layer TryLane(site: Site): http.WorkerHandler needs { Hostnames, Source, apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         http.Outcome.Reply(operate(site, mut req))
     }
 }
 
-/// The request as a native app is given it: its own path without the app's name, the headers, and
-/// the whole body under its length.
+/// The request as a native app is given it: its own path, without the app's name when it came to
+/// the plain door, the headers, and the whole body under its length.
 pub fn forwarded(req: http.Request, app: str) -> Vec<u8> {
     let rx: [u8] = req.rx.view_of()
     let out: str = ""
@@ -413,7 +422,7 @@ pub fn forwarded(req: http.Request, app: str) -> Vec<u8> {
         let line: str = std.text.from_utf8_lossy(rx[at..end + 1])
         at = end + 1
         if first {
-            out.push(without_app(line, app))
+            out.push(if at_hostname(req) { line } else { without_app(line, app) })
             first = false
             continue
         }
@@ -443,15 +452,15 @@ priv fn app_request(site: Site, mut req: http.Request) -> http.Response needs { 
     serve_app(site, app, path, req.head.method is http.Method.Get, forwarded(req, app))
 }
 
+/// The methods the apps' doors take. All but the first are for native apps. A body is as long as
+/// the door takes.
+priv const TAKEN: [http.Method; 6] = [.Get, .Post, .Put, .Patch, .Delete, .Options]
+
 pub layer Public(site: Site): http.Exchange needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add_with_plan(.Get, "/{app}", 0, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
-        b.add_with_plan(.Get, "/{app}/*path", 1, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
-        // Writes are for native apps. A body is as long as the door takes.
-        let writes: [http.Method; 5] = [.Post, .Put, .Patch, .Delete, .Options]
-        for i in 0u64..5 {
-            b.add_with_plan(writes[i], "/{app}", 2 + 2 * i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
-            b.add_with_plan(writes[i], "/{app}/*path", 3 + 2 * i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
+        for i in 0u64..TAKEN.len() {
+            b.add_with_plan(TAKEN[i], "/{app}", 2 * i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
+            b.add_with_plan(TAKEN[i], "/{app}/*path", 1 + 2 * i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
         }
     }
 

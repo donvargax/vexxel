@@ -1,7 +1,7 @@
 Package {
     name: "apps"
     version: "0.1.0"
-    ffi: Ffi { symbols: ["dlopen", "dlsym", "mmap", "memcpy", "memmove", "pthread_key_create", "pthread_setspecific", "chdir", "sigaction", "getcontext", "makecontext", "swapcontext", "mprotect", "pthread_self", "pthread_getattr_np", "pthread_attr_getstacksize", "pthread_attr_destroy", "munmap", "eventfd", "ppoll", "read", "write", "close", "fsync", "fdatasync", "__errno_location", "clock_gettime", "free", "@indirect"] }
+    ffi: Ffi { symbols: ["dlopen", "dlsym", "mmap", "memcpy", "memmove", "pthread_key_create", "pthread_setspecific", "chdir", "sigaction", "getcontext", "makecontext", "swapcontext", "mprotect", "pthread_self", "pthread_getattr_np", "pthread_attr_getstacksize", "pthread_attr_destroy", "munmap", "eventfd", "ppoll", "read", "write", "close", "fsync", "fdatasync", "__errno_location", "clock_gettime", "free", "fcntl", "@indirect"] }
     deps: [
         Dep { name: "wasm", source: .Path { path: "../wasm" } }
         Dep { name: "packed", source: .Path { path: "../packed" } }
