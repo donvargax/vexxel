@@ -1343,7 +1343,7 @@ pub layer Api: http.Exchange needs { std.tasks.Tasks, std.sys.Clock } {
     }
 }
 
-pub layer Worker: http.WorkerHandler needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Fs } {
+pub layer Worker(noted: str): http.WorkerHandler needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Fs } {
     let asked: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let notes: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(Vec.new<str>())
     let fast: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
@@ -1421,9 +1421,9 @@ pub layer Worker: http.WorkerHandler needs { std.tasks.Tasks, std.sys.Net, std.s
             said = "note $n"
         } else if meta.route_id == 9u32 {
             // Each pass opens the same file again, so its descriptor number is used over.
-            said = "${flushed("data.txt", .Stable)} ${flushed("data.txt", .Ordered)} ${flushed("/dev/null", .Stable)} ${flushed("/dev/null", .Ordered)} ${flushed("data.txt", .Stable)}"
+            said = "${flushed("/tmp/vexxel-flush-data", .Stable)} ${flushed("/tmp/vexxel-flush-data", .Ordered)} ${flushed("/dev/null", .Stable)} ${flushed("/dev/null", .Ordered)} ${flushed("/tmp/vexxel-flush-data", .Stable)}"
         } else if meta.route_id == 10u32 {
-            said = "starts ${started()}"
+            said = "starts $noted"
         } else {
             said = "fast ${fast.fetch_add(1u64, .SeqCst)}"
         }
@@ -1458,14 +1458,12 @@ priv fn asked_port(text: str) -> u16 {
     port.to_u16()
 }
 
-/// What `main` has noted, one `x` each time it was entered.
-priv fn started() -> str needs { std.sys.Fs } {
-    try { std.sys.Fs.read_text("starts")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "?" }
-}
-
-priv fn note_start() needs { std.sys.Fs } {
+/// Notes one more `x` for each time `main` is entered, and gives what is noted. Only `main` reads
+/// relative paths from the app's folder.
+priv fn note_start() -> str needs { std.sys.Fs } {
     let had: str = try { std.sys.Fs.read_text("starts")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
-    try { std.sys.Fs.write("starts", std.bytes.of_str("${had}x"))? } catch { std.sys.IoError { .. } => {} }
+    try { std.sys.Fs.write("starts", std.bytes.of_str("${had}x"))? } catch { std.sys.IoError { .. } => { return "?" } }
+    "${had}x"
 }
 
 priv fn held_byte(port: u16) -> str needs { std.sys.Net } {
@@ -1480,8 +1478,8 @@ priv fn held_byte(port: u16) -> str needs { std.sys.Net } {
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        note_start()
-        provide { std.tasks.PoolTasks, Worker } {
+        let noted: str = note_start()
+        provide { std.tasks.PoolTasks, Worker(noted) } {
             try {
                 let pool: http.WorkerPool = http.WorkerPool.new(http.WorkerConfig { workers: 1 })?
                 defer pool.release()
