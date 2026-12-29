@@ -225,6 +225,8 @@ priv fn record_for(mut app: Hosted) -> u64 needs { Native } {
         for i in 0u64..12 { put_at(call + 8 * i, 0) }
         // The chain of locks it holds starts empty.
         put_at(call + 144, 0)
+        // It holds no semaphore permit.
+        put_at(call + 152, 0)
     }
     call
 }
@@ -567,10 +569,13 @@ priv fn begun(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, starting: std.s
 
 /// Sleeps until the lane is woken or a suspended call of its can go on, and runs those that can.
 /// `flush` takes a file sync that is to be made.
-/// Whether the call at `call`, suspended, holds a mutex: its record's offset 144 heads Blood's
-/// chain of the locks it holds, each node the next one and, at 32, a word that only the locks of a
-/// semaphore or a single flight set.
-priv fn holds_mutex(call: u64) -> bool needs { Native } {
+/// Whether the call at `call`, suspended, holds a mutex or a semaphore permit. Its record's offset
+/// 144 heads Blood's chain of the locks it holds, each node the next one and, at 32, a word that
+/// only the locks of a semaphore or a single flight set. Offset 152 counts the permits it has
+/// taken less those it has given back.
+priv fn holds_lock(call: u64) -> bool needs { Native } {
+    let permits: u64 = word_at(call + 152)
+    if permits != 0 && permits < 9223372036854775808u64 { return true }
     let node: u64 = word_at(call + 144)
     while node != 0 {
         if word_at(node + 32) == 0 { return true }
@@ -579,10 +584,11 @@ priv fn holds_mutex(call: u64) -> bool needs { Native } {
     false
 }
 
-/// Whether a suspended call of the app in `folder`, other than `call`, holds a mutex.
+/// Whether a suspended call of the app in `folder`, other than `call`, holds a mutex or
+/// a permit.
 priv fn held_by_another(lane: Lane, folder: str, call: u64) -> bool needs { Native } {
     for p in lane.parked {
-        if p.call != call && p.folder == folder && holds_mutex(p.call) { return true }
+        if p.call != call && p.folder == folder && holds_lock(p.call) { return true }
     }
     false
 }
@@ -602,7 +608,7 @@ priv fn turned(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, mut lane: Lane
         let call: u64 = lane.parked[i].call
         let kind: u64 = word_at(call + 8)
         let first: u64 = n
-        // While a call of its app holds a mutex, only that one is watched and resumed.
+        // While a call of its app holds a mutex or a permit, only that one is watched and resumed.
         if held_by_another(lane, lane.parked[i].folder, call) {
             if kind == WAIT_SYNC && !lane.parked[i].sent {
                 lane.parked[i].sent = true

@@ -26,6 +26,8 @@ pub service Driver {
     fn kept(name: str) -> str
     fn start_with_certificate() fails { bdd.Failed }
     fn restart() fails { bdd.Failed }
+    /// Asks the server to stop, with SIGTERM; whether its process is gone within 10 seconds.
+    fn stops() -> bool fails { bdd.Failed }
     /// Whether the control door answers a request made in plain HTTP.
     fn answers_plain_http() -> bool fails { bdd.Failed }
     /// Whether the process the last start made is still the one answering.
@@ -530,6 +532,7 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
 
     fn start_with_certificate() fails { bdd.Failed } { only_binary()? }
     fn restart() fails { bdd.Failed } { only_binary()? }
+    fn stops() -> bool fails { bdd.Failed } { only_binary()?; false }
     fn same_server() -> bool fails { bdd.Failed } { only_binary()?; false }
     fn public_port() -> u64 fails { bdd.Failed } { only_binary()?; 0 }
 
@@ -763,6 +766,18 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
         now.ca = "$files/tls/ca.pem"
         set_running(run, now)
         start_server(run, bin, root, limits_text(limits))?
+    }
+
+    fn stops() -> bool fails { bdd.Failed } {
+        let now: Running = running(run)
+        try {
+            std.sys.Process.kill(now.server, 15)?
+            for _ in 0..100 {
+                if !std.sys.Fs.exists("/proc/${now.server}/cmdline")? || std.sys.Fs.read("/proc/${now.server}/cmdline")?.is_empty() { return true }
+                std.sys.Clock.sleep(std.time.millis(100))
+            }
+            false
+        } catch { _ => { fail bdd.Failed { msg: "cannot stop the server" } } }
     }
 
     fn restart() fails { bdd.Failed } {
@@ -1335,6 +1350,8 @@ pub layer Api: http.Exchange needs { std.tasks.Tasks, std.sys.Clock } {
         b.add_with_plan(.Get, "/note", 8, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/sync", 9, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/starts", 10, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/permit", 11, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/permitted", 12, .Worker { max_bytes: .None })?
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -1346,6 +1363,7 @@ pub layer Api: http.Exchange needs { std.tasks.Tasks, std.sys.Clock } {
 pub layer Worker(noted: str): http.WorkerHandler needs { std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Fs } {
     let asked: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let notes: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(Vec.new<str>())
+    let permit: std.sync.Semaphore = std.sync.Semaphore.new(1u64)
     let fast: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -1424,6 +1442,16 @@ pub layer Worker(noted: str): http.WorkerHandler needs { std.tasks.Tasks, std.sy
             said = "${flushed("/tmp/vexxel-flush-data", .Stable)} ${flushed("/tmp/vexxel-flush-data", .Ordered)} ${flushed("/dev/null", .Stable)} ${flushed("/dev/null", .Ordered)} ${flushed("/tmp/vexxel-flush-data", .Stable)}"
         } else if meta.route_id == 10u32 {
             said = "starts $noted"
+        } else if meta.route_id == 11u32 {
+            permit.acquire(1u64)
+            try { std.tasks.sleep(std.time.millis(1500))? } catch { std.tasks.Cancelled => {} }
+            permit.release(1u64)
+            said = "permit done"
+        } else if meta.route_id == 12u32 {
+            permit.with_permit(1u64, || {
+                try { std.tasks.sleep(std.time.millis(1500))? } catch { std.tasks.Cancelled => {} }
+            })
+            said = "permit done"
         } else {
             said = "fast ${fast.fetch_add(1u64, .SeqCst)}"
         }
@@ -1710,6 +1738,41 @@ pub fn mutex_holds_app(app: str, other: str) needs { Driver, std.sys.Net, std.sy
 
 priv fn seen_on(move fd: std.os.Fd, path: str) -> str needs { Driver, std.sys.Net, std.sys.Clock } {
     try { worker_said(move fd, path)? } catch { bdd.Failed { msg } => msg }
+}
+
+/// Sends `first`, which holds the app's one permit while it sleeps, then `second`, which wants it.
+/// Blood waits for a permit on the thread, so the second must not start before the first is done.
+priv fn permit_holds(app: str, first: str, second: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let holding: std.os.Fd = sent("/$app/$first", "")?
+    std.sys.Clock.sleep(std.time.millis(400))
+    let (holder, wanting) = also_sent(move holding, "/$app/$second")?
+    std.sys.Clock.sleep(std.time.millis(200))
+    let neighbour: bool = try {
+        answers("/$other/bo", 200, "hi bo")?
+        true
+    } catch { bdd.Failed { .. } => false }
+    let held_back: bool = silent(wanting)
+    let held: str = seen_on(move holder, "/$app/$first")
+    let after: str = seen_on(move wanting, "/$app/$second")
+    bdd.expect_eq("$other answered meanwhile", neighbour, true)?
+    bdd.expect_eq("the second request of the app still waited", held_back, true)?
+    bdd.expect_contains("the holder's answer", held, "permit done")?
+    bdd.expect_contains("the answer after it", after, "permit done")?
+}
+
+/// @step {string} answers a request wanting a held permit after its holder, and {string} still answers
+pub fn permit_holds_app(app: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    permit_holds(app, "permit", "permitted", other)?
+    permit_holds(app, "permitted", "permit", other)?
+}
+
+/// @step the server stops when asked, while a request of {string} holds a permit
+pub fn stops_while_held(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let holding: std.os.Fd = sent("/$app/permit", "")?
+    std.sys.Clock.sleep(std.time.millis(400))
+    let stopped: bool = try { Driver.stops()? } catch { bdd.Failed { .. } => false }
+    std.sys.Net.close_quiet(move holding)
+    bdd.expect_eq("the server stopped", stopped, true)?
 }
 
 /// @step {string} flushes a file both ways and is told when a flush fails

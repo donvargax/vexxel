@@ -130,4 +130,6 @@ Feature: Native apps are built from their source and served by version
     And "waits" flushes a file both ways and is told when a flush fails
     And "waits" takes no request of its own while one waits holding a mutex, and "alpha" still answers
     And "waits" keeps an ordinary route's requests one at a time
+    And "waits" answers a request wanting a held permit after its holder, and "alpha" still answers
     And "waits" was started once for all of these
+    And the server stops when asked, while a request of "waits" holds a permit

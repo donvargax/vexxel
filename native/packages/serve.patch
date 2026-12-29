@@ -411,6 +411,41 @@ index 68b3da8..e47eb24 100644
 +        let _ = VexxelPoll.poll(mut box, std.ffi.CNfds.from_u64(1), -1i32)
 +    }
 +}
+diff --git a/std/sync/semaphore.blood b/std/sync/semaphore.blood
+index f498407..1b7af8f 100644
+--- a/std/sync/semaphore.blood
++++ b/std/sync/semaphore.blood
+@@ -59,6 +59,14 @@ pub struct Semaphore {
+     priv poison_owner: Atomic<u64>,
+ }
+ 
++/// The permits went from `before` to `after`. A server that pauses requests keeps the count of the
++/// ones each request holds: its compiler plugin replaces this body, matching the name. Both values
++/// are read at run time, so the optimiser keeps them.
++@inline(never)
++priv fn vexxel_permits(before: u64, after: u64) {
++    mutex_trap_unrecoverable(before == after)
++}
++
+ priv fn sem_check_no_overflow(ok: bool) requires ok {}
+ 
+ @inline
+@@ -111,6 +119,7 @@ priv fn sem_try_acquire_guarded(s: Semaphore, n: u64, node_a: u64, depth: u64) -
+                 std.rt.mutex_unwind_leave(tok);
+                 mutex_trap_unrecoverable(true);
+             }
++            vexxel_permits(cur, cur - n);
+             return (true, tok)
+         }
+         std.rt.mutex_unwind_leave(tok);
+@@ -328,6 +337,7 @@ pub fn Semaphore.release(s: Semaphore, n: u64) {
+         };
+         let (prev, won) = s.permits.compare_exchange(cur, cur + n, Ordering.AcqRel, Ordering.Acquire);
+         if won {
++            vexxel_permits(cur, cur + n);
+             fence(Ordering.SeqCst);
+             sem_wake(s);
+             std.rt.mutex_unwind_leave(tok);
 diff --git a/std/tasks.blood b/std/tasks.blood
 index 9244b0c..4683d1e 100644
 --- a/std/tasks.blood

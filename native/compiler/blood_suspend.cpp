@@ -275,6 +275,42 @@ struct Builder {
       Value *At = intrinsic(B, Intrinsic::threadlocal_address, {Tls}, {Ptr});
       exchange(B, B.CreateConstInBoundsGEP1_64(I8, At, 56), B.CreateConstInBoundsGEP1_64(I8, Call, 144));
     }
+    exchange(B, intrinsic(B, Intrinsic::threadlocal_address, {permits()}, {Ptr}),
+             B.CreateConstInBoundsGEP1_64(I8, Call, 152));
+  }
+
+  // The thread's count of the semaphore permits the request running on it holds.
+  GlobalVariable *permits() {
+    if (GlobalVariable *G = M.getGlobalVariable("vexxel.permits", true))
+      return G;
+    return new GlobalVariable(M, I64, false, GlobalValue::InternalLinkage, ConstantInt::get(I64, 0),
+                              "vexxel.permits", nullptr, GlobalValue::GeneralDynamicTLSModel);
+  }
+
+  // `std.sync.vexxel_permits(before, after)`, the patched library's marker: adds what was taken,
+  // or takes away what was given back.
+  bool countPermits() {
+    bool Changed = false;
+    for (Function &F : M) {
+      if (F.isDeclaration() || !F.getName().contains("std.sync.vexxel_permits"))
+        continue;
+      if (F.arg_size() != 2)
+        report_fatal_error("blood-suspend: vexxel_permits does not take two values");
+      F.deleteBody();
+      F.setLinkage(GlobalValue::InternalLinkage);
+      IRBuilder<> B(BasicBlock::Create(Cx, "count", &F));
+      Value *At = intrinsic(B, Intrinsic::threadlocal_address, {permits()}, {Ptr});
+      Value *Taken = B.CreateSub(F.getArg(0), F.getArg(1));
+      B.CreateStore(B.CreateAdd(B.CreateLoad(I64, At), Taken), At);
+      if (F.getReturnType()->isVoidTy())
+        B.CreateRetVoid();
+      else
+        B.CreateRet(Constant::getNullValue(F.getReturnType()));
+      for (Attribute::AttrKind K : {Attribute::Memory, Attribute::WillReturn})
+        F.removeFnAttr(K);
+      Changed = true;
+    }
+    return Changed;
   }
 
   void exchange(IRBuilder<> &B, Value *At, Value *Kept) {
@@ -744,6 +780,9 @@ struct BloodSuspend : PassInfoMixin<BloodSuspend> {
     if (!Path)
       return Renamed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 
+    Builder B(M);
+    bool Counts = B.countPermits();
+
     SetVector<Function *> Set;
     for (Function &F : M)
       if (!F.isDeclaration() && !isRuntime(F) && !isExport(F))
@@ -776,7 +815,7 @@ struct BloodSuspend : PassInfoMixin<BloodSuspend> {
           }
     if (Roots.empty()) {
       errs() << "blood-suspend: no export reaches a wait: plain call\n";
-      return PreservedAnalyses::all();
+      return Renamed || Counts ? PreservedAnalyses::none() : PreservedAnalyses::all();
     }
     if (Roots.size() > 1)
       report_fatal_error("blood-suspend: more than one waiting call under the exports");
@@ -786,7 +825,6 @@ struct BloodSuspend : PassInfoMixin<BloodSuspend> {
         report_fatal_error(Twine("blood-suspend: variadic ") + F->getName());
     }
 
-    Builder B(M);
     for (Function *F : Set)
       B.declare(F);
     for (Function *F : Set)
