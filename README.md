@@ -541,6 +541,16 @@ rejected missing_provider: layer `http.WorkerLane.FromPool` needs `http.WorkerHa
 Add `http.WorkerHandler` to that function's `needs`. A function that provides both the handler and
 the lane needs no change.
 
+**An app's own `WorkerLane` answers 501.** Vexxel runs a worker route's handler only through
+`http.WorkerLane.FromPool`. An app with a lane of its own that starts its server directly in `main`
+worked before this change. It now deploys with no warning and answers 501 `Not Implemented` on its
+worker routes. We tried two such apps:
+
+| The app's lane | On Blood alone | On Vexxel before | On Vexxel now |
+| --- | --- | --- | --- |
+| Passes each call on to `FromPool` | 201 | 201 | 501 |
+| Runs nothing itself | 503 | 201 | 501 |
+
 **These waits still hold a serving thread**, and with it every request waiting to go on there, of
 other apps too:
 
