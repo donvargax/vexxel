@@ -191,3 +191,9 @@ Feature: Native apps are built from their source and served by version
     Given a running server
     When a native app whose worker routes wait is deployed to "waits"
     Then "waits" counts 1000 sleeping workers before any of them finishes and answers them all
+
+  @ID-NATIVE-17 @only-binary @linux @native-compiler
+  Scenario: A one-line main that fails during setup deploys and fails on the first request
+    Given a running server
+    When a native app whose one-line main needs a missing file is deployed to "web"
+    Then "/web/ana" answers 503 with "the app's main ended without serving"

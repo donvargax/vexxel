@@ -2691,3 +2691,13 @@ pub fn audit_says(app: str, text: str) needs { Driver } fails { bdd.Failed } {
 pub fn guest_refused(guest: str, app: str, status: u64, rule: str) needs { Driver } fails { bdd.Failed } {
     refused_with(Driver.send(true, true, "/control/apps/$app/deploy", Driver.guest(guest)?)?, status, rule)?
 }
+
+/// @step a native app whose one-line main needs a missing file is deployed to {string}
+pub fn missing_setup_file(app: str) needs { Driver } fails { bdd.Failed } {
+    let main: str = r###"
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Host, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } { let _ = std.sys.Fs.read("absent}")?; provide { Web } { http.serve(3000)?; 0u8 } }
+"###
+    let source: Vec<u8> = native_source_with("one", "{ \"one\" }", main)
+    let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
+    bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
+}

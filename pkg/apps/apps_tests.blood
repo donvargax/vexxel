@@ -278,3 +278,25 @@ test "only a forked serving loop's refusal is explained" {
     assert forked_loop("${said}6:9\n", [SourceFile { path: "main.blood", text: text.clone() }]) is .None
     assert forked_loop("${said.replace("worker_violation", "linear_not_consumed")}3:9\n", [SourceFile { path: "main.blood", text: text.clone() }]) is .None
 }
+
+// The wrapper must contain precisely the body of main, for any of these layouts and literals.
+test "catching main failures preserves nested expressions and subsequent definitions" {
+    let literals: Vec<str> = [
+        r###""missing}""###,
+        r###"'}'"###,
+        r###"r#"missing"}"#"###,
+        r###""missing${after().replace("}", "")}""###,
+    ]
+    let suffix: str = "\nfn after() -> str {\n    \"helper\"\n}\n"
+    for gap in [" ", "\n", " // }\n"] {
+        for value in literals {
+            let body: str = "${gap}let _ = $value; provide { Web } { serve()?; 0u8 }$gap"
+            let source: str = "pub fn main() -> u8 fails { Error } {$body}$suffix"
+            let wrapped: str = with_failure_caught(source)
+            assert !wrapped.contains("fails { Error }")
+            assert wrapped.contains("try {$body")
+            assert wrapped.ends_with("}$suffix")
+            assert wrapped.split("catch").len() == 2
+        }
+    }
+}
