@@ -12,7 +12,7 @@
 
 ## Before public release
 
-Six requirements on native apps. They gate publication, not private merges.
+Seven requirements on native apps. They gate publication, not private merges.
 
 1. The server builds an existing native Blood web app from source and serves it inside the server
    process, with its HTTP handlers unchanged.
@@ -24,6 +24,8 @@ Six requirements on native apps. They gate publication, not private merges.
    nobody has tested those checks against attacks.
 6. A scenario on Vexxel shows a second request to the same native app answering while the first
    waits.
+7. A scenario on Vexxel shows a native app deployed from the live store, one definition changed and
+   tried privately, then published through the store, with the very next request showing the change.
 
 Until the scenario of point 6 passes, the README says a native app handles one request at a time
 and claims no overlap.
