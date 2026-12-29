@@ -305,7 +305,7 @@ version to go back to. [The command's example](#try-it) deploys two versions and
 `vexxeld --help` lists the options. It has two doors, each on its own address:
 
 - **Public** (`127.0.0.1:8080`): `GET /APP` and `GET /APP/PATH` run the app (a [native app](#native-apps)
-  takes any method). The reply carries
+  also accepts other methods). The reply carries
   `x-deployment`, the id of what served it. It is 500 when the app exits with an error, 503 when
   the server stops it (instructions, a fault), 429 when the app is over its limits and 404 when
   no app has the name.
@@ -430,7 +430,9 @@ runner busy waits too, with no limit on the number unless you start the server w
 ### Native apps
 
 **For a real app, use a native app.** Until after the first release, the public door gives a Wasm
-app only `GET` requests; a native app takes every method.
+app only `GET` requests. The public door forwards `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and
+`OPTIONS` to native apps. A `HEAD` response has no body. The server returns 501 for `PROPFIND`
+before the app runs.
 
 **Early work, on x86-64 Linux.** A server started with
 `--native DIR` also takes ordinary Blood programs: it builds them from source and runs them as
@@ -458,7 +460,7 @@ BLOOD_SRC=/path/to/blood STOCK=$HOME/.blood/toolchains/v0.0.25 sh native/build.s
 
 The app is a program whose `main` sets itself up and calls `http.serve`. It is not changed: the
 server's `http.serve` opens no port, and hands it the requests for `/APP/...` with that prefix
-removed, any method. What `main` set up lives until the version is replaced or the server stops.
+removed. What `main` set up lives until the version is replaced or the server stops.
 A second version and `vexxel rollback` work as for any app. A build takes some minutes; the
 running version keeps answering.
 
