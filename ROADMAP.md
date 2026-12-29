@@ -16,6 +16,9 @@ limits, are in the [README](README.md#native-apps).
     resizing, mappings and `aligned_alloc`, which the rig's hooks missed.
 
   Once we can measure CPU and memory use per app, chart both over time on each app’s dashboard.
+- **After release: take the worker handler where the pool runs.** A helper that provides only
+  `http.WorkerLane.FromPool` has to hold `http.WorkerHandler`, which Blood does not ask of it.
+  `WorkerPool.run` already does. Whether the server can take the handler there is not proven.
 - **More programs as they are.** Today a function that can wait used as a value holds a serving
   thread while it waits (seen in real apps that bind their own server), and a deploy refuses `ffi`
   and more than one program. Apps that listen themselves in other ways than the README lists, read

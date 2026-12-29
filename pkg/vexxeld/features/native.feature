@@ -154,3 +154,15 @@ Feature: Native apps are built from their source and served by version
     Given a running server
     When a native app whose worker and ordinary routes wait through one call is deployed to "mixed"
     Then the reply warns of "in `demo.web.napped` (main.blood)"
+
+  @ID-NATIVE-12 @only-binary @linux @native-compiler
+  Scenario: A helper that starts the server needs no more than it does in Blood
+    Given a running server
+    When a native app with a worker pool that calls "run" from a helper of its own is deployed to "pool-run"
+    And a native app with a worker pool that calls "run_on_signals" from a helper of its own is deployed to "pool-signals"
+    And a native app with no worker pool that calls "run" from a helper of its own is deployed to "alone-run"
+    And a native app with no worker pool that calls "run_on_signals" from a helper of its own is deployed to "alone-signals"
+    Then "/pool-run/work" answers 201 with "worked"
+    And "/pool-signals/work" answers 201 with "worked"
+    And "/alone-run/work" answers 200 with "inline"
+    And "/alone-signals/work" answers 200 with "inline"
