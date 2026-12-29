@@ -277,8 +277,12 @@ You need [mise](https://mise.jdx.dev) and [Blood](https://github.com/anomalyco/b
 
 ```sh
 mise trust && mise install
-mise run ci   # everything CI checks, for this system; `mise run pr` for a pull request's part
+mise run ci   # local checks and tests for this system
 ```
+
+By default `mise run pr` runs the checks and all fake tests locally. Pull requests can select
+a subset of the fake tests. Neither local task runs the separate `image` job described in
+[CI](#ci).
 
 ## The server
 
