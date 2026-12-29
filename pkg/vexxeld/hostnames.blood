@@ -1,0 +1,12 @@
+/// Hostnames, not built yet.
+namespace vexxeld
+
+@derive(std.Json)
+pub struct Authority { pub certificate: str, pub names: Vec<str> }
+
+pub layer Hosted(_site: Site, _domain: str): http.Exchange {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        http.Outcome.Reply(problem(404, "app.unknown", "no hostnames"))
+    }
+}

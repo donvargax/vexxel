@@ -1,0 +1,114 @@
+/// The steps of `features/hostnames.feature`, over the `Driver` of `steps_tests.blood`.
+namespace vexxeld
+
+priv fn hosted_answer(host: str, path: str, status: u64, text: str) needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.hosted(host, false, path, Vec.new<u8>())?
+    bdd.expect_eq("status of $host$path (${got.body})", got.status, status)?
+    bdd.expect_contains("body of $host$path", got.body, text)?
+}
+
+/// @step the hostname of {string} answers {string} with {int} {string}
+pub fn hostname_answers(app: str, path: str, status: u64, text: str) needs { Driver } fails { bdd.Failed } {
+    hosted_answer("$app.localhost", path, status, text)?
+}
+
+/// @step {string} answers over HTTPS with {int} {string}
+pub fn https_answers(url: str, status: u64, text: str) needs { Driver } fails { bdd.Failed } {
+    let rest: str = url.replace("https://", "")
+    let host: str = rest.split("/")[0].clone()
+    hosted_answer(host, rest[host.len()..rest.len()].clone(), status, text)?
+}
+
+/// Refused with the TLS handshake, or answered 404 where there is none.
+/// @step nothing is served at the hostname of {string}
+pub fn nothing_served(app: str) needs { Driver } fails { bdd.Failed } {
+    let got: Option<Answer> = try Driver.hosted("$app.localhost", false, "/", Vec.new<u8>())
+    if got is .Some(answer) { bdd.expect_eq("status at $app.localhost", answer.status, 404)? }
+}
+
+/// @step the hostname of {string} sends back a body of {int} bytes
+pub fn hostname_sends_back(app: str, size: u64) needs { Driver } fails { bdd.Failed } {
+    let body: Vec<u8> = Vec.with_capacity<u8>(size)
+    for i in 0..size { body.push((i % 251).to_u8()) }
+    let got: Answer = Driver.hosted("$app.localhost", true, "/echo", body)?
+    bdd.expect_eq("status of the echo", got.status, 200)?
+    bdd.expect_eq("the body came back as it was sent", got.raw == body, true)?
+}
+
+/// @step the reply names the hostname of {string}
+pub fn reply_names(app: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_contains("reply", Driver.kept("reply"), "\"https://$app.localhost")?
+}
+
+/// @step the reply says {string} has no hostname
+pub fn reply_names_none(app: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_contains("reply", Driver.kept("reply"), "$app cannot be a hostname")?
+}
+
+/// @step a running server for the domain {string}
+pub fn a_server_for(domain: str) needs { Driver } fails { bdd.Failed } { Driver.start_with(["--domain", domain.clone()])? }
+
+/// @step the authority names {string}
+pub fn authority_names(names: str) needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(true, false, "/control/authority", Vec.new<u8>())?
+    bdd.expect_eq("status (${got.body})", got.status, 200)?
+    try { bdd.expect_eq("names", std.text.join(std.json.decode<Authority>(got.body)?.names, ", "), names)? } catch {
+        bdd.Failed { msg } => { fail bdd.Failed { msg } },
+        std.json.Bad { .. } => { fail bdd.Failed { msg: "not an authority: ${got.body}" } },
+    }
+}
+
+/// @step a running server whose HTTPS port is taken
+pub fn a_server_without_its_port() needs { Driver, std.sys.Net } fails { bdd.Failed } {
+    try {
+        let (holder, handle) = http.BoundServer.bind(http.ServerConfig {})?
+        defer http.BoundServer.close(move holder)
+        defer handle.release()
+        let port: str = "${holder.port()}"
+        Driver.keep("taken", port)
+        // The next port is the holder's too, so only one the system picks is left.
+        Driver.start_with(["--https", "127.0.0.1:$port", "--https-fallback", port.clone()])?
+    } catch {
+        bdd.Failed { msg } => { fail bdd.Failed { msg } },
+        std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot take a port" } },
+    }
+}
+
+/// @step the hostnames are at another port, which the server printed
+pub fn at_another_port() needs { Driver } fails { bdd.Failed } {
+    let port: str = https_port_in(Driver.printed()?)?
+    if port.is_empty() || port == ":${Driver.kept("taken")}" { fail bdd.Failed { msg: "the hostnames are at the taken port" } }
+}
+
+priv const HOSTNAMES_CA: str = "hostnames/ca.pem"
+
+/// @step the server is restarted with the same authority
+pub fn same_authority() needs { Driver } fails { bdd.Failed } {
+    let before: str = Driver.data_text(HOSTNAMES_CA)?
+    Driver.restart()?
+    bdd.expect_eq("the authority", Driver.data_text(HOSTNAMES_CA)?, before)?
+}
+
+/// @step the server is restarted on the data folder an earlier version left
+pub fn restarted_from_before() needs { Driver } fails { bdd.Failed } {
+    Driver.keep("control", Driver.expected_fingerprint()?)
+    // An earlier version kept everything but this folder.
+    Driver.drop_data("hostnames")?
+    Driver.restart()?
+}
+
+/// @step the control door serves the certificate it had
+pub fn control_unchanged() needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("fingerprint", Driver.printed_fingerprint()?, Driver.kept("control"))?
+    let got: Answer = Driver.send(true, false, "/control/apps", Vec.new<u8>())?
+    bdd.expect_eq("status of the control door", got.status, 200)?
+}
+
+/// @step the hostnames have an authority of their own
+pub fn separate_authority() needs { Driver } fails { bdd.Failed } {
+    let old: str = Driver.data_text("tls/ca.pem")?
+    let new: str = Driver.data_text(HOSTNAMES_CA)?
+    if old == new { fail bdd.Failed { msg: "the hostnames use the control door's authority" } }
+    let got: Answer = Driver.send(true, false, "/control/authority", Vec.new<u8>())?
+    if got.body.contains(old.split("\n")[1]) { fail bdd.Failed { msg: "the server offers the old authority" } }
+}
