@@ -318,6 +318,13 @@ points it back at what it served before. An app's name is 1 to 64 of `a-z`, `0-9
 starting with `-`. A refused act answers `{"error": RULE, "message": ...}`. Each act is written
 to `DATA/apps/APP/audit.log`.
 
+**Which apps work under `/APP/`.** Use `/APP/` for APIs, relative links and apps configured for that
+prefix. Keep the trailing slash: `/APP` reaches the app too, with no redirect, and a browser then
+resolves relative links from the site's root. Root-relative assets, redirects and browser calls
+like `fetch("/todos")` leave the prefix. A reverse proxy can give one app its own hostname and
+prepend `/APP` on the way in. This works today but needs a rule per app. Rewriting HTML would miss
+JavaScript calls and redirects.
+
 ### What a hosted app can do
 
 An app is a Wasm module that the server interprets in its own process. Each request starts it
@@ -394,7 +401,7 @@ was written after the copy is then gone, so keep the file you replace.
 | `fuel` | 20,000,000 | Instructions one request may run, host calls included. |
 | `fuel_per_sec` | 100,000,000 | Instructions a second. A request let in may run its whole `fuel`; what it overspends is owed, and the app is refused until that is paid. |
 | `max_pages` | 64 | Memory, in 64 KiB pages. |
-| `slots` | none | Requests admitted at once, those still waiting their turn included. Unlimited for each app unless you set it; 0 refuses them all. A native app handles them one at a time. The server runs 4 requests at once in all, and a waiting request holds one of the 4, so without `slots` one app's requests can hold them all. |
+| `slots` | none | Requests admitted at once, those still waiting their turn included. Unlimited for each app unless you set it; 0 refuses them all. A native app handles them one at a time, except on [worker routes](#requests-that-wait). The server runs 4 requests at once in all, and a waiting request holds one of the 4 except there, so without `slots` one app's requests can hold them all. |
 | `kv_keys`, `kv_value`, `kv_key` | none | Keys in the store, bytes in a value, and bytes in a key. Unlimited unless you set them; `kv_keys` 0 takes no new key. |
 | `log_lines`, `log_bytes` | none | A Wasm request's log lines that are logged, and bytes of each; what is over is left out. Unlimited unless you set them; `log_lines` 0 logs none. |
 | `max_wasm`, `max_native_source` | none | Bytes in a module, and in a native app's packed source. Unlimited unless you set them. |
@@ -470,24 +477,15 @@ running version keeps answering.
   that never ends holds a shared serving thread, and four of those stop every app. A leak grows
   until the server restarts, and can take the server with it. Restarting the server is the remedy;
   it interrupts every app.
-- A native app handles one request at a time: a second request waits until the first is answered,
-  also while the first only waits on a database or an outgoing call. `slots` sets how many are
-  admitted, the waiting ones included. Requests and
-  replies have no size limit of their own. `max_native_source`, `slots` and `max_deployments`
-  apply.
+- **One request at a time, except on worker routes.** See
+  [requests that wait](#requests-that-wait). `slots` sets how many requests are admitted, the
+  waiting ones included. Requests and replies have no size limit of their own.
+  `max_native_source`, `slots` and `max_deployments` apply.
 - The Blood compiler refuses a source file over 16 MiB.
 - **Three ways of serving.** `http.serve`; `http.listen_on` with one direct `http.serve_on`; and
   `http.BoundServer.bind` with `run` or `run_on_signals`. None of them opens the port the app
   names. `listen_on` gives any listener the app opens, for HTTP or not, a loopback port of the
   system's choosing, so nothing reaches one of another protocol.
-  - Requests to an app run one after another, whatever its `max_conns` or worker count says. A
-    handler that calls its own app waits for itself.
-  - While the app's worker pool is active (`WorkerLane.FromPool`), a route planned for a worker is
-    submitted to that pool, and its `WorkerHandler` runs on one of the pool's threads. The serving
-    thread, one of the server's shared four, is held until the answer is ready and checks for it
-    every 1 ms, an interval set by Vexxel's native adapter. The pool therefore adds no overlap.
-  - With no pool (`WorkerLane.None`), such a route goes to the app's `Exchange.handle` on the
-    serving thread, as in Blood's own server.
   - With `serve_on` and `BoundServer`, `on_tick` and the `Ticker` never run, the app's own signal
     watcher and `ServerHandle.reload` are not looked at, and `serve_on`'s options do nothing.
   - With `BoundServer`, event streams and upgrades answer 501. A pulled body is collected whole,
@@ -508,12 +506,6 @@ running version keeps answering.
 - The app may be one standalone package or a local workspace with one program in it, deployed
   unchanged: its `grants` apply, its `toolchain` pin is ignored, and its `.Blood` packages are the
   ones Vexxel ships.
-- **A waiting app holds a thread.** A wait holds one of the four shared serving threads until it
-  ends, so other requests, of other apps too, can be slowed or, with all four held, stopped. Only
-  the wait for the next request, in any of the three ways of serving, frees its thread: a sleep or
-  an outgoing request holds it, also when called by name. Where a function that can wait is passed as a value and
-  called through it (`http.Client.Host` is one such use), the deploy succeeds and warns, naming
-  the function and where it is used, as `warning` with `--json`.
 - A `main` that fails ends the app's instance; what it failed with is not printed.
 - No third-party Git dependencies, and no `ffi` in the app's `package.blood`.
 - A `main` that fails to start shows at the first request, not at deploy.
@@ -521,6 +513,50 @@ running version keeps answering.
 - A replaced version's code stays loaded until the server restarts.
 
 What may improve these is in the [roadmap](ROADMAP.md).
+
+#### Requests that wait
+
+A native app answers a second request while its first one waits **only on worker routes**: a route
+added with a `.Worker` body plan, in an app that serves with `http.BoundServer` and has a worker
+pool. Vexxel runs the app's `WorkerHandler` for such a route on one of its own four serving
+threads, not on the pool's, and pauses it where it waits. The pool's `max_in_flight` counts those
+requests, as in Blood. Everything else is one request at a time: ordinary routes, the `Exchange`
+code of a worker route (its head check and `on_send`), and apps served with `http.serve` or
+`http.serve_on`.
+
+A worker route gives up its thread while it waits for a socket or another descriptor to be ready,
+in `std.tasks.sleep` (which a cancelled scope still ends early), in SQLite's wait for a locked
+database, and in a file sync (`fsync` or `fdatasync`), which a helper thread makes.
+
+**These waits still hold a serving thread**, and with it every request waiting to go on there, of
+other apps too:
+
+- A wait in a function that was passed as a value and called through it, closures included
+  (`http.Client.Host` is one such use). The deploy succeeds and warns, naming the function and
+  where it is used, as `warning` with `--json`.
+- A wait in code that runs one request at a time, listed above.
+- A call that blocks its own thread: `std.sys.Clock.sleep`, reading or writing a file, and waiting
+  for another task or thread, such as joining a task, receiving from a channel, or taking a lock
+  or a permit that one of the app's own threads holds.
+
+**Locks.** While a request waits with a `std.sync.Mutex` (also through `Shared.with_mutex`) or a
+`std.sync.Semaphore` permit held, or while it runs the work of a `std.sync.SingleFlight`, its app
+takes no other request and goes on with no other, even if the semaphore has permits to spare.
+Other apps carry on. A transaction left open across a wait is not covered: the app's next request
+can run its statements inside it.
+
+**Do not make a request on a worker route wait for another request to signal it.** Vexxel does not
+cover these waits of `std.sync`: a `Channel` (`recv`, or `send` to a full one), `Latch.wait`,
+`Barrier.wait`, a `WaitFlag` wait with no time limit, and `wait_any` on a channel. The loading
+cache of `pkg.cache`, where a second request for a key waits for the first one's load, is another.
+The waiting request blocks its serving thread. A request of the same app runs on that thread, so
+the one that would signal never goes on and neither is answered.
+
+What is known and what is not: we saw this with a semaphore and with a `SingleFlight`, before they
+were covered. The app stopped answering and the server ignored `SIGTERM`, so it had to be killed.
+The waits named above have not been tested; from the code we expect the same. We also expect other
+native apps on the same serving thread (one of four) to stop answering, which has not been tested
+either. A fix is planned, first after the release.
 
 ### Telemetry
 
@@ -586,6 +622,47 @@ browser's session can only read.
 - A deploy or a rollback waits for the app's running requests, and new ones wait for it, holding
   request threads. Another process writing to the file is not held out.
 - The server has been exercised on Linux; macOS and Windows have not been tried.
+
+## Apps tested on Vexxel
+
+We tried five community apps (Notes Server, Venna, Blood Hook, BlooDB and dag.blood) on
+28 December 2026 as [native apps](#native-apps), on pre-release builds on x86-64 Linux. Their source
+files went unchanged to the server's deploy endpoint, not through `vexxel deploy`, which picks a
+package's files itself. These are single trials of a few requests, not a promise that an app works.
+Blood's own samples are [covered below](#bloods-own-samples) and bundled under
+`examples/todobackend` and `examples/llm-gateway`.
+
+The five community apps are their authors' work, under their own licences, and are not part of this
+repository. We found no licence file in Notes Server or dag.blood. The script below fetches them,
+and Blood for its samples, at the commits tried. It runs none of their code. Give it a new folder
+outside your checkout.
+
+```sh
+sh testdata/fetch-tested-apps.sh ../tested-apps
+```
+
+| App, at the commit tried | What answered | What failed, and what it needs |
+| --- | --- | --- |
+| [Notes Server](https://github.com/vladpopa2007-png/notes-server/tree/1e08163eb269aba06d6d217ee4f7a655e50c59ed) | `GET /notes` gave an empty list, `POST /notes` created a note and the next `GET` showed it. | Nothing failed, and it needed no change. It keeps notes in memory only. |
+| [Venna](https://github.com/turdutra/venna/tree/a3516a6f17c2ac645ac5ac0b24278ce2d00e6ece) | Deployed. Once configured, `GET /health` answered 200. Nothing else was tried. | Without settings it answers 503. It needs `API_TOKEN` (24 characters or more) in the server's environment, which every native app there can read. We also set `DATA_DIR` there to a writable folder. |
+| [Blood Hook](https://github.com/juanbeniteza/blood-hook/tree/92dd06502ea1a49845ffebaf60457c36f74599bc) | Deployed. `POST /echo` answered 200 with the body's size. | The storage test failed. `POST /hook/test` and `GET /` answered 500 with `database is locked`. The cause is not known. |
+| [BlooDB](https://github.com/heishi1HUMANITY/bloodb/tree/2af5db0310d50916903f7f48c4e7ed429ef6fcbc) | Deployed. No request succeeded. | `GET /health` answered 503. The app prints its usage and ends because it wants a `serve` argument and Vexxel passes none. It needs a changed start; none was tried. |
+| [dag.blood](https://github.com/calionauta/dag.blood/tree/afe342cd64e7d3fc28d0f2ee70d2c66d8b3f458c) | Nothing. The deploy was refused on an earlier build, the only one tried. | It depends on a third-party Git package (datastar), which native builds do not support. It also serves with `serve_on_signals`, which Vexxel [does not host](#native-apps). |
+
+### Blood's own samples
+
+Both are MIT licensed, Copyright (c) 2026 Anomaly.
+
+- [TodoBackend](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46/bench/everyday/todobackend).
+  The unchanged app answered all eight API calls (list, create, read, update and delete) under
+  `/APP/todos`. Its JSON links still pointed at `http://127.0.0.1:3000`, and its page did not work
+  because its script asks for `/todos` without the app's name and gets 404. That led to our
+  adaptation of its paths and addresses in `examples/todobackend`. The results here are for the
+  original.
+- [LLM gateway](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46/examples/llm-gateway).
+  **This was only a probe of its handlers, with `main` replaced, outside the server.** The health
+  check answered 200, the two proxy routes returned what to forward, an unknown path 404 and a
+  wrong method 405. No upstream was contacted and nothing was streamed. It has not been deployed.
 
 ## Layout
 

@@ -81,33 +81,73 @@ priv fn kind_of(body: [u8]) -> str {
     if text is .Some(_) && std.bytes.find_byte(body, 0, body.len(), 0u8) == body.len() { "text/plain; charset=utf-8" } else { "application/octet-stream" }
 }
 
+/// A span that is closed after its request has been suspended.
+@derive(Copy)
+struct Open { ctx: std.log.SpanContext, parent: Option<std.log.SpanId>, start_ns: u64 }
+
+priv fn open_span(app: str, name: str) -> Option<Open> needs { std.Log } {
+    if !std.Log.enabled(.Info, app) { return .None }
+    let begun: Option<std.log.SpanOpen> = std.Log.begin_span(.Info, app, .None, name, [])
+    let .Some(open) = move begun else { return .None }
+    let (ctx, parent, start_ns) = open.into_parts()
+    .Some(Open { ctx, parent, start_ns })
+}
+
+priv fn close_span(span: Option<Open>, failed: bool, fields: [std.log.Field]) needs { std.Log } {
+    let .Some(o) = span else { return }
+    std.Log.end_span(std.log.SpanOpen.new(o.ctx, o.parent, o.start_ns), if failed { .Error } else { .Unset }, fields)
+}
+
+/// What a request's finish needs, kept while its app's call is suspended.
+pub struct Pending { app: str, id: str, path: str, started: u64, root: Option<Open>, run: Option<Open> }
+
+/// A request's answer, or its app's call left suspended on a lane.
+pub enum Step { Answered(http.Response), Waiting(Pending) }
+
+/// The lane a request is on and the number its answer comes under.
+@derive(Copy)
+pub struct On { pub lane: u64, pub ticket: u64 }
+
+priv enum Got { Response(http.Response), Suspended(str, u64) }
+
 /// What the server answers when a request cannot reach the guest, and what the guest said when it
-/// does. Counts the request for the app.
-priv fn run_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+/// does. Counts the request for the app. The app's gate is the caller's.
+priv fn run_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>, on: Option<On>, mut run: Option<Open>) -> Got needs { apps.Runner, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let limits: apps.Limits = apps.limits_of(site.limits, app)
     let verdict: apps.Verdict = apps.Meter.enter(app, limits, std.sys.Clock.now())
     if verdict != .In {
         let why: str = if verdict == .NoSlot { "no free request slot" } else { "instruction budget spent" }
         Stats.refused(app)
         std.Log.log(.Warn, app, "request refused: $why", [std.log.Field.Str("path", path.clone())])
-        return http.Response.text(429, "$why\n")
+        return Got.Response(http.Response.text(429, "$why\n"))
     }
     let used: u64 = 0
-    defer apps.Meter.leave(app, used)
+    let held: bool = false
+    defer { if !held { apps.Meter.leave(app, used) } }
     let started: u64 = std.sys.Clock.now()
-    // Held for the whole request, so that the code and the database it runs on stay the same.
-    apps.enter_app(app)
-    defer apps.Gate.leave(app)
     let id: str = apps.history_of(site.data, app)?.current()
     let module: Vec<u8> = apps.module_of(site.data, app, id)?
     if apps.hex(module) != id {
         std.Log.log(.Error, app, "the deployment does not match its name", [std.log.Field.Str("deployment", id[0..12].clone())])
-        return http.Response.text(503, "the deployment does not match its name\n")
+        return Got.Response(http.Response.text(503, "the deployment does not match its name\n"))
     }
     let bounds: apps.Bounds = apps.Bounds { app: app.clone(), deployment: id[0..12].clone(), limits, kv_dir: apps.kv_dir(site.data, app), data_file: apps.data_file(site.data, app) }
-    if apps.is_native(module) { return run_native(app, id, path, module, request, bounds, started) }
+    if apps.is_native(module) {
+        run = open_span(app, "app.run")
+        let turn: apps.Turn = match on {
+            .Some(at) => apps.Runner.begin(at.lane, at.ticket, module, request.view_of(), bounds),
+            .None => apps.Turn.Done(apps.Runner.answer(module, request.view_of(), bounds)),
+        }
+        return match turn {
+            .Done(got) => Got.Response(native_answer(app, id, path, got, run, started)),
+            .Parked => {
+                held = true
+                Got.Suspended(id.clone(), started)
+            },
+        }
+    }
     // A Wasm guest is given a path only, so it is only read from.
-    if !get { return problem(405, "method.not-allowed", "this app is only read with GET") }
+    if !get { return Got.Response(problem(405, "method.not-allowed", "this app is only read with GET")) }
     let span = std.Log.span_at(.Info, app, .None, "guest.run")
     let ran: apps.Ran = apps.Runner.run(module, path, bounds)
     used = ran.fuel
@@ -116,21 +156,19 @@ priv fn run_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>) ->
     Stats.request(app, failed, ran.fuel, std.sys.Clock.now() - started, ran.memory)
     if !ran.fault.is_empty() {
         std.Log.log(.Error, app, "stopped: ${ran.fault}", [std.log.Field.Str("path", path.clone())])
-        return http.Response.text(503, "${ran.fault}\n")
+        return Got.Response(http.Response.text(503, "${ran.fault}\n"))
     }
     // An empty or unusable type from the app leaves the one set before it.
-    http.Response.bytes(if ran.code == 0 { 200 } else { 500 }, ran.body.clone())
+    Got.Response(http.Response.bytes(if ran.code == 0 { 200 } else { 500 }, ran.body.clone())
         .with_header("content-type", kind_of(ran.body.view_of()))
         .with_header("content-type", ran.kind)
-        .with_header("x-deployment", id)
+        .with_header("x-deployment", id))
 }
 
 /// A native app's answer, with its own status and headers.
-priv fn run_native(app: str, id: str, path: str, module: Vec<u8>, request: Vec<u8>, bounds: apps.Bounds, started: u64) -> http.Response needs { apps.Runner, Stats, std.Log, std.sys.Clock } {
-    let span = std.Log.span_at(.Info, app, .None, "app.run")
-    let got: apps.Reply = apps.Runner.answer(module, request.view_of(), bounds)
+priv fn native_answer(app: str, id: str, path: str, got: apps.Reply, run: Option<Open>, started: u64) -> http.Response needs { Stats, std.Log, std.sys.Clock } {
     let failed: bool = !got.fault.is_empty()
-    span.end_with(if failed { .Error } else { .Unset }, [std.log.Field.Str("deployment", id[0..12].clone())])
+    close_span(run, failed, [std.log.Field.Str("deployment", id[0..12].clone())])
     Stats.request(app, failed, 0, std.sys.Clock.now() - started, 0)
     if failed {
         std.Log.log(.Error, app, "stopped: ${got.fault}", [std.log.Field.Str("path", path.clone())])
@@ -152,21 +190,74 @@ priv fn run_native(app: str, id: str, path: str, module: Vec<u8>, request: Vec<u
     res.with_header("x-deployment", id)
 }
 
-/// One public request inside its app's root span. A name that serves nothing leaves no trace.
-pub fn serve_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn closed_root(path: str, root: Option<Open>, move res: http.Response) -> http.Response needs { std.Log } {
+    close_span(root, res.status >= 500, [std.log.Field.Str("path", path.clone()), std.log.Field.Uint("http.response.status_code", res.status.to_u64())])
+    res
+}
+
+priv fn unreadable() -> http.Response { problem(503, "server.io", "the server could not read the app") }
+
+/// Whether `app` serves nothing, which leaves no trace; the answer then.
+pub fn no_app(site: Site, app: str) -> Option<http.Response> needs { std.sys.Fs } {
     try {
-        if apps.history_of(site.data, app)?.ids.is_empty() { return problem(404, "app.unknown", "no app named $app") }
-        let span = std.Log.span_at(.Info, app, .None, "GET /$app/$path")
-        let res: http.Response = try { run_app(site, app, path, get, request)? } catch {
-            std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => {
-                std.Log.log(.Error, app, "the server could not read the app", [])
-                problem(503, "server.io", "the server could not read the app")
-            },
-        }
-        span.end_with(if res.status >= 500 { .Error } else { .Unset }, [std.log.Field.Str("path", path.clone()), std.log.Field.Uint("http.response.status_code", res.status.to_u64())])
-        res
+        if apps.history_of(site.data, app)?.ids.is_empty() { return .Some(problem(404, "app.unknown", "no app named $app")) }
+        .None
     } catch {
-        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => problem(503, "server.io", "the server could not read the app"),
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => .Some(unreadable()),
+    }
+}
+
+/// Whether the app can take a request on its lane now.
+pub fn held_off(app: str, lane: u64) -> bool needs { apps.Runner } { apps.Runner.locked(app, lane) }
+
+/// The lane that is to run the app's request: `lane`, unless a native app's copy is another's.
+/// Asked inside the app's gate, so that what is deployed stays the same.
+pub fn lane_of(site: Site, app: str, lane: u64) -> u64 needs { apps.Runner, std.sys.Fs } {
+    try {
+        let id: str = apps.history_of(site.data, app)?.current()
+        if apps.deployed_native(site.data, app, id)? { apps.Runner.claim(app, lane) } else { lane }
+    } catch {
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => lane,
+    }
+}
+
+/// One public request inside its app's root span, its app's gate entered. The gate is left with the
+/// answer: here, or in `finished_app` when the app's call is suspended.
+pub fn started_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>, on: Option<On>) -> Step needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+    let root: Option<Open> = open_span(app, "GET /$app/$path")
+    let run: Option<Open> = .None
+    let got: Got = try { run_app(site, app, path, get, request, on, mut run)? } catch {
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => {
+            std.Log.log(.Error, app, "the server could not read the app", [])
+            Got.Response(unreadable())
+        },
+    }
+    match got {
+        .Response(res) => {
+            apps.Gate.leave(app)
+            Step.Answered(closed_root(path, root, move res))
+        },
+        .Suspended(id, started) => Step.Waiting(Pending { app: app.clone(), id: id.clone(), path: path.clone(), started, root, run }),
+    }
+}
+
+/// The answer of a request whose app's call was suspended and has ended.
+pub fn finished_app(held: Pending, got: apps.Reply) -> http.Response needs { apps.Gate, apps.Meter, Stats, std.Log, std.sys.Clock } {
+    let res: http.Response = native_answer(held.app, held.id, held.path, got, held.run, held.started)
+    apps.Meter.leave(held.app, 0)
+    apps.Gate.leave(held.app)
+    closed_root(held.path, held.root, move res)
+}
+
+/// One public request, answered before it returns. A name that serves nothing leaves no trace.
+pub fn serve_app(site: Site, app: str, path: str, get: bool, request: Vec<u8>) -> http.Response needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+    if no_app(site, app) is .Some(res) { return res.clone() }
+    // Pending for the whole request, so that the code and the database it runs on stay the same.
+    apps.enter_app(app)
+    match started_app(site, app, path, get, request, .None) {
+        .Answered(res) => res.clone(),
+        // Only a lane leaves a call suspended.
+        .Waiting(_) => unreadable(),
     }
 }
 
@@ -301,7 +392,7 @@ pub layer TryLane(site: Site): http.WorkerHandler needs { Source, apps.Runner, a
 
 /// The request as a native app is given it: its own path without the app's name, the headers, and
 /// the whole body under its length.
-priv fn forwarded(req: http.Request, app: str) -> Vec<u8> {
+pub fn forwarded(req: http.Request, app: str) -> Vec<u8> {
     let rx: [u8] = req.rx.view_of()
     let out: str = ""
     let at: u64 = 0
@@ -340,13 +431,6 @@ priv fn app_request(site: Site, mut req: http.Request) -> http.Response needs { 
     let app: str = req.param(0) ?? ""
     let path: str = req.param(1) ?? ""
     serve_app(site, app, path, req.head.method is http.Method.Get, forwarded(req, app))
-}
-
-/// Public requests on a worker thread.
-pub layer Workers(site: Site): http.WorkerHandler needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
-    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        http.Outcome.Reply(app_request(site, mut req))
-    }
 }
 
 pub layer Public(site: Site): http.Exchange needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {

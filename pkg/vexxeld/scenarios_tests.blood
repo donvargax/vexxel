@@ -1539,6 +1539,106 @@ test "ID-NATIVE-08 The native compiler builds a wait through a function value an
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
+fn sc_id_native_09(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/native.feature:123: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/native.feature:124: \"hello\" is deployed to \"alpha\""
+    deployed_to("hello", "alpha")?
+    bdd_at = "pkg/vexxeld/features/native.feature:125: a native app whose worker routes wait is deployed to \"waits\""
+    native_waiting("waits")?
+    bdd_at = "pkg/vexxeld/features/native.feature:126: \"waits\" answers a second request while the first waits for a byte it holds"
+    answers_during_socket_wait("waits")?
+    bdd_at = "pkg/vexxeld/features/native.feature:127: \"waits\" answers a second request while the first sleeps its whole time"
+    answers_during_sleep("waits")?
+    bdd_at = "pkg/vexxeld/features/native.feature:128: \"waits\" ends a sleep with Cancelled, once, when its scope is cancelled"
+    cancels_in_scope("waits")?
+    bdd_at = "pkg/vexxeld/features/native.feature:129: \"waits\" ends a sleep with Cancelled, once, when a parent scope is cancelled"
+    cancels_in_parent("waits")?
+    bdd_at = "pkg/vexxeld/features/native.feature:130: \"waits\" flushes a file both ways and is told when a flush fails"
+    flushes("waits")?
+    bdd_at = "pkg/vexxeld/features/native.feature:131: \"waits\" takes no request of its own while one waits holding a mutex, and \"alpha\" still answers"
+    mutex_holds_app("waits", "alpha")?
+    bdd_at = "pkg/vexxeld/features/native.feature:132: \"waits\" keeps an ordinary route's requests one at a time"
+    ordinary_is_serial("waits")?
+    bdd_at = "pkg/vexxeld/features/native.feature:133: \"waits\" answers a request wanting a held permit after its holder, and \"alpha\" still answers"
+    permit_holds_app("waits", "alpha")?
+    bdd_at = "pkg/vexxeld/features/native.feature:134: \"waits\" was started once for all of these"
+    started_once("waits")?
+    bdd_at = "pkg/vexxeld/features/native.feature:135: the server stops when asked, while a request of \"waits\" holds a permit"
+    stops_while_held("waits")?
+}
+
+@tag("id-native-09", "only-binary", "linux", "native-compiler", "binary")
+test "ID-NATIVE-09 A worker route answers another request while one waits [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_native_09(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_native_10(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/native.feature:139: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/native.feature:140: \"hello\" is deployed to \"alpha\""
+    deployed_to("hello", "alpha")?
+    bdd_at = "pkg/vexxeld/features/native.feature:141: a native app whose worker routes wait is deployed to \"waits\""
+    native_waiting("waits")?
+    bdd_at = "pkg/vexxeld/features/native.feature:142: \"waits\" answers two requests for one key in turn, and \"alpha\" still answers"
+    flight_holds_app("waits", "alpha")?
+    bdd_at = "pkg/vexxeld/features/native.feature:143: the server stops when asked, while a request of \"waits\" leads a flight"
+    stops_while_leading("waits")?
+}
+
+@tag("id-native-10", "only-binary", "linux", "native-compiler", "binary")
+test "ID-NATIVE-10 Two requests for one key of a single flight both answer [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_native_10(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
 fn sc_id_serve_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/vexxeld/features/serve.feature:5: a running server"
     a_server()?

@@ -1,7 +1,14 @@
-/// Where native libraries run: in this process, on whichever serving thread the request is on.
+/// Where native libraries run: in this process, on the server's serving threads, its "lanes".
 /// A library's first request enters its `main`, which does the app's set-up and stops inside
-/// `http.serve`, waiting. Each request is written into that wait's mailbox and the call is entered
-/// again until the reply is there. One request at a time per app; different apps run at once.
+/// `http.serve`, waiting. Each request is written into that wait's mailbox, and the serving loop
+/// hands it to a call of its own that it does not await. That call suspends where it would wait,
+/// and the loop takes the app's next request. So one app answers while it waits.
+///
+/// A running app belongs to one lane, which alone enters it: from the request that starts it until
+/// the server ends. A lane's `wait` sleeps on its own wake descriptor and on what every suspended
+/// call of its apps waits for: descriptors, a time, a cancelled scope or a file sync, which a
+/// helper thread makes. Each request has a record the server maps (see the shim), with its own
+/// region arena, kept for the next request once it ends.
 ///
 /// `shim.so` (`native/shim`) keeps a waiting call's state in a block this server maps, and a
 /// thread's current block is its pthread value.
@@ -15,12 +22,13 @@
 ///
 /// An app's calls run on a stack of the app's own. A segfault in the app's code, or past the end
 /// of that stack, ends the call there (`shim.so`'s handler) and retires the instance: it is never
-/// entered again. The app answers 503 while it waits, then the next request starts a fresh copy
-/// of the same version, its library loaded again under another name so nothing is shared with the
-/// one that crashed. The waits are 10, 20, 40, 80, 160 and then 300 seconds, from the start again
-/// after an instance has run for 10 minutes. A deploy or a rollback waits for nothing. This does
-/// not undo what the app wrote before the fault, free a lock it held or catch a fault on a thread
-/// the app started itself.
+/// entered again, and its suspended calls are answered 503 without being run. The app answers 503
+/// while it waits, then the next request starts a fresh copy of the same version, its library
+/// loaded again under another name so nothing is shared with the one that crashed. The waits are
+/// 10, 20, 40, 80, 160 and then 300 seconds, from the start again after an instance has run for 10
+/// minutes. A deploy or a rollback waits for the app's running calls. This does not undo what the
+/// app wrote before the fault, free a lock it held or catch a fault on a thread the app started
+/// itself.
 namespace apps
 
 pub shareable extern service Native {
@@ -39,6 +47,17 @@ pub shareable extern service Native {
     fn pthread_getattr_np(thread: u64, attr: u64) -> i32 = "pthread_getattr_np";
     fn pthread_attr_getstacksize(attr: u64, size: u64) -> i32 = "pthread_attr_getstacksize";
     fn pthread_attr_destroy(attr: u64) -> i32 = "pthread_attr_destroy";
+    fn munmap(addr: u64, len: u64) -> i32 = "munmap";
+    fn eventfd(start: u32, flags: i32) -> i32 = "eventfd";
+    fn ppoll(fds: u64, nfds: u64, limit: u64, mask: u64) -> i32 = "ppoll";
+    fn read(fd: i32, into: u64, len: u64) -> i64 = "read";
+    fn write(fd: i32, from: u64, len: u64) -> i64 = "write";
+    fn close(fd: i32) -> i32 = "close";
+    fn fsync(fd: i32) -> i32 = "fsync";
+    fn fdatasync(fd: i32) -> i32 = "fdatasync";
+    fn errno() -> u64 = "__errno_location";
+    fn clock_gettime(id: i32, time: u64) -> i32 = "clock_gettime";
+    fn free(at: u64) = "free";
     /// Out of a mapped page, and into one: the only two ways its bytes are touched.
     fn copy_out(@ptr mut to: [u8], from: u64, len: u64) -> u64 = "memcpy";
     fn copy_in(to: u64, @ptr from: [u8], len: u64) -> u64 = "memmove";
@@ -50,14 +69,50 @@ pub shareable extern service Native {
 priv const KEY_AT: u64 = 0x500000000000u64
 priv const BLOCK_BYTES: u64 = 65536
 priv const REQUEST_AT: u64 = 32
-priv const REPLY_AT: u64 = 65568
-/// The most of a request, and of a reply, that the mailbox holds at once; longer ones go in
-/// pieces.
+/// The most of a request that the mailbox holds at once; a longer one goes in pieces.
 priv const PIECE: u64 = 65536
-/// The server's word in the mailbox: more pieces follow, send the reply's next one, stop.
+/// The server's word in the mailbox: more pieces follow, stop.
 priv const MORE: u64 = 1u64 << 63
-priv const NEXT: u64 = 1u64 << 62
 priv const STOP: u64 = 1u64 << 61
+
+/// The serving threads that run apps.
+pub const LANES: u64 = 4
+/// Helper threads that make apps' file syncs. More syncs than these queue behind them.
+pub const HELPERS: u64 = 4
+
+/// Where the shim counts cancelled scopes and finds the lanes' wake descriptors.
+priv const CANCELLED_AT: u64 = KEY_AT + 512
+priv const WAKES_AT: u64 = KEY_AT + 520
+
+/// A request's record (see the shim): its mapping's size and what the server reads of it.
+priv const CALL_BYTES: u64 = 4096
+priv const WAIT_FDS: u64 = 1
+priv const WAIT_TIME: u64 = 2
+priv const WAIT_SYNC: u64 = 3
+priv const WAIT_SYNCED: u64 = 4
+
+/// A request that is suspended, and who it is for.
+struct Parked {
+    folder: str,
+    call: u64,
+    ticket: u64,
+    /// Its file sync is with a helper.
+    sent: bool,
+}
+
+/// What a lane keeps between turns.
+struct Lane {
+    wake: i32,
+    parked: Vec<Parked>,
+    /// Answers that are ready without a turn: the calls of an app that crashed.
+    ready: Vec<Ready>,
+    /// The cancellations seen.
+    cancelled: u64,
+}
+
+/// One file sync to make.
+@derive(Copy)
+struct Flush { call: u64, lane: u64 }
 
 /// One app: the version it runs, and its waiting call.
 struct Hosted {
@@ -67,7 +122,6 @@ struct Hosted {
     start: u64,
     trap: u64,
     running: bool,
-    busy: bool,
     /// Where the fault handler and this server leave each other's state (see the shim).
     record: u64,
     stack: u64,
@@ -80,6 +134,8 @@ struct Hosted {
     since_ns: u64,
     /// The libraries whose instance crashed.
     crashed: Vec<str>,
+    /// Records of ended requests, each with its arena.
+    spare: Vec<u64>,
 }
 
 /// Loads the shim and makes the key; why not, when it could not.
@@ -124,45 +180,76 @@ priv fn put_bytes(at: u64, bytes: [u8]) needs { Native } {
     if bytes.len() > 0 { let _ = Native.copy_in(at, bytes, bytes.len()) }
 }
 
+/// `CLOCK_MONOTONIC`, as the shim tells a request's deadline, read into `at`.
+priv fn now_at(at: u64) -> u64 needs { Native } {
+    let _ = Native.clock_gettime(1, at)
+    word_at(at) * 1000000000 + word_at(at + 8)
+}
+
 priv fn put_at(at: u64, value: u64) needs { Native } {
     let bytes: Vec<u8> = []
     for i in 0u64..8 { bytes.push(((value >> (8 * i)) & 255).to_u8()) }
     put_bytes(at, bytes.view_of())
 }
 
-/// Takes the app for this thread, waiting while another request has it. An app's `slots` bound
-/// how many serving threads can wait here.
-priv fn take(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, folder: str) -> Hosted needs { std.sys.Clock } {
-    loop {
-        let got: Option<Hosted> = std.sync.Shared.with_mutex<Vec<Hosted>, Option<Hosted>>(all, |mut apps: Vec<Hosted>| -> Option<Hosted> {
-            for i in 0u64..apps.len() {
-                if apps[i].folder == folder {
-                    if apps[i].busy { return .None }
-                    apps[i].busy = true
-                    return .Some(hosted_copy(apps[i]))
-                }
-            }
-            apps.push(Hosted { folder: folder.clone(), library: "", block: 0, start: 0, trap: 0, running: false, busy: true, record: 0, stack: 0, stack_bytes: 0, dead: false, crashes: 0, wake_ns: 0, since_ns: 0, crashed: Vec.new<str>() })
-            .Some(hosted_copy(apps[apps.len() - 1]))
-        })
-        if got is .Some(app) { return app }
-        std.sys.Clock.sleep(std.time.millis(1))
-    }
+/// The app's entry, made when it is new. Only its lane takes it, so nothing else changes it
+/// between this and `give_back`.
+priv fn take(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, folder: str) -> Hosted {
+    std.sync.Shared.with_mutex<Vec<Hosted>, Hosted>(all, |mut apps: Vec<Hosted>| -> Hosted {
+        for i in 0u64..apps.len() {
+            if apps[i].folder == folder { return hosted_copy(apps[i]) }
+        }
+        apps.push(Hosted { folder: folder.clone(), library: "", block: 0, start: 0, trap: 0, running: false, record: 0, stack: 0, stack_bytes: 0, dead: false, crashes: 0, wake_ns: 0, since_ns: 0, crashed: Vec.new<str>(), spare: Vec.new<u64>() })
+        hosted_copy(apps[apps.len() - 1])
+    })
 }
 
 priv fn hosted_copy(a: Hosted) -> Hosted {
-    Hosted { folder: a.folder.clone(), library: a.library.clone(), block: a.block, start: a.start, trap: a.trap, running: a.running, busy: a.busy, record: a.record, stack: a.stack, stack_bytes: a.stack_bytes, dead: a.dead, crashes: a.crashes, wake_ns: a.wake_ns, since_ns: a.since_ns, crashed: a.crashed.clone() }
+    Hosted { folder: a.folder.clone(), library: a.library.clone(), block: a.block, start: a.start, trap: a.trap, running: a.running, record: a.record, stack: a.stack, stack_bytes: a.stack_bytes, dead: a.dead, crashes: a.crashes, wake_ns: a.wake_ns, since_ns: a.since_ns, crashed: a.crashed.clone(), spare: a.spare.clone() }
 }
 
 priv fn give_back(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, app: Hosted) {
     std.sync.Shared.with_mutex<Vec<Hosted>, ()>(all, |mut apps: Vec<Hosted>| {
         for i in 0u64..apps.len() {
-            if apps[i].folder == app.folder {
-                apps[i] = hosted_copy(app)
-                apps[i].busy = false
-            }
+            if apps[i].folder == app.folder { apps[i] = hosted_copy(app) }
         }
     })
+}
+
+/// A record for a new request: one of the app's spare ones, or a new one; 0 with no memory.
+priv fn record_for(mut app: Hosted) -> u64 needs { Native } {
+    let call: u64 = app.spare.pop() ?? 0
+    if call == 0 { call = mapped(CALL_BYTES) }
+    if call != 0 {
+        for i in 0u64..12 { put_at(call + 8 * i, 0) }
+        // The chain of locks it holds starts empty.
+        put_at(call + 144, 0)
+        // It holds no permit and leads no flight.
+        put_at(call + 152, 0)
+        put_at(call + 160, 0)
+    }
+    call
+}
+
+/// The reply the request left in its record, which is freed with it.
+priv fn reply_in(call: u64) -> Reply needs { Native } {
+    let at: u64 = word_at(call + 80)
+    if at == 0 { return no_reply("the app gave no reply") }
+    let answer: Reply = reply_of(bytes_at(at, word_at(call + 88)))
+    Native.free(at)
+    put_at(call + 80, 0)
+    answer
+}
+
+/// Gives the records' arenas back: the instance that used them is over and did not crash.
+priv fn drop_spares(mut app: Hosted) needs { Native } {
+    for call in app.spare {
+        let base: u64 = word_at(call + 96)
+        // The block's mapped length is in the 64 bytes before it (`std.rt.arena_adopt`).
+        if base != 0 { let _ = Native.munmap(base - 64, word_at(base - 64)) }
+        let _ = Native.munmap(call, CALL_BYTES)
+    }
+    app.spare.clear()
 }
 
 /// The mailbox of a call that waits in `serve`; 0 for one that does not.
@@ -206,6 +293,8 @@ priv fn run(mut app: Hosted) -> bool needs { Native, std.sys.Clock } {
     app.dead = true
     app.running = false
     app.crashed.push(app.library.clone())
+    // Its records hold a damaged instance's arenas: they are left as they are.
+    app.spare.clear()
     false
 }
 
@@ -228,6 +317,7 @@ priv fn stop(mut app: Hosted) needs { Native, std.sys.Clock } {
         loop {
             if !run(mut app) || Native.code(app.trap) != 0 || word_at(app.block) == 0 { break }
         }
+        drop_spares(mut app)
         // A `main` that trapped while it ended, as one serving inside a task scope does when this
         // thread is not the one that entered the scope, leaves that thread pointing into its
         // stack. The stack stays as it is for good, and the next instance gets another.
@@ -376,28 +466,31 @@ priv fn started(starting: std.sync.Shared<std.sync.Mutex<bool>>, mut app: Hosted
     why
 }
 
-/// Hands `serve` the request, piece by piece, and takes back its reply the same way; why it could
-/// not.
-priv fn exchange(mut app: Hosted, request: [u8]) -> Result<Vec<u8>, str> needs { Native, std.sys.Clock } {
+/// Hands `serve` the request, piece by piece, and runs its call until it first waits or ends; why
+/// it could not.
+priv fn hand(mut app: Hosted, call: u64, request: [u8]) -> Option<str> needs { Native, std.sys.Clock } {
     let mail: u64 = mailbox(app)
+    put_at(app.block + 80, call)
     let at: u64 = 0
     loop {
         let n: u64 = std.num.min<u64>(request.len() - at, PIECE)
         put_bytes(mail + REQUEST_AT, request[at..at + n])
         at += n
         put_at(mail + 16, if at < request.len() { n | MORE } else { n })
-        if enter(mut app) is .Some(why) { return .Err(why) }
+        if enter(mut app) is .Some(why) { return .Some(why) }
         if at == request.len() { break }
     }
-    let out: Vec<u8> = []
-    loop {
-        let word: u64 = word_at(mail + 24)
-        let piece: Vec<u8> = bytes_at(mail + REPLY_AT, word & (MORE - 1))
-        for i in 0u64..piece.len() { out.push(piece[i]) }
-        if (word & MORE) == 0 { return .Ok(out) }
-        put_at(mail + 16, NEXT)
-        if enter(mut app) is .Some(why) { return .Err(why) }
-    }
+    put_at(app.block + 80, 0)
+    .None
+}
+
+/// Runs a suspended call until it waits again or ends; why it could not.
+priv fn resume(mut app: Hosted, call: u64) -> Option<str> needs { Native, std.sys.Clock } {
+    put_at(app.block + 88, call)
+    if !run(mut app) { return .Some("the app crashed") }
+    if Native.code(app.trap) != 0 { return .Some("the app's code trapped") }
+    if word_at(app.block) == 0 { return .Some("the app's main ended") }
+    .None
 }
 
 /// The status line, the header lines and the body `serve` wrote.
@@ -423,34 +516,361 @@ priv fn reply_of(bytes: Vec<u8>) -> Reply {
     Reply { status, head, body, fault: "" }
 }
 
+/// Ends every suspended call of an app that cannot go on, with why.
+priv fn fail_parked(mut lane: Lane, folder: str, why: str) {
+    let kept: Vec<Parked> = Vec.new<Parked>()
+    for p in lane.parked {
+        if p.folder == folder {
+            lane.ready.push(Ready { ticket: p.ticket, reply: no_reply(why) })
+        } else {
+            kept.push(Parked { folder: p.folder.clone(), call: p.call, ticket: p.ticket, sent: p.sent })
+        }
+    }
+    lane.parked = kept
+}
+
+/// One request for the app, on its lane: started if it is not running, and run to its first wait.
+priv fn begun(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, starting: std.sync.Shared<std.sync.Mutex<bool>>, mut lane: Lane, ticket: u64, library: str, folder: str, request: [u8]) -> Turn needs { Native, std.sys.Clock, std.sys.Fs } {
+    let app: Hosted = take(all, folder)
+    let why: Option<str> = match ready(mut app, library) {
+        .Some(why) => .Some(why),
+        .None => if app.running { .None } else { started(starting, mut app) },
+    }
+    if why is .Some(said) {
+        app.running = false
+        fail_parked(mut lane, folder, said)
+        give_back(all, app)
+        return Turn.Done(no_reply(said))
+    }
+    let call: u64 = record_for(mut app)
+    if call == 0 {
+        give_back(all, app)
+        return Turn.Done(no_reply("the server has no memory for the request"))
+    }
+    let turn: Turn = match hand(mut app, call, request) {
+        .Some(said) => {
+            // The next request starts the app again.
+            app.running = false
+            fail_parked(mut lane, folder, said)
+            Turn.Done(no_reply(said))
+        },
+        .None => if word_at(call) != 0 {
+            lane.parked.push(Parked { folder: folder.clone(), call, ticket, sent: false })
+            Turn.Parked
+        } else {
+            let answer: Reply = reply_in(call)
+            app.spare.push(call)
+            Turn.Done(answer)
+        },
+    }
+    give_back(all, app)
+    turn
+}
+
+/// Sleeps until the lane is woken or a suspended call of its can go on, and runs those that can.
+/// `flush` takes a file sync that is to be made.
+/// Whether the call at `call`, suspended, holds a mutex or a semaphore permit, or leads a single
+/// flight. Its record's offset
+/// 144 heads Blood's chain of the locks it holds, each node the next one and, at 32, a word that
+/// only the locks of a semaphore or a single flight set. The shim keeps at 152 how many semaphores
+/// it holds permits of or flights it leads, and marks 160 if they were ever too many to keep.
+priv fn holds_lock(call: u64) -> bool needs { Native } {
+    if word_at(call + 152) != 0 || word_at(call + 160) != 0 { return true }
+    let node: u64 = word_at(call + 144)
+    while node != 0 {
+        if word_at(node + 32) == 0 { return true }
+        node = word_at(node)
+    }
+    false
+}
+
+/// Whether a suspended call of the app in `folder`, other than `call`, holds a mutex,
+/// a permit or a flight.
+priv fn held_by_another(lane: Lane, folder: str, call: u64) -> bool needs { Native } {
+    for p in lane.parked {
+        if p.call != call && p.folder == folder && holds_lock(p.call) { return true }
+    }
+    false
+}
+
+priv fn turned(all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>>, mut lane: Lane, work: u64, block: bool, flush: |u64| -> ()) -> Vec<Ready> needs { Native, std.sys.Clock } {
+    // The lane's own pages: its descriptors, then a time and a `timespec`.
+    let time: u64 = work
+    let limit: u64 = work + 16
+    let fds: u64 = work + 64
+    let room: u64 = 65536 / 8 - 16
+    let slots: Vec<(u64, u64)> = []
+    put_at(fds, (lane.wake.to_u64() & 4294967295) | (1u64 << 32))
+    let n: u64 = 1
+    let due: u64 = std.u64.MAX
+    let at_once: bool = !block || !lane.ready.is_empty()
+    for i in 0u64..lane.parked.len() {
+        let call: u64 = lane.parked[i].call
+        let kind: u64 = word_at(call + 8)
+        let first: u64 = n
+        // While a call of its app holds a mutex, a permit or a flight, only that one is watched and resumed.
+        if held_by_another(lane, lane.parked[i].folder, call) {
+            if kind == WAIT_SYNC && !lane.parked[i].sent {
+                lane.parked[i].sent = true
+                flush(call)
+            }
+            slots.push((first, first))
+            continue
+        }
+        if kind == WAIT_FDS {
+            let from: u64 = word_at(call + 16)
+            let count: u64 = word_at(call + 24)
+            // A wait on more descriptors than there is room for is looked at without sleeping.
+            if count <= room - n {
+                for k in 0u64..count { put_at(fds + 8 * (n + k), word_at(from + 8 * k)) }
+                n += count
+            } else {
+                at_once = true
+            }
+        }
+        if kind == WAIT_FDS || kind == WAIT_TIME { due = std.num.min<u64>(due, word_at(call + 32)) }
+        if kind == WAIT_SYNC && !lane.parked[i].sent {
+            lane.parked[i].sent = true
+            flush(call)
+        }
+        if kind == WAIT_SYNCED { at_once = true }
+        slots.push((first, n))
+    }
+    let now: u64 = now_at(time)
+    let left: u64 = if at_once { 0 } else if due <= now { 0 } else { due - now }
+    let forever: bool = !at_once && due == std.u64.MAX
+    put_at(limit, left / 1000000000)
+    put_at(limit + 8, left % 1000000000)
+    let _ = Native.ppoll(fds, n, if forever { 0 } else { limit }, 0)
+    let _ = Native.read(lane.wake, time, 8)
+    // The counter is in the shim's page, which is there whenever a call is suspended.
+    let cancels: u64 = if slots.is_empty() { lane.cancelled } else { word_at(CANCELLED_AT) }
+    let cancelled: bool = cancels != lane.cancelled
+    lane.cancelled = cancels
+    let after: u64 = now_at(time)
+    // Which can go on, told before any is run: running one changes the list.
+    let go: Vec<(u64, str)> = []
+    for i in 0u64..slots.len() {
+        let call: u64 = lane.parked[i].call
+        let kind: u64 = word_at(call + 8)
+        let can: bool = false
+        if held_by_another(lane, lane.parked[i].folder, call) {
+            can = false
+        } else if kind == WAIT_FDS {
+            let (first, end) = slots[i]
+            for k in first..end {
+                if (word_at(fds + 8 * k) >> 48) != 0 { can = true }
+            }
+            if first == end || word_at(call + 32) <= after { can = true }
+        } else if kind == WAIT_TIME {
+            can = cancelled || word_at(call + 32) <= after
+        } else if kind == WAIT_SYNCED {
+            can = true
+        }
+        if can { go.push((call, lane.parked[i].folder.clone())) }
+    }
+    let done: Vec<Ready> = []
+    for r in lane.ready { done.push(Ready { ticket: r.ticket, reply: reply_copy(r.reply) }) }
+    lane.ready.clear()
+    for (call, folder) in go {
+        // One run before it may have ended its app.
+        let found: u64 = std.u64.MAX
+        for i in 0u64..lane.parked.len() {
+            if lane.parked[i].call == call { found = i }
+        }
+        if found == std.u64.MAX { continue }
+        // One run before it may have taken a mutex and been suspended.
+        if held_by_another(lane, folder, call) { continue }
+        let ticket: u64 = lane.parked[found].ticket
+        lane.parked[found].sent = false
+        let app: Hosted = take(all, folder)
+        let _ = Native.pthread_setspecific((word_at(KEY_AT) & 4294967295).to_u32(), app.block)
+        match resume(mut app, call) {
+            .Some(why) => {
+                app.running = false
+                fail_parked(mut lane, folder, why)
+            },
+            .None => if word_at(call) == 0 {
+                done.push(Ready { ticket, reply: reply_in(call) })
+                app.spare.push(call)
+                let kept: Vec<Parked> = Vec.new<Parked>()
+                for p in lane.parked {
+                    if p.call != call { kept.push(Parked { folder: p.folder.clone(), call: p.call, ticket: p.ticket, sent: p.sent }) }
+                }
+                lane.parked = kept
+            },
+        }
+        give_back(all, app)
+    }
+    for r in lane.ready { done.push(Ready { ticket: r.ticket, reply: reply_copy(r.reply) }) }
+    lane.ready.clear()
+    done
+}
+
+priv fn reply_copy(r: Reply) -> Reply { Reply { status: r.status, head: r.head.clone(), body: r.body.clone(), fault: r.fault.clone() } }
+
+/// Makes the file sync a request's record asks for, and leaves what it returned there.
+priv fn synced(call: u64) needs { Native } {
+    let fd: i32 = word_at(call + 40).to_i32()
+    let done: i32 = if word_at(call + 48) != 0 { Native.fdatasync(fd) } else { Native.fsync(fd) }
+    let error: u64 = if done == 0 { 0 } else { word_at(Native.errno()) & 4294967295 }
+    let _ = Native.close(fd)
+    put_at(call + 56, if done == 0 { 0u64 } else { 1u64 })
+    put_at(call + 64, error)
+    put_at(call + 8, WAIT_SYNCED)
+}
+
+priv fn signal(wake: i32) needs { Native } {
+    let one: u64 = mapped(4096)
+    if one == 0 { return }
+    put_at(one, 1)
+    let _ = Native.write(wake, one, 8)
+    let _ = Native.munmap(one, 4096)
+}
+
+/// A lane's state, and the pages its `wait` works in.
+@derive(Copy)
+struct LaneAt { wake: i32, work: u64 }
+
 /// Runs libraries in this process.
 pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock, std.sys.Fs } {
     let all: std.sync.Shared<std.sync.Mutex<Vec<Hosted>>> = std.sync.Shared.new_mutex<Vec<Hosted>>(Vec.new<Hosted>())
     /// Held while a `main` sets up, when the process works in that app's folder.
     let starting: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(false)
+    /// Which lane has each app.
+    let owners: std.sync.Shared<std.sync.Mutex<Map<str, u64>>> = std.sync.Shared.new_mutex<Map<str, u64>>(Map.new<str, u64>())
+    /// Each lane's own state; only its thread takes it out.
+    let lanes: std.sync.Shared<std.sync.Mutex<Map<u64, Lane>>> = std.sync.Shared.new_mutex<Map<u64, Lane>>(Map.new<u64, Lane>())
+    let at: std.sync.Shared<std.sync.Mutex<Map<u64, LaneAt>>> = std.sync.Shared.new_mutex<Map<u64, LaneAt>>(Map.new<u64, LaneAt>())
+    let flushes: std.sync.Shared<std.sync.Mutex<Vec<Flush>>> = std.sync.Shared.new_mutex<Vec<Flush>>(Vec.new<Flush>())
+    /// A count of the syncs to make, one helper woken for each; made with the first lane.
+    let flushing: std.sync.Shared<std.sync.Mutex<i32>> = std.sync.Shared.new_mutex<i32>(-1i32)
+    let stopping: std.sync.WaitFlag = std.sync.WaitFlag.new()
 
-    fn open(shim: str) -> Option<str> { load_shim(shim) }
+    /// Whether the shim is loaded, and with it the page it shares.
+    let loaded: std.sync.WaitFlag = std.sync.WaitFlag.new()
+
+    fn open(shim: str) -> Option<str> {
+        let why: Option<str> = load_shim(shim)
+        if why is .None { loaded.notify_all() }
+        why
+    }
 
     fn call(library: str, folder: str, request: [u8]) -> Reply {
-        let app: Hosted = take(all, folder)
-        let why: Option<str> = match ready(mut app, library) {
-            .Some(why) => .Some(why),
-            .None => if app.running { .None } else { started(starting, mut app) },
-        }
-        if why is .Some(said) {
-            app.running = false
-            give_back(all, app)
-            return no_reply(said)
-        }
-        let answer: Reply = match exchange(mut app, request) {
-            .Ok(bytes) => reply_of(bytes),
-            .Err(why) => {
-                // The next request starts the app again.
-                app.running = false
-                no_reply(why)
+        let lane: Lane = Lane { wake: -1i32, parked: Vec.new<Parked>(), ready: Vec.new<Ready>(), cancelled: 0 }
+        let work: u64 = mapped(65536)
+        lane.wake = Native.eventfd(0, 0x800)
+        let answer: Reply = match begun(all, starting, mut lane, 0, library, folder, request) {
+            .Done(reply) => reply,
+            .Parked => {
+                let found: Option<Reply> = .None
+                while found is .None {
+                    let turn: Vec<Ready> = turned(all, mut lane, work, true, |call: u64| { synced(call) })
+                    for r in turn { found = .Some(reply_copy(r.reply)) }
+                }
+                found ?? no_reply("the app gave no reply")
             },
         }
-        give_back(all, app)
+        let _ = Native.close(lane.wake)
+        let _ = Native.munmap(work, 65536)
         answer
     }
+
+    fn open_lane(lane: u64) -> bool {
+        let wake: i32 = Native.eventfd(0, 0x800)
+        let work: u64 = mapped(65536)
+        if wake < 0 || work == 0 { return false }
+        let new: i32 = Native.eventfd(0, 0x801)
+        let used: i32 = std.sync.Shared.with_mutex<i32, i32>(flushing, |mut fd: i32| -> i32 {
+            if fd >= 0 { return fd }
+            fd = new
+            new
+        })
+        if used != new { let _ = Native.close(new) }
+        if used < 0 { return false }
+        std.sync.Shared.with_mutex<Map<u64, LaneAt>, ()>(at, |mut m: Map<u64, LaneAt>| { m.insert(lane, LaneAt { wake, work }) })
+        std.sync.Shared.with_mutex<Map<u64, Lane>, ()>(lanes, |mut m: Map<u64, Lane>| { m.insert(lane, Lane { wake, parked: Vec.new<Parked>(), ready: Vec.new<Ready>(), cancelled: 0 }) })
+        // The shim wakes the lanes when a scope is cancelled; without it nothing sleeps on one.
+        if loaded.wait_timeout(0) { put_at(WAKES_AT + 8 * lane, wake.to_u64()) }
+        true
+    }
+
+    fn claim(folder: str, lane: u64) -> u64 {
+        std.sync.Shared.with_mutex<Map<str, u64>, u64>(owners, |mut m: Map<str, u64>| -> u64 {
+            if m.lookup(folder) is .Some(held) { return held }
+            m.insert(folder.clone(), lane)
+            lane
+        })
+    }
+
+    fn locked(lane: u64, folder: str) -> bool {
+        let state: Lane = lane_out(lanes, lane)
+        let held: bool = held_by_another(state, folder, 0)
+        lane_in(lanes, lane, state)
+        held
+    }
+
+    fn start(lane: u64, ticket: u64, library: str, folder: str, request: [u8]) -> Turn {
+        let state: Lane = lane_out(lanes, lane)
+        let turn: Turn = begun(all, starting, mut state, ticket, library, folder, request)
+        lane_in(lanes, lane, state)
+        turn
+    }
+
+    fn wait(lane: u64, block: bool) -> Vec<Ready> {
+        let LaneAt { wake: _, work } = lane_at(at, lane)
+        let state: Lane = lane_out(lanes, lane)
+        let helper: i32 = std.sync.Shared.with_mutex<i32, i32>(flushing, |mut fd: i32| -> i32 { fd })
+        let done: Vec<Ready> = turned(all, mut state, work, block, |call: u64| {
+            std.sync.Shared.with_mutex<Vec<Flush>, ()>(flushes, |mut q: Vec<Flush>| { q.push(Flush { call, lane }) })
+            signal(helper)
+        })
+        lane_in(lanes, lane, state)
+        done
+    }
+
+    fn wake(lane: u64) { signal(lane_at(at, lane).wake) }
+
+    fn help() {
+        let helper: i32 = std.sync.Shared.with_mutex<i32, i32>(flushing, |mut fd: i32| -> i32 { fd })
+        let work: u64 = mapped(4096)
+        if work == 0 { return }
+        put_at(work, (helper.to_u64() & 4294967295) | (1u64 << 32))
+        while !stopping.wait_timeout(0) {
+            let _ = Native.ppoll(work, 1, 0, 0)
+            // Another helper may have taken the count this one woke for.
+            if Native.read(helper, work + 8, 8) != 8i64 { continue }
+            let next: Option<(u64, u64)> = std.sync.Shared.with_mutex<Vec<Flush>, Option<(u64, u64)>>(flushes, |mut q: Vec<Flush>| -> Option<(u64, u64)> {
+                if q.is_empty() { return .None }
+                let one: Flush = try { q.remove(0)? } catch { std.NotFound => return .None }
+                .Some((one.call, one.lane))
+            })
+            if next is .Some(one) {
+                let (call, lane) = one
+                synced(call)
+                signal(lane_at(at, lane).wake)
+            }
+        }
+        let _ = Native.munmap(work, 4096)
+    }
+
+    fn shutdown() {
+        stopping.notify_all()
+        let helper: i32 = std.sync.Shared.with_mutex<i32, i32>(flushing, |mut fd: i32| -> i32 { fd })
+        for _ in 0u64..HELPERS { signal(helper) }
+    }
+}
+
+priv fn lane_at(at: std.sync.Shared<std.sync.Mutex<Map<u64, LaneAt>>>, lane: u64) -> LaneAt {
+    std.sync.Shared.with_mutex<Map<u64, LaneAt>, LaneAt>(at, |mut m: Map<u64, LaneAt>| -> LaneAt { m.lookup(lane) ?? LaneAt { wake: -1i32, work: 0 } })
+}
+
+priv fn lane_out(lanes: std.sync.Shared<std.sync.Mutex<Map<u64, Lane>>>, lane: u64) -> Lane {
+    std.sync.Shared.with_mutex<Map<u64, Lane>, Lane>(lanes, |mut m: Map<u64, Lane>| -> Lane {
+        m.remove(lane) ?? Lane { wake: -1i32, parked: Vec.new<Parked>(), ready: Vec.new<Ready>(), cancelled: 0 }
+    })
+}
+
+priv fn lane_in(lanes: std.sync.Shared<std.sync.Mutex<Map<u64, Lane>>>, lane: u64, move state: Lane) {
+    std.sync.Shared.with_mutex<Map<u64, Lane>, ()>(lanes, |mut m: Map<u64, Lane>| { m.insert(lane, move state) })
 }
