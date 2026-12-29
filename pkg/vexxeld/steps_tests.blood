@@ -2617,6 +2617,23 @@ pub fn page_lists(app: str) needs { Driver } fails { bdd.Failed } {
     bdd.expect_contains("dashboard", page()?, "data-app=\"$app\"")?
 }
 
+/// @step the versions table of {string} lists {string} once as {string}
+pub fn version_on_page(app: str, guest: str, state: str) needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(true, false, "/apps/$app", Vec.new<u8>())?
+    bdd.expect_eq("status of the page of $app", got.status, 200)?
+    let parts: Vec<str> = got.body.split("<h2>Versions</h2>")
+    bdd.expect_eq("versions table of $app", parts.len(), 2)?
+    let module: Vec<u8> = Driver.guest(guest)?
+    let id: str = short_id(apps.hex(module.view_of()))
+    let count: u64 = 0
+    for row in parts[1].split("</tr>") {
+        if !row.contains(">$id<") { continue }
+        count += 1
+        bdd.expect_contains("state of $guest", row, ">$state<")?
+    }
+    bdd.expect_eq("rows for $guest in the versions table of $app", count, 1)?
+}
+
 /// @step the dashboard page of {string} says {string} is its kind
 pub fn app_page_kind(app: str, kind: str) needs { Driver } fails { bdd.Failed } {
     let got: Answer = Driver.send(true, false, "/apps/$app", Vec.new<u8>())?

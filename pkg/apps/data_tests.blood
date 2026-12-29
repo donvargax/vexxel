@@ -32,7 +32,7 @@ priv layer Shapes: Runner {
 /// `body` or `text`, "" for none.
 struct File { body: bool, text: bool, pinned: bool, renamed: bool, bodies: Vec<str>, texts: Vec<str> }
 
-struct Model { served: Vec<u64>, live: File, copies: Vec<File> }
+struct Model { served: Vec<u64>, kept: Vec<str>, live: File, copies: Vec<File> }
 
 priv fn copy_of(f: File) -> File {
     File { body: f.body, text: f.text, pinned: f.pinned, renamed: f.renamed, bodies: f.bodies.clone(), texts: f.texts.clone() }
@@ -133,6 +133,8 @@ priv fn step(mut m: Model, choice: u64, n: u64) needs { Runner, Gate, std.sys.Fs
         let version: u64 = choice + 1
         let before: u64 = m.copies.len()
         migrate_model(mut m, version)
+        let id: str = hex(std.bytes.of_str("$version"))
+        if !m.kept.contains(id) { m.kept.push(id) }
         if m.served.is_empty() || m.served[m.served.len() - 1] != version { m.served.push(version) }
         let .Ok(s) = deploy("/data", "app", std.bytes.of_str("$version"), limits_of(no_limits_file(), "app"))? else { assert false; return }
         assert s.copy.is_empty() == (m.copies.len() == before)
@@ -165,6 +167,11 @@ priv fn step(mut m: Model, choice: u64, n: u64) needs { Runner, Gate, std.sys.Fs
         let .Some(kept) = Gate.kept("app") else { assert false; return }
         let want: str = "${m.served[m.served.len() - 1]}"
         assert kept.id == hex(std.bytes.of_str(want))
+        let versions: Vec<str> = kept_versions("/data", "app", history_of("/data", "app")?)?
+        assert versions[0] == kept.id
+        versions.sort()
+        m.kept.sort()
+        assert versions == m.kept
         assert std.text.from_utf8_lossy(kept.module.view_of()) == want
     }
 }
@@ -173,7 +180,7 @@ priv fn step(mut m: Model, choice: u64, n: u64) needs { Runner, Gate, std.sys.Fs
 test "a deploy or a rollback keeps every value and says what the served code cannot read" (seed: u64) {
     provide { std.sys.Host } {
         provide { std.sys.MemFs, Gates, Shapes } {
-            let m: Model = Model { served: [], live: File { body: false, text: false, pinned: false, renamed: false, bodies: [], texts: [] }, copies: [] }
+            let m: Model = Model { served: [], kept: [], live: File { body: false, text: false, pinned: false, renamed: false, bodies: [], texts: [] }, copies: [] }
             let roll: u64 = seed + 1
             for n in 0..60 {
                 roll = (roll * 1103515245 + 12345) % 2147483648

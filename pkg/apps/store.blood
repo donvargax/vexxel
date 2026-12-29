@@ -74,6 +74,38 @@ priv fn module_path(data: str, app: str, id: str, native: bool) -> str {
     "${app_dir(data, app)}/deployments/$id.$kind"
 }
 
+/// A deployment file is named for its SHA-256 in lower-case hex.
+priv fn deployment_id(name: str) -> Option<str> {
+    let parts: Vec<str> = name.split(".")
+    if parts.len() != 2 || (parts[1] != "wasm" && parts[1] != "blood") || parts[0].len() != 64 { return .None }
+    for b in std.bytes.of_str(parts[0]) {
+        if !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'f') { return .None }
+    }
+    .Some(parts[0].clone())
+}
+
+/// Each stored version once. Preserve the dashboard's order for versions in the rollback
+/// history, newest first. Versions left behind by rollbacks follow in stable ID order.
+pub fn kept_versions(data: str, app: str, history: History) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let remaining: Map<str, bool> = Map.new<str, bool>()
+    let dir: str = "${app_dir(data, app)}/deployments"
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.kind is std.sys.FileKind.File && deployment_id(entry.name) is .Some(id) {
+            remaining.insert(id.clone(), true)
+        }
+    }
+    let out: Vec<str> = []
+    for i in 0..history.ids.len() {
+        let id: str = history.ids[history.ids.len() - 1 - i].clone()
+        if remaining.remove(id) is .Some(_) { out.push(id) }
+    }
+    let others: Vec<str> = []
+    for id in remaining.keys() { others.push(id.clone()) }
+    others.sort()
+    for id in others { out.push(id.clone()) }
+    out
+}
+
 /// Whether `id` is a native app's deployment.
 pub fn deployed_native(data: str, app: str, id: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     !id.is_empty() && std.sys.Fs.exists(module_path(data, app, id, true))?

@@ -557,9 +557,8 @@ pub fn app_page(site: Site, theme: str, app: str, asked_range: str) -> Option<ht
     let tiles: html.Html = html.Html.concat(now_tiles)
     let charts: html.Html = app_charts(row, Frame { range: range.clone(), from_ms, to_ms, down }, marks.view_of(), if native { .None } else { .Some(limits.max_pages) })
     let versions: Vec<html.Html> = []
-    for i in 0..history.ids.len() {
-        let id: str = history.ids[history.ids.len() - 1 - i].clone()
-        versions.push(version_row(id, i == 0, served_since(switched.lines.view_of(), id, down, cut)))
+    for id in apps.kept_versions(site.data, app, history)? {
+        versions.push(version_row(id, id == current, served_since(switched.lines.view_of(), id, down, cut)))
     }
     let note: str = if down { "Devour is not answering: there is no data to show." } else { "" }
     let warned: html.Html = if now.partial || whole.partial || switched.partial { partial_note("counts, deploy marks and version times may be incomplete") } else { no_legend() }

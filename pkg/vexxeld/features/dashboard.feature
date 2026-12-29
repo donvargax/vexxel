@@ -57,3 +57,16 @@ Feature: The dashboard shows each app, its logs and its traces from Devour
     Then the sign-in form fits a phone
     When the browser signs in with the key
     Then every page comes in the theme the browser chose
+
+  @ID-DASH-06
+  Scenario: The versions table keeps rolled-back modules and shows each version once
+    Given a running server
+    And "hello" is deployed to "alpha"
+    And "hog" is deployed to "alpha"
+    When "alpha" is rolled back
+    Then the versions table of "alpha" lists "hello" once as "Serving"
+    And the versions table of "alpha" lists "hog" once as "Kept"
+    When "hog" is deployed to "alpha"
+    And "hello" is deployed to "alpha"
+    Then the versions table of "alpha" lists "hello" once as "Serving"
+    And the versions table of "alpha" lists "hog" once as "Kept"
