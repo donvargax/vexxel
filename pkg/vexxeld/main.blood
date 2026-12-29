@@ -291,6 +291,8 @@ priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.Wai
                 shut_https(https)
             }
             defer std.tasks.Task.cancel(move shut)
+            // Also when the public door cannot open: that task ends only on this.
+            defer stop.notify_all()
             let first = fork { lane_loop(site.clone(), all, 0) }
             defer std.tasks.Task.join(move first)
             let second = fork { lane_loop(site.clone(), all, 1) }

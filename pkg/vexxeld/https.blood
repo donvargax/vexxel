@@ -168,10 +168,39 @@ priv fn handed(coming: std.sync.Channel<Opening>, move o: Opening) needs { std.s
     }
 }
 
-/// Binds the first of these ports that is free. Port 0 takes any.
-priv fn listen_at(host: u32, ports: Vec<u64>) -> Option<(std.os.Fd, u64)> needs { std.sys.Net, std.sys.Stdio } {
-    for port in ports {
+/// The other door that is given `port` where the hostnames would listen; empty when none is. Address
+/// 0 is every address.
+priv fn kept_for(o: Options, port: u64) -> str {
+    for (door, at) in [("control", o.control_at), ("public", o.public_at)] {
+        if port != 0 && at.port.to_u64() == port && (at.host == o.https_at.host || at.host == 0 || o.https_at.host == 0) { return door.clone() }
+    }
+    ""
+}
+
+/// Binds any free port that no other door is given.
+priv fn listen_anywhere(o: Options) -> (std.os.Fd, u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    let socket: std.os.Fd = http.listen_on(o.https_at.host, 0)?
+    errdefer std.sys.Net.close_quiet(move socket)
+    let at: u64 = std.sys.Net.local_port(socket)?.to_u64()
+    if kept_for(o, at).is_empty() { return (move socket, at) }
+    // Held until another is found, so that the system does not give the same one again.
+    let found: (std.os.Fd, u64) = listen_anywhere(o)?
+    std.sys.Net.close_quiet(move socket)
+    move found
+}
+
+/// Binds the first of the hostnames' ports that is free. This door is bound before the others, and
+/// without one of those the server does not start, so it leaves their ports to them.
+priv fn listen_at(o: Options) -> Option<(std.os.Fd, u64)> needs { std.sys.Net, std.sys.Stdio } {
+    let host: u32 = o.https_at.host
+    for port in [o.https_at.port.to_u64(), o.https_fallback, 0] {
+        let door: str = kept_for(o, port)
+        if !door.is_empty() {
+            std.sys.Stdio.eprintln("vexxeld: HTTPS leaves ${dotted(host)}:$port to the $door door")
+            continue
+        }
         try {
+            if port == 0 { return .Some(listen_anywhere(o)?) }
             let socket: std.os.Fd = http.listen_on(host, port.to_u16())?
             errdefer std.sys.Net.close_quiet(move socket)
             let at: u64 = std.sys.Net.local_port(socket)?.to_u64()
@@ -195,7 +224,10 @@ priv fn why_not(kind: std.sys.IoKind) -> str {
 /// The authority, and certificates for the apps deployed already.
 priv fn signed(o: Options, data: str) -> (Signer, Vec<Leaf>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, tls.CertWriteError, tls.ServerConfigError, std.json.Bad, std.Malformed } {
     let (by, replaced) = signer(data, o.domain, o.certificate_days)?
-    if replaced { std.sys.Stdio.eprintln("vexxeld: a new authority signs for the hostnames, as the last one was not good for ${o.domain}: run `vexxel trust` again") }
+    if replaced is .Some(old) {
+        std.sys.Stdio.eprintln("vexxeld: a new authority signs for the hostnames, as the last one was for other names: run `vexxel trust` again")
+        std.sys.Stdio.eprintln("vexxeld: then stop trusting the last one, ${old}, with the undo command `vexxel trust` printed for it")
+    }
     let leaves: Vec<Leaf> = [leaf(by, LOCALHOST)?]
     for app in apps.deployed(data)? { for host in hosts_of(app, o.domain) { leaves.push(leaf(by, host)?) } }
     (by, leaves)
@@ -217,7 +249,7 @@ priv fn open_https(o: Options, data: str) -> HttpsDoor needs { apps.Descriptors,
             _ => std.sys.Stdio.eprintln("vexxeld: no hostnames, as $data/hostnames cannot be used"),
         }
     }
-    let found: Option<(std.os.Fd, u64)> = if by is .Some(_) { listen_at(o.https_at.host, [o.https_at.port.to_u64(), o.https_fallback, 0]) } else { .None }
+    let found: Option<(std.os.Fd, u64)> = if by is .Some(_) { listen_at(o) } else { .None }
     if by is .Some(_) && found is .None { std.sys.Stdio.eprintln("vexxeld: no hostnames, as there is no port for HTTPS") }
     let (socket, port): (Option<std.os.Fd>, u64) = match move found { .Some((fd, at)) => (.Some(move fd), at), .None => (.None, 0) }
     let all: Doors = Doors { socket, host: o.https_at.host, port, signer: by, leaves, live: .None, closed: false }

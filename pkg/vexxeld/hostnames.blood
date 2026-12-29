@@ -153,18 +153,26 @@ priv fn new_authority(names: Vec<str>, days: u64) -> KeptAuthority needs { std.s
     KeptAuthority { certificate: std.text.from_utf8_lossy(pem.view_of()), key: std.enc.hex_str(key), names: names.clone(), from, until }
 }
 
-/// The authority in `DATA/hostnames`, made at first start. One that is not good for a name now
-/// wanted is replaced; the second value says so, because it has to be trusted again.
-priv fn signer(data: str, domain: str, days: u64) -> (Signer, bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, tls.CertWriteError, tls.ServerConfigError, std.json.Bad, std.Malformed } {
+/// What `vexxel trust` called an authority: its name in the stores of Linux and, for those of macOS
+/// and Windows, its SHA-1.
+priv fn known_as(certificate: str) -> str fails { tls.ServerConfigError } {
+    let bytes: Vec<u8> = tls.cfg_chain_pem(std.bytes.of_str(certificate).view_of())?[0].clone()
+    let sha256: str = std.enc.hex_str_in(std.crypto.sha256(bytes.view_of()), .Upper)
+    "\"Vexxel apps ${sha256[0..16]}\" (SHA-1 ${std.enc.hex_str_in(std.crypto.sha1(bytes.view_of()), .Upper)})"
+}
+
+/// The authority in `DATA/hostnames`, made at first start. One that is for other names than those
+/// now wanted is replaced, also when it is for more of them: a thief of its key could pass for a
+/// domain no longer served. The second value is then what a person's stores have the last one as.
+priv fn signer(data: str, domain: str, days: u64) -> (Signer, Option<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, tls.CertWriteError, tls.ServerConfigError, std.json.Bad, std.Malformed } {
     let dir: str = "$data/hostnames"
     let file: str = "$dir/authority.json"
     let wanted: Vec<str> = domains_of(domain)
-    let replaced: bool = false
+    let replaced: Option<str> = .None
     let kept: Option<KeptAuthority> = .None
     if std.sys.Fs.exists(file)? {
         let old: KeptAuthority = std.json.decode<KeptAuthority>(std.sys.Fs.read_text(file)?)?
-        for name in wanted { if !old.names.contains(name) { replaced = true } }
-        if !replaced { kept = .Some(old) }
+        if old.names == wanted { kept = .Some(old) } else { replaced = .Some(known_as(old.certificate)?) }
     }
     let now: KeptAuthority = match kept {
         .Some(old) => old.clone(),

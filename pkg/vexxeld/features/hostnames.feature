@@ -87,6 +87,7 @@ Feature: Each app has the root of its own hostname over HTTPS
     Given a running server whose <door> door is at the port HTTPS would take
     When "hello" is deployed to "web"
     Then the <door> door is at that port
+    And "/web/ana" answers 200 with "hi ana"
     And the hostnames are at another port, which the server printed
     And the hostname of "web" answers "/ana" with 200 "hi ana"
 
@@ -101,5 +102,10 @@ Feature: Each app has the root of its own hostname over HTTPS
     When "hello" is deployed to "web"
     And the server is restarted without its domain
     Then the authority names "localhost"
-    And the server says to run vexxel trust again
+    And the server says to trust the new authority and which one to stop trusting
     And the hostname of "web" answers "/ana" with 200 "hi ana"
+
+  @ID-HOST-12 @only-binary
+  Scenario: A server whose public port is taken still ends by itself
+    When the server is started with a public port that is taken
+    Then its process has ended, saying it cannot use that port

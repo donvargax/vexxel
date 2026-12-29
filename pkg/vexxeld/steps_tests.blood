@@ -39,6 +39,8 @@ pub service Driver {
     fn restart() fails { bdd.Failed }
     /// Asks the server to stop, with SIGTERM; whether its process is gone within 10 seconds.
     fn stops() -> bool fails { bdd.Failed }
+    /// Whether its process is gone within 10 seconds, without being asked to stop.
+    fn ended() -> bool fails { bdd.Failed }
     /// Whether the control door answers a request made in plain HTTP.
     fn answers_plain_http() -> bool fails { bdd.Failed }
     /// Whether the process the last start made is still the one answering.
@@ -580,6 +582,7 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
     fn start_with_certificate() fails { bdd.Failed } { only_binary()? }
     fn restart() fails { bdd.Failed } { only_binary()? }
     fn stops() -> bool fails { bdd.Failed } { only_binary()?; false }
+    fn ended() -> bool fails { bdd.Failed } { only_binary()?; false }
     fn same_server() -> bool fails { bdd.Failed } { only_binary()?; false }
     fn public_port() -> u64 fails { bdd.Failed } { only_binary()?; 0 }
 
@@ -661,6 +664,17 @@ priv fn started(said: str) -> bool {
     for line in said.split("\n") { at.push(line.clone()) }
     for i in 0..at.len() { if i + 1 < at.len() && at[i].starts_with("vexxeld: public ") { return true } }
     false
+}
+
+/// Whether that process ends within 10 seconds.
+priv fn process_ends(pid: u64) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bdd.Failed } {
+    try {
+        for _ in 0..100 {
+            if !std.sys.Fs.exists("/proc/$pid/cmdline")? || std.sys.Fs.read("/proc/$pid/cmdline")?.is_empty() { return true }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        false
+    } catch { _ => { fail bdd.Failed { msg: "cannot see whether the server ended" } } }
 }
 
 /// Starts `cmd` on its own, so that it outlives this call; its pid and its stderr up to the start
@@ -858,16 +872,11 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
     }
 
     fn stops() -> bool fails { bdd.Failed } {
-        let now: Running = running(run)
-        try {
-            std.sys.Process.kill(now.server, 15)?
-            for _ in 0..100 {
-                if !std.sys.Fs.exists("/proc/${now.server}/cmdline")? || std.sys.Fs.read("/proc/${now.server}/cmdline")?.is_empty() { return true }
-                std.sys.Clock.sleep(std.time.millis(100))
-            }
-            false
-        } catch { _ => { fail bdd.Failed { msg: "cannot stop the server" } } }
+        try { std.sys.Process.kill(running(run).server, 15)? } catch { _ => { fail bdd.Failed { msg: "cannot stop the server" } } }
+        process_ends(running(run).server)?
     }
+
+    fn ended() -> bool fails { bdd.Failed } { process_ends(running(run).server)? }
 
     fn restart() fails { bdd.Failed } {
         let now: Running = running(run)

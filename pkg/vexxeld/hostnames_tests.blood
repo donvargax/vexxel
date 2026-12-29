@@ -44,7 +44,7 @@ test "whoever has the authority's key can vouch for the hostnames and for nothin
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
         std.sys.Fs.make_dir_all("/data")?
         let (by, replaced) = signer("/data", "apps.test", 365)?
-        assert !replaced
+        assert replaced is .None
         for name in ["web.localhost", "localhost", "deep.er.localhost", "web.apps.test", "apps.test"] { assert takes(by, name)? }
         for name in ["bank.example", "example", "test", "notlocalhost", "localhost.example", "xapps.test", "web.apps.test.example", "127.0.0.1", "::1", "203.0.113.9"] { assert !takes(by, name)? }
     }
@@ -56,11 +56,11 @@ test "the authority is kept, and replaced when the names it is for are not the o
         std.sys.Fs.make_dir_all("/data")?
         let (first, _) = signer("/data", "", 365)?
         let (again, kept) = signer("/data", "", 365)?
-        assert !kept && again.issuer == first.issuer
+        assert kept is .None && again.issuer == first.issuer
         let (other, replaced) = signer("/data", "apps.test", 365)?
-        assert replaced && other.issuer != first.issuer
+        assert replaced is .Some(_) && other.issuer != first.issuer
         assert !takes(first, "web.apps.test")? && takes(other, "web.apps.test")?
         let (back, narrowed) = signer("/data", "", 365)?
-        assert narrowed && !takes(back, "web.apps.test")? && takes(back, "web.localhost")?
+        assert narrowed is .Some(_) && !takes(back, "web.apps.test")? && takes(back, "web.localhost")?
     }
 }

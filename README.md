@@ -239,7 +239,15 @@ vexxel trust
 It adds the server's authority to your own certificate stores, and says what it added, where, and the
 command that undoes it. Run it again and it changes nothing. Nothing else adds it: no deploy, no
 server start. You need to run it again when the server has a new authority: when you name another
-domain, on a new data folder, or when you [renew it](#limits) after a year.
+domain or stop naming one, on a new data folder, or when you [renew it](#limits) after a year.
+
+When the domain changes, the server says at start that it has a new authority and names the last one.
+Your stores keep trusting that one until you take it out, with the undo command that `vexxel trust`
+printed for it. On Linux that is, with the name the server gives:
+
+```sh
+certutil -D -d sql:$HOME/.pki/nssdb -n "Vexxel apps 0123456789ABCDEF"
+```
 
 | System | Where it goes | What it runs |
 | --- | --- | --- |
@@ -256,8 +264,8 @@ its key out of a backup can pass for your apps, and for anything else you run un
 not for another site. OpenSSL, `curl`, Chrome and Blood refused certificates we signed with such a key for
 other names and addresses.
 
-**The port** is 443. When that is taken or not permitted, the server uses 8443, then any free port,
-says so and prints the address with the port in it. When no port can be had, or the authority cannot
+**The port** is 443. When that is taken, not permitted, or given to `--public` or `--control`, the
+server uses 8443, then any free port, says so and prints the address with the port in it. When no port can be had, or the authority cannot
 be read or made, the server says so and runs without hostnames. None of this stops the server or
 refuses a deploy.
 

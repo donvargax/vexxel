@@ -129,11 +129,37 @@ pub fn door_is_there(door: str) needs { Driver } fails { bdd.Failed } {
 
 /// @step the server is restarted without its domain
 pub fn restarted_without_domain() needs { Driver } fails { bdd.Failed } {
+    let old: str = Driver.data_text(HOSTNAMES_CA)?
+    let name: str = try { known_as(old)? } catch { _ => { fail bdd.Failed { msg: "not an authority: $old" } } }
+    Driver.keep("last", name)
     if !Driver.stops()? { fail bdd.Failed { msg: "the server did not stop" } }
     Driver.start_with([])?
 }
 
-/// @step the server says to run vexxel trust again
+/// @step the server says to trust the new authority and which one to stop trusting
 pub fn says_trust_again() needs { Driver } fails { bdd.Failed } {
     bdd.expect_contains("what the server printed", Driver.printed()?, "run `vexxel trust` again")?
+    bdd.expect_contains("what the server printed", Driver.printed()?, "stop trusting the last one, ${Driver.kept("last")}")?
+}
+
+/// @step the server is started with a public port that is taken
+pub fn started_without_its_public_port() needs { Driver, std.sys.Net } fails { bdd.Failed } {
+    try {
+        let (holder, handle) = http.BoundServer.bind(http.ServerConfig {})?
+        defer http.BoundServer.close(move holder)
+        defer handle.release()
+        let port: str = "${holder.port()}"
+        Driver.keep("taken", port)
+        let started: Result<(), bdd.Failed> = try Driver.start_with(["--public", "127.0.0.1:$port"])
+        if started is .Ok(_) { fail bdd.Failed { msg: "the server started" } }
+        if !Driver.ended()? { fail bdd.Failed { msg: "the server is still there" } }
+    } catch {
+        bdd.Failed { msg } => { fail bdd.Failed { msg } },
+        std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot take a port" } },
+    }
+}
+
+/// @step its process has ended, saying it cannot use that port
+pub fn said_why_it_ended() needs { Driver } fails { bdd.Failed } {
+    bdd.expect_contains("what the server printed", Driver.printed()?, "cannot use 127.0.0.1:${Driver.kept("taken")}")?
 }
