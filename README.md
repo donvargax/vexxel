@@ -757,9 +757,10 @@ started by hand. The first push makes the package private; who can see it is set
 | Push to `main`, `ci` | Linux: the same checks and every fake test, less what a pull request's run already passed on the same tree. |
 | Push to `main`, `cd` | Linux, macOS and Windows (Linux only with `CI_RUNNER` set) run in-process and built-program tests for that platform. Tests tagged `linux` run only on Linux. Windows also skips `posix`. The script skips `native-compiler` unless `NATIVE_DIR` points to the patched compiler directory. The job does not set it. |
 
-A fake test starts no process; no test on a pull request builds or runs a program. Tag a test
-`@tag("smoke")`, or a scenario `@smoke`, to run it on every pull request. With none tagged, a pull
-request runs every fake test.
+A fake test starts no process. The pull request's `ci` job selects only fake tests. Its separate
+`image` job builds and runs programs when `CI_RUNNER` is unset. Tag a fake test `@tag("smoke")`
+or its scenario `@smoke` to run it on every pull request. With no fake tests tagged, or when
+manifests or the lock file change, a pull request runs every fake test.
 
 With the repository variable `CI_RUNNER` unset, the jobs run on GitHub's runners. Set it to run
 every job on your own Linux runner: `cd` then covers Linux only, and macOS and Windows are
