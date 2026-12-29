@@ -489,9 +489,11 @@ running version keeps answering.
 - The app may be one standalone package or a local workspace with one program in it, deployed
   unchanged: its `grants` apply, its `toolchain` pin is ignored, and its `.Blood` packages are the
   ones Vexxel ships.
-- **Not every program that `blood build` takes builds here.** Deploy refuses one that uses a
-  function that can wait other than by calling it, such as a function passed as a value or
-  `http.Client.Host`, saying it "is used other than by a direct call". For outgoing requests use
+- **A function that can wait, used as a value, holds a thread.** Passed as a value and called
+  through it (`http.Client.Host` is one such use), it does not pause: its wait holds one of the
+  four shared serving threads, so other requests, of other apps too, can be slowed or, with all
+  four held, stopped until a wait ends. The deploy succeeds and warns, naming the function and
+  where it is used, as `warning` with `--json`. A call by name pauses. For outgoing requests use
   `http.ClientFetch`.
 - A `main` that fails ends the app's instance; what it failed with is not printed.
 - No third-party Git dependencies, and no `ffi` in the app's `package.blood`.

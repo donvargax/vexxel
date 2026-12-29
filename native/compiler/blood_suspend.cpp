@@ -11,12 +11,18 @@
 //     would block and, if so, suspends; the export returns with the request pending, and entering it
 //     again resumes. The original bodies stay for blocking callers (the runtime's own code).
 //
-// The build is refused when a function that can wait is called through a pointer: such a call would
-// block the worker without saying so.
+// A function that can wait and is used as a value is called through a pointer, where nothing pauses:
+// that call runs the original body and keeps the worker thread for the wait. The link says so, one
+// `blood-suspend: warning: ` line a function, which the server passes on to whoever deploys.
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/IR/AttributeMask.h"
 #include "llvm/IR/DebugInfo.h"
+#include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
@@ -449,6 +455,70 @@ struct Builder {
   }
 };
 
+// Of the functions inlined at `L`, the innermost one in the app's own files, which the server lays
+// out under app/; the innermost of all when none is. Names and files come from the debug information
+// (`blood build --symbols`): inlining leaves nothing else of them.
+const DILocation *ofApp(const DILocation *L) {
+  for (const DILocation *At = L; At; At = At->getInlinedAt())
+    if (At->getFilename().starts_with("app/"))
+      return At;
+  return L;
+}
+
+// The waiting functions a call of `F` waits in. A function passed as a value is reached through a
+// thunk the compiler made, which calls it or has it inlined.
+void reached(const Function &F, const SetVector<Function *> &Set, SmallSetVector<StringRef, 4> &Names,
+             SmallPtrSetImpl<const Function *> &Seen) {
+  if (!Seen.insert(&F).second)
+    return;
+  if (F.getName().starts_with("blood$") && F.getSubprogram()) {
+    Names.insert(F.getSubprogram()->getName());
+    return;
+  }
+  for (const Instruction &I : instructions(F))
+    if (auto *C = dyn_cast<CallBase>(&I)) {
+      if (Function *G = C->getCalledFunction(); G && Set.contains(G))
+        reached(*G, Set, Names, Seen);
+      else if (const DILocation *L = C->getDebugLoc(); L && waitOf(*C) != Wait::None)
+        Names.insert(ofApp(L)->getScope()->getSubprogram()->getName());
+    }
+}
+
+// Says which waiting functions are used other than by calling them, and where each is first.
+void warnIndirect(const SetVector<Function *> &Set) {
+  StringSet<> Said;
+  for (Function *F : Set) {
+    const DILocation *Where = nullptr;
+    bool Indirect = false;
+    for (const Use &U : F->uses()) {
+      auto *C = dyn_cast<CallBase>(U.getUser());
+      if (C && C->isCallee(&U))
+        continue;
+      Indirect = true;
+      if (auto *I = dyn_cast<Instruction>(U.getUser()); I && !Where && I->getDebugLoc())
+        Where = ofApp(I->getDebugLoc());
+    }
+    if (!Indirect)
+      continue;
+    SmallSetVector<StringRef, 4> Names;
+    SmallPtrSet<const Function *, 8> Seen;
+    reached(*F, Set, Names, Seen);
+    std::string Line = "a function that can wait";
+    if (!Names.empty())
+      Line = "`" + join(Names.begin(), Names.end(), "`, `") + "` can wait and";
+    Line += " is used as a function value";
+    if (Where) {
+      StringRef File = Where->getFilename();
+      File.consume_front("app/");
+      Line += (" in `" + Where->getScope()->getSubprogram()->getName() + "` (" + File + ")").str();
+    }
+    if (Said.insert(Line).second)
+      errs() << "blood-suspend: warning: " << Line
+             << ". That call does not pause: it holds one of the server's shared worker threads for "
+                "the whole wait, which can slow other requests and other apps. A call by name pauses.\n";
+  }
+}
+
 struct BloodSuspend : PassInfoMixin<BloodSuspend> {
   static bool isRequired() { return true; }
 
@@ -474,6 +544,9 @@ struct BloodSuspend : PassInfoMixin<BloodSuspend> {
             Set.insert(Caller);
         }
 
+    // Before the bodies are copied: the copies would be found as places too.
+    warnIndirect(Set);
+
     SmallVector<std::pair<CallInst *, Function *>, 4> Roots;
     for (Function &F : M)
       if (isExport(F))
@@ -493,12 +566,6 @@ struct BloodSuspend : PassInfoMixin<BloodSuspend> {
       report_fatal_error("blood-suspend: more than one waiting call under the exports");
 
     for (Function *F : Set) {
-      for (User *U : F->users()) {
-        auto *C = dyn_cast<CallInst>(U);
-        if (!C || C->getCalledOperand() != F)
-          report_fatal_error(Twine("blood-suspend: ") + F->getName() +
-                             " can wait and is used other than by a direct call");
-      }
       if (F->isVarArg())
         report_fatal_error(Twine("blood-suspend: variadic ") + F->getName());
     }

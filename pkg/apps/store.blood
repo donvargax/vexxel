@@ -13,7 +13,8 @@ pub struct Refusal {
 
 /// What a deploy or a rollback did: `id` is served now, `previous` was before. `changes` are the
 /// statements run on the app's database and `copy` the copy taken before them; `warning` says
-/// what this code cannot read, and `offered` is a copy it can.
+/// what this code cannot read, with `offered` a copy it can, and after a deploy also what
+/// `Runner.warning` says of the module.
 pub struct Switched {
     pub id: str,
     pub previous: str,
@@ -119,8 +120,8 @@ priv fn record(data: str, app: str, act: str, s: Switched) needs { std.sys.Fs, s
 }
 
 /// Changes the app's database as `want` declares, then points the name at `id`.
-priv fn point(data: str, app: str, id: str, want: Option<Schema>) -> Result<Switched, Refusal> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
-    let s: Switched = Switched { id: id.clone(), previous: "", changes: [], copy: "", warning: "", offered: "" }
+priv fn point(data: str, app: str, id: str, want: Option<Schema>, built: str) -> Result<Switched, Refusal> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let s: Switched = Switched { id: id.clone(), previous: "", changes: [], copy: "", warning: built.clone(), offered: "" }
     let differs: Vec<str> = []
     if want is .Some(shape) {
         match try_migrate(data, app, shape)? {
@@ -143,6 +144,7 @@ priv fn point(data: str, app: str, id: str, want: Option<Schema>) -> Result<Swit
         let judged: Judged = told(data, app, shape)
         s.offered = judged.offered.clone()
         let said: Vec<str> = []
+        if !built.is_empty() { said.push(built.clone()) }
         if !differs.is_empty() { said.push("not changed: ${std.text.join(differs, "; ")}") }
         if !judged.warning.is_empty() { said.push(judged.warning.clone()) }
         s.warning = std.text.join(said, "; ")
@@ -183,7 +185,8 @@ pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switc
     }
     close_app(app)
     defer Gate.open(app)
-    point(data, app, id, want)?
+    let built: str = Runner.warning(app, module)
+    point(data, app, id, want, built)?
 }
 
 /// Moves the app's name back and leaves its database as it is. Code that cannot read all of it is

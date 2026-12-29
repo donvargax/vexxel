@@ -32,6 +32,8 @@ pub shareable service Runner {
     /// Why the module could never run here, when it could not.
     /// `app` is where a native app's library is built.
     fn check(app: str, module: [u8]) -> Option<str>
+    /// What a module that `check` took should tell whoever deploys it; "" for nothing.
+    fn warning(_app: str, _module: [u8]) -> str { "" }
     /// Whether the module asks for a database, and so declares its shape.
     fn stores(module: [u8]) -> bool
     fn run(module: [u8], path: str, bounds: Bounds) -> Ran

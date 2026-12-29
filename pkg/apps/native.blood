@@ -6,6 +6,9 @@
 ///
 /// The server adds one file to the package, an export that calls `main`, and one manifest line.
 ///
+/// A call that will hold a worker thread for its wait is no refusal: the pass says so while the
+/// library links, and what it said is kept beside the library, so that every deploy of it says so.
+///
 /// The module: the marker, then per file `//vexxel:file BYTES PATH`, a newline, the bytes and a
 /// newline.
 namespace apps
@@ -75,6 +78,12 @@ pub shareable service NativeHost {
 
 priv fn library_of(data: str, app: str, id: str) -> str { "${app_dir(data, app)}/native/$id.so" }
 
+/// What the link warned of, one line each; no file when it warned of nothing.
+pub fn warnings_of(library: str) -> str { "$library.warning" }
+
+/// How the pass starts such a line (native/compiler/blood_suspend.cpp).
+priv const WARNING_MARK: str = "blood-suspend: warning: "
+
 /// Runs Wasm modules as `WasmRunner` does, and native ones through `NativeCompiler` and
 /// `NativeHost`. `data` is the server's data folder.
 pub layer NativeRunner(data: str): Runner needs { NativeCompiler, NativeHost, std.sys.Fs, std.sys.Clock, std.Log } {
@@ -88,6 +97,17 @@ pub layer NativeRunner(data: str): Runner needs { NativeCompiler, NativeHost, st
             std.sys.Fs.make_dir_all("${app_dir(data, app)}/native")?
         } catch { std.sys.IoError { .. } => return .Some("the server's storage failed") }
         NativeCompiler.build(module, library)
+    }
+
+    fn warning(app: str, module: [u8]) -> str {
+        if !is_native(module) { return "" }
+        let kept: str = warnings_of(library_of(data, app, hex(module)))
+        try {
+            if !std.sys.Fs.exists(kept)? { return "" }
+            std.sys.Fs.read_text(kept)?.trim().replace("\n", " ")
+        } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => "the server cannot read what the build warned of",
+        }
     }
 
     /// A native app keeps its own tables: its `main` sets them up.
@@ -135,7 +155,8 @@ pub layer PatchedCompiler(toolchain: str, data: str, env: Vec<str>): NativeCompi
             own.push("BLOOD_CACHE_DIR=$data/native/cache")
             own.push("BLOOD_TOOLCHAIN=local")
             let command: std.sys.Command = std.sys.command("$toolchain/blood")
-            for arg in ["--db", "$work/db", "build", program, "--emit", "cdylib", "--release", "-o", "$library.new"] { command.args.push(arg.clone()) }
+            // With symbols: a warning names functions that inlining leaves no other trace of.
+            for arg in ["--db", "$work/db", "build", program, "--emit", "cdylib", "--release", "--symbols", "-o", "$library.new"] { command.args.push(arg.clone()) }
             command.cwd = work.clone()
             command.env = .Some(own)
             let out: std.sys.Output = std.sys.Process.run_status(command)?
@@ -143,6 +164,16 @@ pub layer PatchedCompiler(toolchain: str, data: str, env: Vec<str>): NativeCompi
                 let said: str = "${out.stderr}${out.stdout}"
                 let why: str = match forked_loop(said, built_copies(work, files)?) { .Some(plain) => "$plain\n", .None => "" }
                 return .Some("${why}blood build failed:\n$said")
+            }
+            let warned: Vec<str> = []
+            for line in out.stderr.split("\n") {
+                if line.starts_with(WARNING_MARK) { warned.push(line[WARNING_MARK.len()..line.len()].clone()) }
+            }
+            // Before the library has its name: a library that is there has its warnings.
+            if warned.is_empty() {
+                if std.sys.Fs.exists(warnings_of(library))? { std.sys.Fs.remove(warnings_of(library))? }
+            } else {
+                std.sys.write_text(warnings_of(library), std.text.join(warned, "\n"))?
             }
             std.sys.Fs.rename("$library.new", library)?
             .None
