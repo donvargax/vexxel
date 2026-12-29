@@ -2360,6 +2360,9 @@ priv fn method_of(name: str) -> http.Method fails { bdd.Failed } {
     if name == "PATCH" { return .Patch }
     if name == "DELETE" { return .Delete }
     if name == "OPTIONS" { return .Options }
+    if name == "HEAD" { return .Head }
+    if name == "TRACE" { return .Trace }
+    if name == "QUERY" { return .Query }
     fail bdd.Failed { msg: "no method $name" }
 }
 
@@ -2394,6 +2397,32 @@ pub fn echoes_body(path: str, bytes: u64, status: u64) needs { Driver } fails { 
     let (got, _) = Driver.call(.Post, path, "", "", body, "")?
     bdd.expect_eq("status of POST $path", got.status, status)?
     bdd.expect_eq("the body came back whole", got.body.ends_with("body=$text"), true)?
+}
+
+/// @step a {string} of {string} is refused as the door refuses a method it does not route
+pub fn not_routed(method: str, path: str) needs { Driver } fails { bdd.Failed } {
+    let (got, allowed) = Driver.call(method_of(method)?, path, "", "", Vec.new<u8>(), "allow")?
+    bdd.expect_eq("status of $method $path", got.status, 405)?
+    bdd.expect_eq("Allow of $method $path", allowed, "GET, HEAD, POST, PUT, DELETE, PATCH, OPTIONS")?
+    bdd.expect_eq("Content-Type of $method $path", got.kind, "text/plain")?
+    bdd.expect_eq("body of $method $path", got.body, "Method Not Allowed\n")?
+}
+
+/// Read off the socket: an HTTP client would not look for a body after a `HEAD`.
+/// @step the reply to a HEAD of {string} ends at its headers
+pub fn head_has_no_body(path: str) needs { Driver, std.sys.Net } fails { bdd.Failed } {
+    let port: u64 = Driver.public_port()?
+    let got: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port.to_u16()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, std.bytes.of_str("HEAD $path HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").view_of())?
+        while std.sys.Net.recv_upto(fd, mut got, 65536)? != 0 {}
+    } catch { std.sys.IoError { .. } => { fail bdd.Failed { msg: "cannot ask for $path" } } }
+    let text: str = std.text.from_utf8_lossy(got.view_of())
+    bdd.expect_contains("reply to HEAD $path", text, "x-echo: HEAD\r\n")?
+    // The sample's body does not end in a blank line, so a reply that does carries none.
+    bdd.expect_eq("nothing follows the headers: $text", text.ends_with("\r\n\r\n"), true)?
 }
 
 /// @step {string} answers {int} with {string}

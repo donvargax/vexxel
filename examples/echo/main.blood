@@ -31,17 +31,21 @@ priv fn add(mut out: Vec<u8>, text: [u8]) {
 }
 
 priv fn handle() -> u8 needs { Request, Reply } {
-    let path: [u8; 64] = [0; 64]
+    // `request_read` returns only what it wrote: a full buffer may have cut the path.
+    let path: Vec<u8> = Vec.filled<u8>(64, 0)
     let n: u64 = Request.path(mut path).to_u64()
+    while n == path.len() {
+        path = Vec.filled<u8>(n * 2, 0)
+        n = Request.path(mut path).to_u64()
+    }
+    let asked: [u8] = path[..n]
 
-    // "interim"
-    if n == 7 && path[0] == 105 {
+    if std.bytes.eq(asked, b"interim") {
         let _ = Reply.status(101)
         let _ = Reply.respond(b"still 200")
         return 0
     }
-    // "headers"
-    if n == 7 && path[0] == 104 {
+    if std.bytes.eq(asked, b"headers") {
         let none: [u8; 0] = []
         let lines: Vec<u8> = Vec.filled<u8>(Request.headers(mut none).to_u64(), 0)
         let _ = Request.headers(mut lines)
@@ -63,7 +67,7 @@ priv fn handle() -> u8 needs { Request, Reply } {
     let out: Vec<u8> = []
     add(mut out, method[..m])
     add(mut out, b" path=")
-    add(mut out, path[..n])
+    add(mut out, asked)
     add(mut out, b" query=")
     add(mut out, query.view_of())
     add(mut out, b" name=")

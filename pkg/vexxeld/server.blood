@@ -222,24 +222,49 @@ pub fn held_off(app: str, lane: u64) -> bool needs { apps.Runner } { apps.Runner
 /// The lane that has a native app's copy, which becomes `lane` when none did; `.None` for an app
 /// any lane can run. Asked inside the app's gate, so that what is deployed stays the same.
 pub fn lane_of(site: Site, app: str, lane: u64) -> Option<u64> needs { apps.Runner, apps.Gate, std.sys.Fs } {
+    if native_app(site, app) { .Some(apps.Runner.claim(app, lane)) } else { .None }
+}
+
+/// Whether `app` serves a native app now; no when it cannot be read, which the request then finds.
+priv fn native_app(site: Site, app: str) -> bool needs { apps.Gate, std.sys.Fs } {
     try {
-        let native: bool = match apps.Gate.kept_native(app) {
+        match apps.Gate.kept_native(app) {
             .Some(kept) => kept,
             .None => match apps.served_version(site.data, app)? {
                 .Ok(v) => v.native,
                 .Err(_) => false,
             },
         }
-        if native { .Some(apps.Runner.claim(app, lane)) } else { .None }
     } catch {
-        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => .None,
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => false,
     }
+}
+
+/// The method of a request as `forwarded` wrote it.
+priv fn method_in(request: [u8]) -> str {
+    std.text.from_utf8_lossy(request[0..std.bytes.find_byte(request, 0, request.len(), 32u8)])
+}
+
+/// What the public door answers a method it has no route for, which these are to a native app.
+priv fn not_for_native() -> http.Response {
+    let res: http.Response = http.Response.text(405, "Method Not Allowed\n")
+    res.content_type = "text/plain"
+    res.headers = "Allow: GET, HEAD, POST, PUT, DELETE, PATCH, OPTIONS\r\n"
+    res
 }
 
 /// One public request inside its app's root span, its app's gate entered. The gate is left with the
 /// answer: here, or in `finished_app` when the app's call is suspended.
 pub fn started_app(site: Site, app: str, path: str, request: Vec<u8>, on: Option<On>) -> Step needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
-    let root: Option<Open> = open_span(app, "GET /$app/$path")
+    let native: bool = native_app(site, app)
+    let method: str = method_in(request.view_of())
+    // Routed for Wasm apps only.
+    if native && (method == "TRACE" || method == "QUERY") {
+        apps.Gate.leave(app)
+        return Step.Answered(not_for_native())
+    }
+    // A native app's span is named `GET` whatever the method.
+    let root: Option<Open> = open_span(app, "${if native { "GET" } else { method }} /$app/$path")
     let run: Option<Open> = .None
     let got: Got = try { run_app(site, app, path, request, on, mut run)? } catch {
         std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => {
@@ -452,9 +477,9 @@ pub layer Public(site: Site): http.Exchange needs { apps.Runner, apps.Gate, apps
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, "/{app}", 0, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
         b.add_with_plan(.Get, "/{app}/*path", 1, http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
-        // A body is as long as the door takes.
-        let writes: [http.Method; 5] = [.Post, .Put, .Patch, .Delete, .Options]
-        for i in 0u64..5 {
+        // A body is as long as the door takes. `TRACE` and `QUERY` reach Wasm apps only.
+        let writes: [http.Method; 7] = [.Post, .Put, .Patch, .Delete, .Options, .Trace, .Query]
+        for i in 0u64..7 {
             b.add_with_plan(writes[i], "/{app}", 2 + 2 * i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
             b.add_with_plan(writes[i], "/{app}/*path", 3 + 2 * i.to_u32(), http.BodyPlan.Worker { max_bytes: .Some(BODY_MAX) })?
         }

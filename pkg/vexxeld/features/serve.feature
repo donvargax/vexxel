@@ -46,6 +46,9 @@ Feature: Apps served side by side, deployed and rolled back
     And "/web/headers" with header "x-name: bo" answers with a line "x-name: bo"
     And a "GET" of "/web/interim" with header "" and body "" answers 200 with "still 200"
     And a POST of "/web" with 100000 bytes of body answers 201 with all of them
+    And "/web/holiday" answers 201 with "path=holiday query="
+    And "/web/invoice" answers 201 with "path=invoice query="
+    And "/web/a-path-that-is-much-longer-than-sixty-four-bytes/so-the-sample-has-to-grow-its-buffer/twice-over-to-hold-all-of-it/end" answers 201 with "path=a-path-that-is-much-longer-than-sixty-four-bytes/so-the-sample-has-to-grow-its-buffer/twice-over-to-hold-all-of-it/end query="
 
   @ID-REQUEST-02
   Scenario Outline: An app is given every method the public door forwards
@@ -60,6 +63,8 @@ Feature: Apps served side by side, deployed and rolled back
       | PATCH   | q    |
       | DELETE  |      |
       | OPTIONS |      |
+      | QUERY   | s    |
+      | TRACE   |      |
 
   @ID-REQUEST-03
   Scenario: An app that reads only the path still answers, whatever the method
@@ -67,6 +72,29 @@ Feature: Apps served side by side, deployed and rolled back
     When "hello" is deployed to "web"
     Then "/web/ana" answers 200 with "hi ana"
     And a "POST" of "/web/ana" with header "x-name: bo" and body "ignored" answers 200 with "hi ana"
+
+  @ID-REQUEST-04
+  Scenario: A Wasm request's span is named after its method
+    Given a running server with a collector
+    When "echo" is deployed to "web"
+    Then a "POST" of "/web/things" with header "" and body "b" answers 201 with "POST path=things query= name=(none) body=b"
+    And a "HEAD" of "/web/peek" is answered with the header "x-echo" set to "HEAD"
+    And the collector has a span "POST /web/things" from "web"
+    And the collector has a span "HEAD /web/peek" from "web"
+
+  @ID-REQUEST-05 @only-binary
+  Scenario: A HEAD reaches the app and its reply has no body
+    Given a running server
+    When "echo" is deployed to "web"
+    Then the reply to a HEAD of "/web" ends at its headers
+
+  @ID-REQUEST-06 @only-in-process
+  Scenario: A native app is not given the methods only Wasm apps take
+    Given a running server
+    When a native app that says "one" is deployed to "web"
+    Then a "TRACE" of "/web/ana" is refused as the door refuses a method it does not route
+    And a "QUERY" of "/web/ana" is refused as the door refuses a method it does not route
+    And "/web/ana" answers 200 with "one ana"
 
   @ID-DEPLOY-01 @smoke
   Scenario: A rollback serves what was served before

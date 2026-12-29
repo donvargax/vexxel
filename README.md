@@ -455,8 +455,10 @@ the whole length, so a call with an empty buffer asks how much room to make. The
 `Content-Length` and `x-deployment` itself, and drops a reply's `Connection`, `Transfer-Encoding`,
 `Trailer` and `Upgrade` headers, its `Content-Length`, and lines that are not valid headers.
 
-Every app is given `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`; one that reads
-only the path answers each of them the same way. Other methods do not reach an app.
+A Wasm app is given `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `TRACE` and
+`QUERY`; one that reads only the path answers each of them the same way. The reply to a `HEAD`
+carries the headers and no body. No other method reaches an app: Blood's server answers `CONNECT`
+and methods it does not know (with `400` or `501`) before any route.
 
 With the sample built as in [Try it](#try-it):
 
@@ -563,7 +565,8 @@ runner busy waits too, with no limit on the number unless you start the server w
 ### Native apps
 
 **For a real app, use a native app.** The public door forwards `GET`, `HEAD`, `POST`, `PUT`,
-`PATCH`, `DELETE` and `OPTIONS` to every app. A `HEAD` response has no body. The server returns 501 for `PROPFIND`
+`PATCH`, `DELETE` and `OPTIONS` to native apps; it answers them `405` for `TRACE` and `QUERY`,
+which only [Wasm apps](#what-a-hosted-app-can-do) take. A `HEAD` response has no body. The server returns 501 for `PROPFIND`
 before the app runs.
 
 **Early work, on x86-64 Linux.** A server started with
