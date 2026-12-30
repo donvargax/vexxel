@@ -53,6 +53,7 @@ pub fn main() -> u8 {
         apps.Native,
         vexxeld.NoHostnames,
         Pipe,
+        tls.Unaudited,
     } { provide { apps.LoadedHost, apps.LinuxDescriptors } {
         if rest.is_empty() || rest[0] != "serve" { return provide { vexxeld.NoSource } { vexxeld.start(rest) } }
         let count: Option<u64> = try std.text.parse_u64(runners)

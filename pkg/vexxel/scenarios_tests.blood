@@ -38,7 +38,7 @@ test "ID-CLI-DEPLOY-01 A folder is deployed and answers [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -114,7 +114,7 @@ test "ID-CLI-DEPLOY-02 A second version is listed and rolled back [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -190,7 +190,7 @@ test "ID-CLI-DEPLOY-03 An agent reads the three commands as JSON [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -250,7 +250,7 @@ test "ID-CLI-DEPLOY-04 A name other than the package's [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -312,7 +312,7 @@ test "ID-CLI-DEPLOY-05 A first deployment cannot be rolled back [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -374,7 +374,7 @@ test "ID-CLI-DEPLOY-06 A build that fails deploys nothing [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -438,7 +438,7 @@ test "ID-CLI-DEPLOY-08 Without the shared key nothing is deployed [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -494,7 +494,7 @@ test "ID-CLI-DEPLOY-07-r1 A command that cannot be done says why [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -550,7 +550,7 @@ test "ID-CLI-DEPLOY-07-r2 A command that cannot be done says why [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -606,7 +606,7 @@ test "ID-CLI-DEPLOY-07-r3 A command that cannot be done says why [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -662,7 +662,7 @@ test "ID-CLI-DEPLOY-07-r4 A command that cannot be done says why [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -718,7 +718,7 @@ test "ID-CLI-DEPLOY-07-r5 A command that cannot be done says why [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -774,7 +774,7 @@ test "ID-CLI-DEPLOY-07-r6 A command that cannot be done says why [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -830,7 +830,7 @@ test "ID-CLI-DEPLOY-07-r7 A command that cannot be done says why [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -886,7 +886,7 @@ test "ID-CLI-DEPLOY-07-r8 A command that cannot be done says why [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -942,7 +942,7 @@ test "ID-CLI-DEPLOY-07-r9 A command that cannot be done says why [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -998,7 +998,7 @@ test "ID-CLI-DEPLOY-07-r10 A command that cannot be done says why [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -1054,7 +1054,7 @@ test "ID-CLI-DEPLOY-07-r11 A command that cannot be done says why [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -1110,7 +1110,7 @@ test "ID-CLI-DEPLOY-07-r12 A command that cannot be done says why [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -1172,7 +1172,7 @@ test "ID-CLI-TRUST-01 One command trusts the server and says how to undo it [bin
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -1234,7 +1234,7 @@ test "ID-CLI-TRUST-02 Trusting again changes nothing [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -1294,7 +1294,7 @@ test "ID-CLI-TRUST-03 Deploying trusts nothing [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -1352,7 +1352,7 @@ test "ID-CLI-TRUST-04 A script reads what was trusted as JSON [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -1442,7 +1442,7 @@ test "ID-CLI-TRUST-06-r1 A trust command that cannot be done says why [binary]" 
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -1500,7 +1500,7 @@ test "ID-CLI-TRUST-06-r2 A trust command that cannot be done says why [binary]" 
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -1558,7 +1558,7 @@ test "ID-CLI-TRUST-06-r3 A trust command that cannot be done says why [binary]" 
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -1616,7 +1616,7 @@ test "ID-CLI-TRUST-06-r4 A trust command that cannot be done says why [binary]" 
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -1665,7 +1665,7 @@ test "ID-CLI-TRUST-07 Trusting touches no file of the person's [binary]" {
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?
@@ -1708,7 +1708,7 @@ test "ID-CLI-TRUST-08 A store that cannot be used leaves the person's files alon
     let bdd_failure: str = ""
     if true {
         provide { std.sys.Host, http.DnsLookup } {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let bin: str = built("VEXXEL_BIN")?
                 let server_bin: str = built("VEXXELD_BIN")?
                 let dir: std.test.TempDir = temp_dir()?

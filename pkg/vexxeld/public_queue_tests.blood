@@ -87,7 +87,7 @@ priv fn send_waiting(port: u64, mut waiting: Vec<std.os.Fd>) needs { std.sys.Net
 @tag("smoke")
 @tag("linux")
 test "the public door answers every request, however many are waiting" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe, tls.Unaudited } {
         provide { std.sys.MemFs, NoHostnames } {
             let stop = std.sync.WaitFlag.new()
             provide { Answers, Held, apps.Meters, Counters, Watches, apps.LoadedHost, apps.LinuxDescriptors } {
@@ -205,7 +205,7 @@ priv fn native_version(says: str) -> Vec<u8> { std.bytes.of_str("//vexxel:native
 @tag("smoke")
 @tag("linux")
 test "a native app's requests reach its owning lane with no other lane between, across version switches" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe, tls.Unaudited } {
         provide { std.sys.MemFs, NoHostnames } {
             let stop = std.sync.WaitFlag.new()
             let owners = std.sync.Shared.new_mutex<Map<str, u64>>(Map.new<str, u64>())
@@ -290,7 +290,7 @@ priv fn status_at(app: str, port: u64) -> u64 needs { std.sys.Fs, std.sys.Net, s
     }
 }
 
-priv fn is_deployed(site: Site, app: str) -> bool needs { Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn is_deployed(site: Site, app: str) -> bool needs { std.sys.Random, Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } {
     let done: Option<http.Response> = try deploy(site, app, std.bytes.of_str("module").view_of())
     match move done { .Some(res) => res.status == 200, .None => false }
 }
@@ -303,7 +303,7 @@ priv fn wait_for_slow() needs { std.sys.Fs, std.sys.Clock } {
 @tag("smoke")
 @tag("linux")
 test "deploys of new names leave a request under way at a hostname alone, and are served at once" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe, tls.Unaudited } {
         provide { std.sys.MemFs, apps.LinuxDescriptors } {
             let stop = std.sync.WaitFlag.new()
             try {

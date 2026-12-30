@@ -87,7 +87,7 @@ pub layer NoHostnames: Hostnames {
 }
 
 /// A server about to run: `run_doors` runs it.
-pub linear struct Opening { server: http.BoundServer, secured: tls.TlsServer }
+pub linear struct Opening { server: http.BoundServer, secured: tls.Server }
 
 /// The server that takes the connections now, and its socket's number in this process.
 priv struct Live { door: http.ServerHandle, socket: i32 }
@@ -118,7 +118,7 @@ priv fn socket_of(raw: i32) -> Option<str> needs { std.sys.Fs } { try std.sys.Fs
 
 /// A server on the shared socket with every certificate there is now, and the number of the socket
 /// of the one it takes over from, -1 when there was none.
-priv fn next_server(mut d: Doors) -> (Opening, i32) needs { apps.Descriptors } fails { std.sys.IoError, tls.ServerConfigError } {
+priv fn next_server(mut d: Doors) -> (Opening, i32) needs { tls.Tls, apps.Descriptors } fails { std.sys.IoError, tls.Error, tls.ServerConfigError } {
     let .Some(socket) = d.socket else { fail std.sys.io(std.sys.IoKind.Invalid, "the HTTPS socket") }
     // An unknown name ends the handshake: no certificate is offered that a person could be asked
     // to accept. A client that sends no name gets the first certificate, `localhost`.
@@ -132,10 +132,10 @@ priv fn next_server(mut d: Doors) -> (Opening, i32) needs { apps.Descriptors } f
             },
         }
     }
-    let secured: tls.TlsServer = tls.TlsServer.from_config(move config)?
+    let secured: tls.Server = tls.Tls.open_server(move config)?
     let own: std.os.Fd = try { second(socket)? } catch {
         e => {
-            secured.close()
+            tls.Tls.close_server(move secured)
             fail e
         },
     }
@@ -153,14 +153,14 @@ priv fn next_server(mut d: Doors) -> (Opening, i32) needs { apps.Descriptors } f
     (Opening { server, secured }, before)
 }
 
-priv fn unopened(move o: Opening) needs { std.sys.Net } {
+priv fn unopened(move o: Opening) needs { tls.Tls, std.sys.Net } {
     let Opening { server, secured } = move o
-    secured.close()
+    tls.Tls.close_server(move secured)
     http.BoundServer.close(move server)
 }
 
 /// Hands a server to `run_doors`, unless the doors are closing.
-priv fn handed(coming: std.sync.Channel<Opening>, move o: Opening) needs { std.sys.Net } {
+priv fn handed(coming: std.sync.Channel<Opening>, move o: Opening) needs { tls.Tls, std.sys.Net } {
     match coming.try_send(move o) {
         .Ok(_) => (),
         .Err(.Full { item }) => unopened(move item),
@@ -235,7 +235,7 @@ priv fn signed(o: Options, data: str) -> (Signer, Vec<Leaf>) needs { std.sys.Fs,
 
 /// Opens the hostnames' door before the control door takes a deploy. Without a port or an
 /// authority the server runs without hostnames.
-priv fn open_https(o: Options, data: str) -> HttpsDoor needs { apps.Descriptors, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+priv fn open_https(o: Options, data: str) -> HttpsDoor needs { tls.Tls, apps.Descriptors, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let coming: std.sync.Channel<Opening> = std.sync.Channel.new<Opening>(0)
     let by: Option<Signer> = .None
     let leaves: Vec<Leaf> = []
@@ -270,7 +270,7 @@ priv fn open_https(o: Options, data: str) -> HttpsDoor needs { apps.Descriptors,
 }
 
 /// A deploy's certificates and the server that has them; the number of the socket it takes over.
-priv fn add_app(mut d: Doors, app: str, domain: str) -> Option<(Opening, i32)> needs { apps.Descriptors, std.sys.Random } fails { std.sys.IoError, tls.CertWriteError, tls.ServerConfigError } {
+priv fn add_app(mut d: Doors, app: str, domain: str) -> Option<(Opening, i32)> needs { tls.Tls, apps.Descriptors, std.sys.Random } fails { std.sys.IoError, tls.CertWriteError, tls.Error, tls.ServerConfigError } {
     if d.closed || d.socket is .None { return .None }
     let .Some(by) = d.signer else { return .None }
     let new: Vec<Leaf> = []
@@ -287,7 +287,7 @@ priv fn add_app(mut d: Doors, app: str, domain: str) -> Option<(Opening, i32)> n
     .Some(next_server(mut d)?)
 }
 
-pub layer HttpsHostnames(all: std.sync.Shared<std.sync.Mutex<Doors>>, coming: std.sync.Channel<Opening>, domain: str): Hostnames needs { apps.Descriptors, std.Log, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random } {
+pub layer HttpsHostnames(all: std.sync.Shared<std.sync.Mutex<Doors>>, coming: std.sync.Channel<Opening>, domain: str): Hostnames needs { tls.Tls, apps.Descriptors, std.Log, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random } {
     fn opened(app: str) -> Named {
         let port: u64 = std.sync.Shared.with_mutex<Doors, u64>(all, |mut d: Doors| -> u64 { d.port })
         if port == 0 { return Named { addresses: [], none: "" } }
@@ -331,7 +331,7 @@ priv fn shut_https(door: HttpsDoor) {
     door.more.close()
 }
 
-priv fn run_door(move o: Opening) needs { http.Exchange, http.WorkerLane, http.SseHub, http.Ticker, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+priv fn run_door(move o: Opening) needs { tls.Tls, http.Exchange, http.WorkerLane, http.SseHub, http.Ticker, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let Opening { server, secured } = move o
     try { server.run_tls(move secured)? } catch {
         std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("vexxeld: the hostnames stopped: $path"),
@@ -345,7 +345,7 @@ priv struct Runners { idle: u64, busy: u64 }
 
 /// Runs one server after another until the doors close. When the last idle runner is given one it
 /// asks for another runner: a request that takes long keeps the server it came to, and its runner.
-priv fn runner(coming: std.sync.Channel<Opening>, more: std.sync.Channel<bool>, count: std.sync.Shared<std.sync.Mutex<Runners>>) needs { http.Exchange, http.WorkerLane, http.SseHub, http.Ticker, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+priv fn runner(coming: std.sync.Channel<Opening>, more: std.sync.Channel<bool>, count: std.sync.Shared<std.sync.Mutex<Runners>>) needs { tls.Tls, http.Exchange, http.WorkerLane, http.SseHub, http.Ticker, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     while true {
         let next: Opening = try { coming.recv()? } catch { std.sync.ChannelClosed => { return } }
         let last: bool = std.sync.Shared.with_mutex<Runners, bool>(count, |mut r: Runners| -> bool {
@@ -366,7 +366,7 @@ priv fn runner(coming: std.sync.Channel<Opening>, more: std.sync.Channel<bool>, 
 /// answers and one for the next, because a task begun when a deploy comes can wait a third of a
 /// second for a thread. When the doors close, what is under way gets the time the plain door
 /// gives it.
-priv fn run_doors(door: HttpsDoor) needs { http.Exchange, http.WorkerLane, http.SseHub, http.Ticker, http.PipeLane, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+priv fn run_doors(door: HttpsDoor) needs { tls.Tls, http.Exchange, http.WorkerLane, http.SseHub, http.Ticker, http.PipeLane, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let count = std.sync.Shared.new_mutex<Runners>(Runners { idle: 0, busy: 0 })
     defer std.sync.Shared.release_mutex(move count)
     scope {
@@ -385,7 +385,7 @@ priv fn run_doors(door: HttpsDoor) needs { http.Exchange, http.WorkerLane, http.
     }
 }
 
-priv fn released_https(move door: HttpsDoor) needs { std.sys.Net } {
+priv fn released_https(move door: HttpsDoor) needs { tls.Tls, std.sys.Net } {
     let HttpsDoor { all, coming, more } = move door
     std.sync.Channel.release(move more)
     coming.close_drain { move o => unopened(move o) }

@@ -1,0 +1,19 @@
+/// The `vexxeld` program's root, in a file of its own: a package another one depends on cannot
+/// grant the machine, so `live/workspace.sh` leaves this file out of its copy.
+namespace vexxeld
+
+pub fn main() -> u8 {
+    let args: Vec<str> = provide { std.sys.Host } { std.os.args() }
+    // The one outgoing call is telemetry, to the collector the operator named: plain HTTP to a
+    // private address is what Devour on the same machine or network speaks.
+    provide { std.Unsafe } { provide {
+        std.sys.Host,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.DnsLookup,
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        NoSource,
+        NoHostnames,
+        apps.Native,
+        tls.Unaudited,
+    } { provide { apps.LoadedHost, apps.LinuxDescriptors } { start(args) } } }
+}

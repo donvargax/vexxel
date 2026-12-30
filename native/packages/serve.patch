@@ -1,5 +1,5 @@
 diff --git a/pkg/http/app/routes.blood b/pkg/http/app/routes.blood
-index 72ffbb0..fd53c86 100644
+index 8f38ae1..9eb2e06 100644
 --- a/pkg/http/app/routes.blood
 +++ b/pkg/http/app/routes.blood
 @@ -1359,7 +1359,7 @@ pub fn listen(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoEr
@@ -66,10 +66,10 @@ index b2e1feb..f41dfdc 100644
      }
  }
 diff --git a/pkg/http/server/app_service.blood b/pkg/http/server/app_service.blood
-index 9cb6d68..7afec92 100644
+index 185d4f2..6550276 100644
 --- a/pkg/http/server/app_service.blood
 +++ b/pkg/http/server/app_service.blood
-@@ -831,10 +831,39 @@ priv fn serve_router_on(
+@@ -840,10 +840,39 @@ priv fn serve_router_on(
      }
  }
  
@@ -112,7 +112,7 @@ index 9cb6d68..7afec92 100644
  }
  
  /// Listens on `options.addr:port` (default [[LOOPBACK]]; use [[ANY_ADDR]] for every interface)
-@@ -864,12 +893,7 @@ pub fn serve_with(port: u16, options: ServeOptions, on_tick: |u64| -> TickAction
+@@ -873,12 +902,7 @@ pub fn serve_with(port: u16, options: ServeOptions, on_tick: |u64| -> TickAction
  /// delegate `Poll.open` to [[std.sys.Poll.Live]] return a system queue and are treated as
  /// `Poll.Live`).
  pub fn serve_on(listener: std.os.Fd, options: ServeOptions, on_tick: |u64| -> TickAction) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict } {
@@ -127,10 +127,10 @@ index 9cb6d68..7afec92 100644
  
  /// Serves like [[serve_on]], draining as soon as `signals` delivers a signal or `on_tick` returns
 diff --git a/pkg/http/server/exchange.blood b/pkg/http/server/exchange.blood
-index 6584a36..ccfb51e 100644
+index 82382a4..77fcd1f 100644
 --- a/pkg/http/server/exchange.blood
 +++ b/pkg/http/server/exchange.blood
-@@ -2112,3 +2112,123 @@ pub fn TestServer.get(server: TestServer, target: str) -> TestRes needs { Exchan
+@@ -2118,3 +2118,123 @@ pub fn TestServer.get(server: TestServer, target: str) -> TestRes needs { Exchan
  pub fn TestServer.post_json<T: std.Json>(server: TestServer, target: str, value: T) -> TestRes needs { Exchange } {
      server.call(TestReq.post(target).json<T>(value))
  }
@@ -255,10 +255,10 @@ index 6584a36..ccfb51e 100644
 +    std.os.vexxel_serve(|| -> () { vexxel_call_exchange(router, config, std.os.vexxel_request(), date_cache.now()) })
 +}
 diff --git a/pkg/http/server/server.blood b/pkg/http/server/server.blood
-index b1280cc..e8a0175 100644
+index 82a0ab6..1fb728e 100644
 --- a/pkg/http/server/server.blood
 +++ b/pkg/http/server/server.blood
-@@ -916,10 +916,20 @@ priv fn bound_server_tls_loop(move s: BoundServer, move server: tls.TlsServer) n
+@@ -914,10 +914,20 @@ priv fn bound_server_tls_loop(move s: BoundServer, move server: tls.Server) need
  /// the `io_uring` reactor and falls back to the `Poll` [[Reactor]] if `io_uring` is unavailable.
  /// Fails with `IoKind.Invalid` if `s` was bound with
  /// [[BoundServer.bind_unix]] (use [[BoundServer.run_unix]] instead).
@@ -282,7 +282,7 @@ index b1280cc..e8a0175 100644
  }
  
  /// Like [[BoundServer.run]], also watching `signals`: `SIGHUP` bumps `generation` (matching
-@@ -928,9 +938,7 @@ pub fn BoundServer.run(move s: BoundServer) needs { Exchange, Ticker, SseHub, Wo
+@@ -926,9 +936,7 @@ pub fn BoundServer.run(move s: BoundServer) needs { Exchange, Ticker, SseHub, Wo
  /// signal (such as `SIGINT` or `SIGTERM`) clears readiness and triggers graceful drain.
  /// Always runs on the `Poll` [[Reactor]] rather than `io_uring` on Linux.
  pub fn BoundServer.run_on_signals(move s: BoundServer, signals: std.sys.SignalWatcher) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, RouteConflict } {
@@ -294,10 +294,10 @@ index b1280cc..e8a0175 100644
  
  /// Like [[BoundServer.run]], for a Unix-domain [[BoundServer]] created with
 diff --git a/pkg/http/server/worker.blood b/pkg/http/server/worker.blood
-index 89ca10c..07c4cce 100644
+index 6e70c50..33c7023 100644
 --- a/pkg/http/server/worker.blood
 +++ b/pkg/http/server/worker.blood
-@@ -127,6 +127,10 @@ pub service WorkerLane default WorkerLane.None {
+@@ -137,6 +137,10 @@ pub service WorkerLane default WorkerLane.None {
      /// released or closed reactor. When an open, unbound pool reaches `0`, another reactor may
      /// claim it.
      fn in_flight() -> u64;
@@ -308,7 +308,7 @@ index 89ca10c..07c4cce 100644
  }
  
  /// Zero-cost default [[WorkerLane]] that keeps [[BodyPlan.Worker]] routes inline on [[Exchange]].
-@@ -847,9 +851,21 @@ priv fn worker_pool_drain_into(pool: WorkerPool, reactor_id: u64, mut out: Vec<O
+@@ -857,9 +861,21 @@ priv fn worker_pool_drain_into(pool: WorkerPool, reactor_id: u64, mut out: Vec<O
      count
  }
  
@@ -331,7 +331,7 @@ index 89ca10c..07c4cce 100644
      fn is_active() -> bool { true }
      fn is_closed() -> bool { worker_pool_is_closed(pool) }
      fn max_response_bytes() -> u64 { worker_pool_max_resp(pool) }
-@@ -859,5 +875,12 @@ pub layer http.WorkerLane.FromPool(pool: WorkerPool): WorkerLane needs { SseHub
+@@ -869,5 +885,12 @@ pub layer http.WorkerLane.FromPool(pool: WorkerPool): WorkerLane needs { SseHub
          worker_pool_try_submit(pool, reactor_id, conn, meta, move req, move body)
      }
      fn drain_into(reactor_id: u64, mut out: Vec<OffloadResult<Outcome>>) -> u64 { worker_pool_drain_into(pool, reactor_id, mut out) }
@@ -346,10 +346,10 @@ index 89ca10c..07c4cce 100644
  }
 \ No newline at end of file
 diff --git a/std/os.blood b/std/os.blood
-index 68b3da8..477cbea 100644
+index 464f77b..666a840 100644
 --- a/std/os.blood
 +++ b/std/os.blood
-@@ -682,3 +682,64 @@ pub fn std.os.shell_quote(x: str) -> str {
+@@ -699,3 +699,64 @@ pub fn std.os.shell_quote(x: str) -> str {
      let len = out.len()
      text_into_str(out.into_buf(), len)
  }
@@ -414,21 +414,8 @@ index 68b3da8..477cbea 100644
 +    if std.rt.vexxel_record() == 0 { return -1i32 }
 +    provide { VexxelBytes } { VexxelBytes.dup(fd) }
 +}
-diff --git a/std/os/fd/dir.blood b/std/os/fd/dir.blood
-index 3a19582..0b8121f 100644
---- a/std/os/fd/dir.blood
-+++ b/std/os/fd/dir.blood
-@@ -131,7 +131,7 @@ pub fn std.os.BorrowedDirFd.sync(dir: std.os.BorrowedDirFd) needs { std.os.Libc
-         if std.os.linux() {
-             loop {
-                 let got: std.os.Attempt<()> = try {
--                    std.os.Libc.fsync(raw)?
-+                    std.os.vexxel_fsync(raw)?
-                     std.os.Attempt.Done { value: () }
-                 } catch {
-                     std.os.Errno { code } => std.os.interrupted(code),
 diff --git a/std/rt/smloop.blood b/std/rt/smloop.blood
-index 0e5b283..a3967f4 100644
+index aceaa10..a5cf19d 100644
 --- a/std/rt/smloop.blood
 +++ b/std/rt/smloop.blood
 @@ -90,7 +90,6 @@ priv const T_BYTES: u64 = 264
@@ -714,7 +701,7 @@ index 29ac531..52e90e8 100644
                  sf.land(mine, work())
              },
 diff --git a/std/sync/semaphore.blood b/std/sync/semaphore.blood
-index f498407..e2393c8 100644
+index c93960e..5a4c17f 100644
 --- a/std/sync/semaphore.blood
 +++ b/std/sync/semaphore.blood
 @@ -111,6 +111,7 @@ priv fn sem_try_acquire_guarded(s: Semaphore, n: u64, node_a: u64, depth: u64) -
@@ -734,32 +721,32 @@ index f498407..e2393c8 100644
              sem_wake(s);
              std.rt.mutex_unwind_leave(tok);
 diff --git a/std/sys/fs/os.blood b/std/sys/fs/os.blood
-index dcbaccb..6f94c36 100644
+index 3ff7270..13ac5f4 100644
 --- a/std/sys/fs/os.blood
 +++ b/std/sys/fs/os.blood
-@@ -906,7 +906,7 @@ pub fn std.os.sync(fd: std.os.Fd) needs { std.os.Libc } fails { std.os.Errno } {
+@@ -787,7 +787,7 @@ pub fn std.os.preallocate(fd: std.os.Fd, len: u64) needs { std.os.Libc } fails {
+ /// Calls `fsync(raw)`, retrying `EINTR`. Fails `ENOSYS` on Windows.
+ priv fn fsync_retry(raw: i32) needs { std.os.Libc } fails { std.os.Errno } {
+     if std.os.target() is .Windows { fail std.os.Errno { code: std.os.ENOSYS } };
+-    let _ = retry_eintr<i32>({ => try std.os.Libc.fsync(raw) })?
++    retry_eintr<()>({ => try std.os.vexxel_fsync(raw) })?
+ }
+ 
+ /// Flushes `raw` with `fcntl(cmd)`, or with a plain `fsync` where the file system has no such
+@@ -827,7 +827,7 @@ pub fn std.os.sync_ordered(fd: std.os.Fd) needs { std.os.Libc } fails { std.os.E
+     if std.os.target() is .Windows {
+         std.rt.win_sync(raw)?
      } else if std.os.linux() {
-         loop {
-             let got: std.os.Attempt<()> = try {
--                std.os.Libc.fsync(raw)?;
-+                std.os.vexxel_fsync(raw)?;
-                 std.os.Attempt.Done { value: () }
-             } catch {
-                 std.os.Errno { code } => std.os.interrupted(code),
-@@ -927,7 +927,7 @@ pub fn std.os.sync_ordered(fd: std.os.Fd) needs { std.os.Libc } fails { std.os.E
-     } else if std.os.linux() {
-         loop {
-             let got: std.os.Attempt<()> = try {
--                std.os.Libc.fdatasync(raw)?;
-+                std.os.vexxel_fdatasync(raw)?;
-                 std.os.Attempt.Done { value: () }
-             } catch {
-                 std.os.Errno { code } => std.os.interrupted(code),
+-        let _ = retry_eintr<i32>({ => try std.os.Libc.fdatasync(raw) })?
++        retry_eintr<()>({ => try std.os.vexxel_fdatasync(raw) })?
+     } else {
+         fcntl_or_fsync(raw, std.os.F_BARRIERFSYNC)?
+     }
 diff --git a/std/sys/poll/backend.blood b/std/sys/poll/backend.blood
-index c029937..3aa6a8a 100644
+index 2bfc8cc..c87b607 100644
 --- a/std/sys/poll/backend.blood
 +++ b/std/sys/poll/backend.blood
-@@ -537,11 +537,12 @@ priv fn linux_wait_raw(ep: i32, mut mode: std.sys.LinuxWaitMode, mut batch: std.
+@@ -596,11 +596,12 @@ priv fn linux_wait_raw(ep: i32, mut mode: std.sys.LinuxWaitMode, mut batch: std.
          std.Option.Some { value: ns } => ns > 0u64 && mode is std.sys.LinuxWaitMode.Pwait2,
          std.Option.None {} => false,
      };

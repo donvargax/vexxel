@@ -1,6 +1,6 @@
 /// Each app's logs and traces for Devour, under the app's own name. `log.Ring` buffers what
 /// `std.Log` is told, a record's target being its app; `export_loop` sends it grouped by app,
-/// because `log.otlp`'s own exporter has one `service.name` for the whole process. What the
+/// because `otel.http`'s own sink has one `service.name` for the whole process. What the
 /// collector cannot take yet waits in memory, with no bound, and is lost if the process dies.
 namespace vexxeld
 
@@ -53,13 +53,90 @@ pub layer SeededIds: std.Log needs { std.sys.Clock } {
     fn begin_span(_level: std.log.Level, _target: str, parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
         let wall: i64 = std.sys.Clock.wall().ns
         let now: u64 = std.sys.Clock.now()
-        let ids = log.internal.id_gen_seeded(if wall < 0 { 0 } else { wall.to_u64() }, now)
-        let (meta, _) = log.internal.resolve_span_meta(ids, parent, .None, now)
-        .Some(log.internal.span_meta_pack(meta))
+        let ids = log.SpanTracker.IdGenerator.seeded(if wall < 0 { 0 } else { wall.to_u64() }, now)
+        let (meta, _) = ids.resolve(parent, .None, now)
+        .Some(meta.to_open())
     }
     fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
         let _ = std.log.SpanOpen.into_parts(move open)
     }
+}
+
+/// A field given twice keeps its last value.
+priv fn attributes(fields: [log.OwnedField]) -> Vec<otel.Attribute> {
+    let out: Vec<otel.Attribute> = []
+    for i in 0..fields.len() {
+        let shadowed: bool = for j in (i + 1)..fields.len() {
+            if fields[j].key == fields[i].key { break true }
+        } else { false }
+        if shadowed { continue }
+        let key: str = fields[i].key
+        out.push(match fields[i].value {
+            .Str(s) => otel.Attribute.str(key, s),
+            .Bool(b) => otel.Attribute.bool(key, b),
+            .Int(v) => otel.Attribute.int(key, v),
+            .Uint(u) => if u <= std.i64.MAX.to_u64() { otel.Attribute.int(key, u.to_i64()) } else { otel.Attribute.str(key, "${u}") },
+            .Float(f) => otel.Attribute.float(key, f),
+        })
+    }
+    out
+}
+
+priv fn severity_text(level: std.log.Level) -> str {
+    match level { .Trace => "TRACE", .Debug => "DEBUG", .Info => "INFO", .Warn => "WARN", .Error => "ERROR" }
+}
+
+/// An app's events as an OTLP `ExportLogsServiceRequest`, with `service.name` the app.
+priv fn encode_logs(app: str, records: [log.OwnedRecord]) -> Vec<u8> {
+    let out: Vec<otel.LogRecord> = []
+    for r in records {
+        if r.kind != .Event { continue }
+        let ts: u64 = if r.ts_ns < 0 { 0 } else { r.ts_ns.to_u64() }
+        let (flags, trace_id, span_id): (u8, Option<std.log.TraceId>, Option<std.log.SpanId>) = match r.ctx {
+            .Some(c) => (c.flags, .Some(c.trace_id), .Some(c.span_id)),
+            .None => (0u8, .None, .None),
+        }
+        out.push(otel.LogRecord {
+            time_unix_nano: ts,
+            severity_number: otel.SeverityNumber.from_level(r.level),
+            severity_text: severity_text(r.level),
+            body: .Some(.Str(r.msg.clone())),
+            attributes: attributes(r.fields.view_of()),
+            flags,
+            trace_id,
+            span_id,
+            observed_time_unix_nano: ts,
+        })
+    }
+    otel.encode_export_logs_request(otel.ExportLogsRequest {
+        resource_logs: [otel.ResourceLogs {
+            resource: otel.Resource.with_service_name(app),
+            scope_logs: [otel.ScopeLogs { scope: otel.Scope.new(app), log_records: move out }],
+        }],
+    })
+}
+
+/// An app's ended spans as an OTLP `ExportTraceServiceRequest`, with `service.name` the app.
+priv fn encode_traces(app: str, records: [log.OwnedRecord]) -> Vec<u8> {
+    let spans: Vec<otel.SpanData> = []
+    for r in records {
+        if r.kind != .SpanEnd { continue }
+        let .Some(ctx) = r.ctx else { continue }
+        let end_ns: u64 = if r.ts_ns < 0 { 0 } else { r.ts_ns.to_u64() }
+        spans.push(otel.SpanData {
+            context: otel.TraceContext { span: ctx },
+            parent_span_id: r.parent_id,
+            parent_locality: .Local,
+            name: r.msg.clone(),
+            kind: .Internal,
+            start_time_unix_nano: std.u64.saturating_sub(end_ns, r.duration_ns),
+            end_time_unix_nano: end_ns,
+            attributes: attributes(r.fields.view_of()),
+            status: match r.status { .Unset => .Unset, .Ok => .Ok, .Error => .Error("") },
+            scope: otel.Scope.new(app),
+        })
+    }
+    otel.encode_spans_proto(otel.Resource.with_service_name(app), spans.view_of())
 }
 
 /// One encoded request waiting to be delivered.
@@ -82,8 +159,8 @@ pub fn encode(buf: log.Ring.Buffer, mut waiting: std.VecDeque<Batch>) needs { St
             if r.kind == .Event { events += 1 }
             if r.kind == .SpanEnd { spans += 1 }
         }
-        if events > 0 { waiting.push_back(Batch { signal: "logs", body: log.otlp.encode_logs(app, mine.view_of()), records: events }) }
-        if spans > 0 { waiting.push_back(Batch { signal: "traces", body: log.otlp.encode_traces(app, mine.view_of()), records: spans }) }
+        if events > 0 { waiting.push_back(Batch { signal: "logs", body: encode_logs(app, mine.view_of()), records: events }) }
+        if spans > 0 { waiting.push_back(Batch { signal: "traces", body: encode_traces(app, mine.view_of()), records: spans }) }
         rest = other
     }
 }

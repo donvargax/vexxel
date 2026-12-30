@@ -408,7 +408,7 @@ priv fn asks_database(m: wasm.Module) -> bool {
 
 /// Runs the guest with its app's database, when it asks for one and the run has one. The file is
 /// opened and closed per request.
-priv fn drive_with_data(m: wasm.Module, mut x: wasm.Instance, b: Bounds, path: str, request: [u8], mut ran: Ran) needs { std.sys.Fs, std.sys.Clock, std.Log } fails { wasm.Fault, std.sys.IoError, sql.Error } {
+priv fn drive_with_data(m: wasm.Module, mut x: wasm.Instance, b: Bounds, path: str, request: [u8], mut ran: Ran) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log } fails { wasm.Fault, std.sys.IoError, sql.Error } {
     if b.data_file.is_empty() || !asks_database(m) {
         provide { NoAppDb } { drive(m, mut x, b, path, request, mut ran)? }
         return
@@ -434,7 +434,7 @@ fn wasm_stores(module: [u8]) -> bool {
 }
 
 /// One request in a fresh instance.
-fn wasm_run(module: [u8], path: str, request: [u8], bounds: Bounds) -> Ran needs { std.sys.Fs, std.sys.Clock, std.Log } {
+fn wasm_run(module: [u8], path: str, request: [u8], bounds: Bounds) -> Ran needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log } {
     let ran: Ran = Ran { code: 0, body: [], kind: "", status: 0, head: "", fault: "", fuel: 0, memory: 0 }
     try {
         let m: wasm.Module = wasm.load(module)?
@@ -452,7 +452,7 @@ fn wasm_run(module: [u8], path: str, request: [u8], bounds: Bounds) -> Ran needs
     ran
 }
 
-pub layer WasmRunner: Runner needs { std.sys.Fs, std.sys.Clock, std.Log } {
+pub layer WasmRunner: Runner needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log } {
     fn check(_app: str, module: [u8]) -> Option<str> { wasm_check(module) }
     fn stores(module: [u8]) -> bool { wasm_stores(module) }
     fn run(module: [u8], path: str, request: [u8], bounds: Bounds) -> Ran { wasm_run(module, path, request, bounds) }

@@ -68,7 +68,7 @@ priv fn request(post: bool, path: str, body: str) -> http.TestReq {
     if post { http.TestReq.post(path).body_bytes(std.bytes.of_str(body).view_of()) } else { http.TestReq.get(path) }
 }
 
-priv fn at_control(site: vexxeld.Site, req: http.TestReq) -> Got needs { vexxeld.Source, apps.Runner, apps.Gate, vexxeld.Watch, vexxeld.Stats, vexxeld.Readings, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
+priv fn at_control(site: vexxeld.Site, req: http.TestReq) -> Got needs { std.sys.Random, vexxeld.Source, apps.Runner, apps.Gate, vexxeld.Watch, vexxeld.Stats, vexxeld.Readings, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, vexxeld.NoHostnames, vexxeld.Control(site) } {
         answer_of(http.call_exchange(req))?
     }
@@ -159,7 +159,7 @@ priv layer TestRoots(pem: Vec<u8>): std.sys.TlsRoots {
 
 priv fn fetch(url: str, post: bool, key: str, body: str) -> Got needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { http.InvalidHeader, http.ClientError } {
     // A first build of an app for Wasm takes longer than the client would wait.
-    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let req: http.ClientRequest = if post { http.ClientRequest.post(url).with_bytes_body(std.bytes.of_str(body)) } else { http.ClientRequest.get(url) }
         // A native build takes minutes, and the request waits for it.
         req = req.with_timeout(http.ClientTimeout { headers_ms: 1800000, total_ms: 1800000, idle_ms: 1800000 })
