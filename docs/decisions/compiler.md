@@ -1,4 +1,4 @@
-# Native apps are built by a fork of Blood
+# Native and live apps are built by a fork of Blood
 
 ## Problem
 
@@ -11,8 +11,18 @@ source and stays running.
 Native apps and the [live way](../../live/README.md) use [a fork of
 Blood](https://github.com/donvargax/blood). Its compiler turns calls that can wait into state
 machines, which can be set aside and resumed, and it has the commands that edit a kept source
-store. The server itself and Wasm apps are built with stock Blood. The [Dockerfile](../../Dockerfile)
-names both compilers.
+store.
+
+Which compiler builds an app depends on how it gets to the server, not only on its kind:
+
+- A live app is built by the server's resident compiler, the fork, whether it is native or Wasm.
+  The sample `greet` is a live Wasm app.
+- A native app sent with `vexxel deploy --native` is built by the server's fork.
+- A Wasm app sent with `vexxel deploy` is built on the sender's machine, with the `blood` found
+  there.
+
+The image's server and its sample `hello.wasm` are built with stock Blood. The
+[Dockerfile](../../Dockerfile) names both compilers.
 
 ## Not chosen
 
