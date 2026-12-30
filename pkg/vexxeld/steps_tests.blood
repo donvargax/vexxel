@@ -3089,3 +3089,76 @@ pub fn answers_calling_twice(app: str, times: u64, peer: str) needs { Driver, st
     }
     bdd.expect_contains("$peer, asked alone", replied(sent("/$peer/a", "")?), "hi a")?
 }
+
+/// A native app that opens its database by a relative name, as the README says an app may: it adds
+/// a note on `POST /add/WORD`, lists them on `GET /all`, and empties the write-ahead log on
+/// `POST /checkpoint`, which leaves the state a server stopped at SQLite's first checkpoint is in.
+priv const NATIVE_NOTES: str = r###"namespace demo.web
+
+pub layer Web: http.App needs { sql.Db } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_endpoint(http.post_route("/add/{word}"), 0u32)?
+        b.add_endpoint(http.get_route("/all"), 1u32)?
+        b.add_endpoint(http.post_route("/checkpoint"), 2u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let word: str = (req.param(0u64) ?? "").clone()
+        try {
+            if req.route_id() == 0u32 {
+                let _ = sql"INSERT INTO notes(word) VALUES($word)".exec()?
+                http.Response.text(200u16, "added")
+            } else if req.route_id() == 1u32 {
+                http.Response.text(200u16, sql"SELECT coalesce(group_concat(word), '') FROM notes".scalar<str>()?)
+            } else {
+                sql.Db.exec_script("PRAGMA wal_checkpoint(TRUNCATE)")?
+                http.Response.text(200u16, "emptied")
+            }
+        } catch { _ => http.Response.text(500u16, "database error") }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { std.tasks.PoolTasks, tls.Disabled } {
+            try {
+                provide { sql.sqlite.Open("notes.db", .{}) } {
+                    sql.Db.exec_script("CREATE TABLE IF NOT EXISTS notes(word TEXT)")?
+                    provide { Web } {
+                        http.serve(3000)?
+                    }
+                }
+                0u8
+            } catch { _ => 1u8 }
+        }
+    }
+}
+"###
+
+/// @step a native app that keeps notes in a database is deployed to {string}
+pub fn native_notes(app: str) needs { Driver } fails { bdd.Failed } {
+    // The app names `tls.Disabled`, so it depends on `tls` itself and grants `http` none.
+    let package: str = NATIVE_PACKAGE
+        .replace("deps: [", "deps: [\n        Dep { name: \"sql\", source: .Blood, caps: [.Clock] }\n        Dep { name: \"sql.sqlite\", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }\n        Dep { name: \"tls\", source: .Blood, caps: [.Fs] }")
+        .replace("grants: [", "grants: [\n        Grant { source: .Blood, via: [\"sql.sqlite\", \"bsqlite\"], caps: [.Clock, .Fs, .Random, .Stdio] }")
+        .replace("        Grant { source: .Blood, via: [\"http\", \"tls\"], caps: [.Fs] }\n", "")
+    deploys(app, native_module(package, NATIVE_NOTES))?
+}
+
+/// The answer to a request at the public door, as its status and body.
+priv fn told(post: bool, path: str) -> str needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(false, post, path, Vec.new<u8>())?
+    "${got.status} ${got.body}"
+}
+
+/// @step {string} takes the note {string} and empties the database's log
+pub fn note_then_empty(app: str, word: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("adding $word", told(true, "/$app/add/$word")?, "200 added")?
+    bdd.expect_eq("emptying the log", told(true, "/$app/checkpoint")?, "200 emptied")?
+}
+
+/// @step {string} takes the note {string} and lists {string}
+pub fn note_then_listed(app: str, word: str, listed: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("adding $word", told(true, "/$app/add/$word")?, "200 added")?
+    bdd.expect_eq("the notes", told(false, "/$app/all")?, "200 $listed")?
+}

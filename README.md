@@ -862,6 +862,17 @@ running version keeps answering.
 - An app gets no command-line arguments, and has no program file of its own to start again.
 - Relative paths are the app's folder, `DATA/apps/APP/files`, only while `main` sets up: open the
   database there. Its files are not copied before a deploy, and a rollback leaves them as they are.
+- A SQLite database that `main` opens by a relative name, with `sql.sqlite.Open` or `bsqlite`, keeps
+  that folder for as long as the app runs. This covers database paths only. A database first opened
+  while a request is served is not covered: a relative name there is looked up in `/`, not in the
+  app's folder.
+- **If writes fail after a restart, on 0.4.0 or 0.5.0.** Writes answer 500 (the todo sample says
+  `Error.Busy`, then `Error.Transaction`), reads answer only until the first failed write, and
+  restarting does not help. The app reopened its database by its relative name outside its folder.
+  Upgrade the server: when it starts it builds the app again from its stored source, and the rows in
+  the database are there. If that source does not build on the new compiler, the app answers 503
+  until you deploy one that does; for the todo sample that is `examples/todobackend` of the release
+  you upgrade to. Writes that were answered 500 were not saved.
 - The app may be one standalone package or a local workspace with one program in it, deployed
   unchanged: its `grants` apply, its `toolchain` pin is ignored, and its `.Blood` packages are the
   ones Vexxel ships.
