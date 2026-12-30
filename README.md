@@ -883,9 +883,18 @@ upgrade each one is built again when the server starts, one after another, and n
 they are done: allow some minutes for each. Wasm apps are not built again. The builds need no network
 for AWS-LC: the server copies the archive the image ships into its data folder's Blood cache.
 
-The rebuild is automatic, but it compiles the source you deployed, unchanged. A source that 0.0.28
-accepts needs nothing from you. One that no longer compiles is not served until its source is changed
-and deployed again; the server's log says why. What we met in our own apps and probes, and what Blood's notes say:
+The rebuild is automatic, but it compiles the source you deployed, unchanged. **Before you upgrade,
+try each native app's source, with a copy of its data, on a copy of the server**, keep both, and plan
+to change and deploy again. A source written for 0.0.25 often needs a change, and one that compiles
+can behave differently (the constant in a pattern, below). An app that no longer compiles answers 503
+until its source is changed and deployed again.
+
+To get the compiler's reason, deploy the source to the upgraded copy (`vexxel deploy DIR --native
+--app NAME`): the refusal prints it. What the server says about a build that fails as it starts is not
+on its console or in `docker logs`: it goes to Devour when the server has `--devour`, as the image's
+does, and is discarded otherwise.
+
+What we met in our own apps and probes, and what Blood's notes say:
 
 - `sql.sqlite` also needs the `.Random` capability in its `Dep`.
 - A package the source names, such as `html`, must be listed in `deps`, even when another
@@ -1074,6 +1083,12 @@ Linux. Their source files went unchanged to the server's deploy endpoint, not th
 `vexxel deploy`, which picks a package's files itself. These are single trials of a few requests, not
 a promise that an app works. Blood's own samples are [covered below](#bloods-own-samples) and bundled
 under `examples/todobackend` and `examples/llm-gateway`.
+
+**These results are from a build with Blood 0.0.25.** None of the community apps has been tried on
+0.0.28, and a source written for 0.0.25 may need [the changes above](#from-blood-0025-to-0028).
+`examples/llm-gateway` is kept as that 0.0.25 source, and does not compile on 0.0.28: `blood check`,
+with this image's compiler and patched packages, refuses `http.PipeLane.Live` at `src/main.blood:216`
+for want of `tls.Tls`.
 
 The five community apps are their authors' work, under their own licences, and are not part of this
 repository. We found no licence file in Notes Server or dag.blood. The script below fetches them,
