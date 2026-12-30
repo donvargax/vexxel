@@ -211,3 +211,10 @@ Feature: Native apps are built from their source and served by version
     When "hello" is deployed to "alpha"
     And a native app that makes two calls at once is deployed to "twice"
     Then "twice" answers 1000 requests, each calling "alpha" twice at once
+
+  @ID-NATIVE-20 @only-binary @linux @native-compiler
+  Scenario: A native app that makes two calls at once goes on answering on one runtime thread
+    Given a running server whose runtime has one thread
+    When "hello" is deployed to "alpha"
+    And a native app that makes two calls at once is deployed to "twice"
+    Then "twice" answers 1000 requests, each calling "alpha" twice at once

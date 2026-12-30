@@ -16,6 +16,8 @@ pub service Driver {
     /// One field of a check of `app`'s in that file: `value` is its JSON.
     fn check(app: str, kind: str, field: str, value: str)
     fn start(collector: bool) fails { bdd.Failed }
+    /// Every start from now on gives the server's runtime one thread (`BLOOD_THREADS=1`).
+    fn one_runtime_thread() fails { bdd.Failed }
     /// Starts it with these options too.
     fn start_with(options: Vec<str>) fails { bdd.Failed }
     /// A request over HTTPS to `host`, from a client that trusts the authority for hostnames alone.
@@ -561,6 +563,7 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
     fn keep(name: str, value: str) { put_kept(notes, name, value) }
     fn kept(name: str) -> str { get_kept(notes, name) }
 
+    fn one_runtime_thread() fails { bdd.Failed } { only_binary()? }
     fn start_with(_options: Vec<str>) fails { bdd.Failed } { only_binary()? }
     fn printed() -> str fails { bdd.Failed } {
         only_binary()?
@@ -636,10 +639,10 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
 
 // The built program.
 
-priv struct Running { public_url: str, control_url: str, server: u64, devour: u64, web: u64, data: str, devour_data: str, said: str, ca: str, args: Vec<str> }
+priv struct Running { public_url: str, control_url: str, server: u64, devour: u64, web: u64, data: str, devour_data: str, said: str, ca: str, args: Vec<str>, one_thread: bool }
 
 priv fn nothing_running() -> Running {
-    Running { public_url: "", control_url: "", server: 0, devour: 0, web: 0, data: "", devour_data: "", said: "", ca: "", args: Vec.new<str>() }
+    Running { public_url: "", control_url: "", server: 0, devour: 0, web: 0, data: "", devour_data: "", said: "", ca: "", args: Vec.new<str>(), one_thread: false }
 }
 
 priv fn new_running() -> std.sync.Shared<std.sync.Mutex<Running>> {
@@ -845,6 +848,12 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
         start_server(run, bin, root, limits_text(limits))?
     }
 
+    fn one_runtime_thread() fails { bdd.Failed } {
+        let now: Running = running(run)
+        now.one_thread = true
+        set_running(run, now)
+    }
+
     fn start_with(options: Vec<str>) fails { bdd.Failed } {
         let now: Running = nothing_running()
         now.args = options.clone()
@@ -1042,7 +1051,9 @@ priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, ro
     let now: Running = running(run)
     try {
         std.sys.write_text("$root/limits.json", limits)?
-        let cmd: std.sys.Command = std.sys.command(bin)
+        // `env` keeps the setting to the server and what it starts, and becomes the server: one pid.
+        let cmd: std.sys.Command = std.sys.command(if now.one_thread { "env" } else { bin })
+        if now.one_thread { for a in ["BLOOD_THREADS=1", bin.clone()] { cmd.args.push(a.clone()) } }
         for a in ["serve", "--data", now.data.clone(), "--public", "127.0.0.1:0", "--control", "127.0.0.1:0", "--https", "127.0.0.1:0", "--limits", "$root/limits.json"] { cmd.args.push(a.clone()) }
         for a in now.args { cmd.args.push(a.clone()) }
         let (pid, said) = spawn(cmd, true)?
@@ -2526,6 +2537,12 @@ pub fn may_keep(app: str, count: u64) needs { Driver } {
 
 /// @step a running server
 pub fn a_server() needs { Driver } fails { bdd.Failed } { Driver.start(false)? }
+
+/// @step a running server whose runtime has one thread
+pub fn a_server_on_one_thread() needs { Driver } fails { bdd.Failed } {
+    Driver.one_runtime_thread()?
+    Driver.start(false)?
+}
 
 /// @step a running server with a collector
 pub fn a_server_with_collector() needs { Driver } fails { bdd.Failed } { Driver.start(true)? }
