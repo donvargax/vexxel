@@ -17,7 +17,6 @@ export ROUNDS=${ROUNDS:-3} SECONDS_WARM=${SECONDS_WARM:-5} SECONDS_LOAD=${SECOND
 export CLIENTS=${CLIENTS:-16} WAITING_CLIENTS=${WAITING_CLIENTS:-1000}
 public=127.0.0.1:${PERF_PORT:-18080}
 control=127.0.0.1:${PERF_CONTROL_PORT:-18081}
-if [ -n "${NATIVE_LLVM_BIN:-}" ]; then export PATH=$NATIVE_LLVM_BIN:$PATH; fi
 ulimit -Sn "$(ulimit -Hn)"
 # The Wasm app's own rate limit would refuse most of the load.
 echo '{"apps":{"page":{"fuel_per_sec":1000000000000}}}' >"$out/limits.json"
@@ -42,13 +41,16 @@ trap stop EXIT
 # SIDE: a fresh server process over that side's data folder.
 start() {
     dir=$out/$1
-    local native=()
+    local native=() path=$PATH llvm
     if [ -d "$dir/native" ]; then
         mv "$dir/native" "$(cat "$dir/native-home")"
         mkdir "$dir/native-home-in-use"
         native=(--native "$(cat "$dir/native-home")")
+        # Each side's compiler has an LLVM of its own.
+        llvm=$(cat "$dir/native-llvm" 2>/dev/null) || llvm=
+        path=${llvm:+$llvm:}$path
     fi
-    "$dir/vexxeld" serve --public "$public" --control "$control" --data "$dir/data" \
+    PATH=$path "$dir/vexxeld" serve --public "$public" --control "$control" --data "$dir/data" \
         --limits "$out/limits.json" ${native[@]+"${native[@]}"} >"$dir/server.log" 2>&1 &
     server=$!
     # Until it answers, for as long as it runs.
