@@ -278,6 +278,7 @@ priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.Wai
     for lane in 0u64..apps.LANES {
         if !apps.NativeHost.open_lane(lane) { fail std.sys.io(std.sys.IoKind.Invalid, "a serving thread") }
     }
+    apps.NativeHost.many_descriptors()
     let all: std.sync.Shared<std.sync.Mutex<Board>> = std.sync.Shared.new_mutex<Board>(board())
     // The door gave back its wake when it closed.
     defer std.sync.Shared.release_mutex_with(move all) { move board => released(move board) }

@@ -95,8 +95,10 @@ priv fn lane_answered(all: std.sync.Shared<std.sync.Mutex<Board>>, conn: http.Co
         let .Some(asker) = b.asked.remove(conn.slot.to_u64() | (conn.gen.to_u64() << 32)) else { return }
         match door_at(b, asker.door) {
             .Some(i) => {
+                // A door takes all there are once it is woken. Answers it has not taken yet have woken it.
+                let first: bool = b.doors[i].done.is_empty()
                 b.doors[i].done.push(http.OffloadResult<http.Outcome> { conn: asker.conn, value: http.Outcome.Reply(move res) })
-                b.doors[i].wake.signal()
+                if first { b.doors[i].wake.signal() }
             },
             // The door has closed, and the connection with it.
             .None => b.out -= 1,
@@ -177,10 +179,10 @@ priv fn lane_loop(site: Site, all: std.sync.Shared<std.sync.Mutex<Board>>, lane:
                 shut.insert(app.clone(), move queue)
             }
         } else { false }
-        for ready in apps.NativeHost.wait(lane, block) {
+        for ready in move apps.NativeHost.wait(lane, block) {
             if waiting.remove(ready.ticket) is .Some(w) {
                 if checking { progressed(site, w.held.app) }
-                lane_answered(all, w.conn, finished_app(w.held, ready.reply))
+                lane_answered(all, w.conn, finished_app(w.held, move ready.reply))
             } else if checking {
                 let _ = check_ended(site, lane, mut looks, counted_by_app(waiting), ready.ticket, ready.reply)
             }

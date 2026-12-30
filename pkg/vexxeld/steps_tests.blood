@@ -1095,6 +1095,8 @@ priv fn fake_checked(folder: str, request: [u8]) -> apps.Reply needs { std.sys.F
 /// What the fake host's app answers.
 priv fn faked(library: str, folder: str, request: [u8]) -> apps.Reply needs { std.sys.Fs } {
     let says: str = ""
+    // As the real host does.
+    std.sys.Fs.make_dir_all(folder) ?? ()
     try {
         if std.sys.Fs.read_text(library)?.contains("\n// checked\n") { return fake_checked(folder, request) }
         for line in std.sys.Fs.read_text(library)?.split("\n") {

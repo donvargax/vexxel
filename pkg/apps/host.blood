@@ -52,7 +52,7 @@ pub shareable extern service Native {
     fn eventfd(start: u32, flags: i32) -> i32 = "eventfd";
     fn ppoll(fds: u64, nfds: u64, limit: u64, mask: u64) -> i32 = "ppoll";
     fn read(fd: i32, into: u64, len: u64) -> i64 = "read";
-    fn write(fd: i32, from: u64, len: u64) -> i64 = "write";
+    fn write(fd: i32, @ptr from: [u64], len: u64) -> i64 = "write";
     fn close(fd: i32) -> i32 = "close";
     fn fsync(fd: i32) -> i32 = "fsync";
     fn fdatasync(fd: i32) -> i32 = "fdatasync";
@@ -60,9 +60,11 @@ pub shareable extern service Native {
     fn clock_gettime(id: i32, time: u64) -> i32 = "clock_gettime";
     fn free(at: u64) = "free";
     fn fcntl(fd: i32, command: i32, arg: i32) -> i32 = "fcntl";
-    /// Out of a mapped page, and into one: the only two ways its bytes are touched.
+    /// Out of a mapped page, and into one, bytes or a word: the only ways it is touched.
     fn copy_out(@ptr mut to: [u8], from: u64, len: u64) -> u64 = "memcpy";
     fn copy_in(to: u64, @ptr from: [u8], len: u64) -> u64 = "memmove";
+    fn word_out(@ptr mut to: [u64], from: u64, len: u64) -> u64 = "memcpy";
+    fn word_in(to: u64, @ptr from: [u64], len: u64) -> u64 = "memmove";
     fn clear(at: u64, value: i32, len: u64) -> u64 = "memset";
     /// Where `of` is, for a `len` of 0: `memmove` answers its first argument.
     fn address(@ptr of: [u8], from: u64, len: u64) -> u64 = "memmove";
@@ -79,6 +81,10 @@ priv const STOP_AT: u64 = 16
 pub const LANES: u64 = 4
 /// Helper threads that make apps' file syncs. More syncs than these queue behind them.
 pub const HELPERS: u64 = 4
+
+/// How many descriptors the process's table has room for from the start: 512 KiB of the kernel's
+/// memory.
+priv const DESCRIPTORS: i32 = 65536
 
 /// A request's record: its mapping's size and what is in it, as `std/rt/vexxel.blood` has it. The
 /// call's frame where it is suspended, the descriptors it waits for and until when, the word in
@@ -207,10 +213,9 @@ priv fn bytes_at(at: u64, size: u64) -> Vec<u8> needs { Native } {
 }
 
 priv fn word_at(at: u64) -> u64 needs { Native } {
-    let bytes: Vec<u8> = bytes_at(at, 8)
-    let v: u64 = 0
-    for i in 0u64..8 { v = v | (bytes[i].to_u64() << (8 * i)) }
-    v
+    let v: [u64; 1] = [0u64]
+    let _ = Native.word_out(mut v, at, 8)
+    v[0]
 }
 
 priv fn put_bytes(at: u64, bytes: [u8]) needs { Native } {
@@ -224,9 +229,7 @@ priv fn now_at(at: u64) -> u64 needs { Native } {
 }
 
 priv fn put_at(at: u64, value: u64) needs { Native } {
-    let bytes: Vec<u8> = []
-    for i in 0u64..8 { bytes.push(((value >> (8 * i)) & 255).to_u8()) }
-    put_bytes(at, bytes.view_of())
+    let _ = Native.word_in(at, [value], 8)
 }
 
 /// The app's entry, made when it is new. Only its lane takes it, so nothing else changes it
@@ -303,7 +306,6 @@ priv fn run(mut app: Hosted, code: u64, first: u64, second: u64) -> bool needs {
     let entry: u64 = record + 1024
     put_at(app.block + 24, record)
     put_at(record + 2056, 0)
-    let _ = Native.getcontext(entry)
     // `uc_link`, then `uc_stack`'s pointer and size.
     put_at(entry + 8, record)
     put_at(entry + 16, app.stack + 4096)
@@ -375,6 +377,8 @@ priv fn equip(mut app: Hosted) -> bool needs { Native } {
         app.stack = mapped(app.stack_bytes + 4096)
         if app.stack == 0 || Native.mprotect(app.stack, 4096, 0i32) != 0 { app.stack = 0; return false }
         put_at(app.record + 2080, app.stack)
+        // What `run` starts from: `makecontext` sets the rest of it each time.
+        if Native.getcontext(app.record + 1024) != 0 { app.stack = 0; return false }
     }
     true
 }
@@ -476,7 +480,7 @@ priv fn begin(mut app: Hosted) -> Option<str> needs { Native, std.sys.Clock } {
 }
 
 /// Starts the app in its folder, one app at a time.
-priv fn started(starting: std.sync.Shared<std.sync.Mutex<bool>>, mut app: Hosted) -> Option<str> needs { Native, std.sys.Clock } {
+priv fn started(starting: std.sync.Shared<std.sync.Mutex<bool>>, mut app: Hosted) -> Option<str> needs { Native, std.sys.Clock, std.sys.Fs } {
     while !std.sync.Shared.with_mutex<bool, bool>(starting, |mut held: bool| -> bool {
         if held { return false }
         held = true
@@ -484,6 +488,7 @@ priv fn started(starting: std.sync.Shared<std.sync.Mutex<bool>>, mut app: Hosted
     }) {
         std.sys.Clock.sleep(std.time.millis(1))
     }
+    std.sys.Fs.make_dir_all(app.folder) ?? ()
     let why: Option<str> = if Native.chdir(c_text(app.folder).view_of()) != 0 {
         .Some("the app's storage failed")
     } else {
@@ -520,9 +525,7 @@ priv fn reply_of(bytes: Vec<u8>) -> Reply {
         if one == "\r\n" { break }
         head.push(one)
     }
-    let body: Vec<u8> = []
-    for i in at..bytes.len() { body.push(bytes[i]) }
-    Reply { status, head, body, fault: "" }
+    Reply { status, head, body: bytes[at..bytes.len()].to_vec(), fault: "" }
 }
 
 /// Mark ended calls with the null record. Keep indices stable through the poll and resume passes,
@@ -686,7 +689,7 @@ priv fn turned(all: std.sync.Shared<std.sync.Mutex<Map<str, Hosted>>>, mut lane:
     put_at(limit, left / 1000000000)
     put_at(limit + 8, left % 1000000000)
     let _ = Native.ppoll(fds, n, if forever { 0 } else { limit }, 0)
-    let _ = Native.read(lane.wake, time, 8)
+    if (word_at(fds) >> 48) != 0 { let _ = Native.read(lane.wake, time, 8) }
     let after: u64 = now_at(time)
     for i in 0u64..slots.len() {
         let .Some((first, end)) = slots[i] else { continue }
@@ -731,11 +734,7 @@ priv fn synced(call: u64) needs { Native } {
 }
 
 priv fn signal(wake: i32) needs { Native } {
-    let one: u64 = mapped(4096)
-    if one == 0 { return }
-    put_at(one, 1)
-    let _ = Native.write(wake, one, 8)
-    let _ = Native.munmap(one, 4096)
+    let _ = Native.write(wake, [1u64], 8)
 }
 
 /// A lane's state, and the pages its `wait` works in.
@@ -865,6 +864,23 @@ pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock, std.sys.Fs } {
     }
 
     fn wake(lane: u64) { signal(lane_at(at, lane).wake) }
+
+    /// Linux keeps a process's descriptors in a table that it doubles when one does not fit, and in a
+    /// process with threads each doubling stops whoever opens a descriptor for some 15 ms, the door
+    /// for one. So the table is made large now, by a copy of a descriptor under a high number. A
+    /// process may open more than these; the table then grows as before.
+    fn many_descriptors() {
+        let least: i32 = DESCRIPTORS - 1
+        while least > 0 {
+            // F_DUPFD, which refuses a number over what the process may open.
+            let copy: i32 = Native.fcntl(lane_at(at, 0).wake, 0, least)
+            if copy >= 0 {
+                let _ = Native.close(copy)
+                return
+            }
+            least = least / 2
+        }
+    }
 
     fn help() {
         let helper: i32 = std.sync.Shared.with_mutex<i32, i32>(flushing, |mut fd: i32| -> i32 { fd })

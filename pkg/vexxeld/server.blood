@@ -180,7 +180,7 @@ priv fn guest_answer(id: str, ran: apps.Ran) -> http.Response {
 }
 
 /// A native app's answer, with its own status and headers.
-priv fn native_answer(app: str, id: str, path: str, got: apps.Reply, run: Option<Open>, started: u64) -> http.Response needs { Stats, std.Log, std.sys.Clock } {
+priv fn native_answer(app: str, id: str, path: str, move got: apps.Reply, run: Option<Open>, started: u64) -> http.Response needs { Stats, std.Log, std.sys.Clock } {
     let failed: bool = !got.fault.is_empty()
     close_span(run, failed, [std.log.Field.Str("deployment", id[0..12].clone())])
     Stats.request(app, failed, 0, std.sys.Clock.now() - started, 0)
@@ -189,10 +189,11 @@ priv fn native_answer(app: str, id: str, path: str, got: apps.Reply, run: Option
         return http.Response.text(503, "${got.fault}\n").with_header("x-deployment", id)
     }
     // The app's own header lines, repeated ones too, and its content type or none.
-    let res: http.Response = http.Response.bytes(got.status, got.body.clone())
+    let apps.Reply { status, head, body, fault: _ } = move got
+    let res: http.Response = http.Response.bytes(status, move body)
     res.content_type = ""
     let lines: Vec<str> = []
-    for line in std.text.split(got.head, "\r\n") {
+    for line in std.text.split(head, "\r\n") {
         if line.is_empty() { continue }
         if line.lower().starts_with("content-type:") {
             res.content_type = line["content-type:".len()..line.len()].trim().clone()
@@ -289,8 +290,8 @@ pub fn started_app(site: Site, app: str, path: str, request: Vec<u8>, on: Option
 }
 
 /// The answer of a request whose app's call was suspended and has ended.
-pub fn finished_app(held: Pending, got: apps.Reply) -> http.Response needs { apps.Gate, apps.Meter, Stats, std.Log, std.sys.Clock } {
-    let res: http.Response = native_answer(held.app, held.id, held.path, got, held.run, held.started)
+pub fn finished_app(held: Pending, move got: apps.Reply) -> http.Response needs { apps.Gate, apps.Meter, Stats, std.Log, std.sys.Clock } {
+    let res: http.Response = native_answer(held.app, held.id, held.path, move got, held.run, held.started)
     apps.Meter.leave(held.app, 0)
     apps.Gate.leave(held.app)
     closed_root(held.path, held.root, move res)
@@ -470,9 +471,10 @@ pub fn forwarded(req: http.Request, app: str) -> Vec<u8> {
         if !lower.starts_with("content-length:") && !lower.starts_with("transfer-encoding:") { out.push(line) }
     }
     out.push("Content-Length: ${req.body_bytes().len()}\r\n\r\n")
-    let bytes: Vec<u8> = std.bytes.of_str(out)
-    for b in req.body_bytes() { bytes.push(b) }
-    bytes
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    bytes.push_str(out)
+    bytes.push_bytes(req.body_bytes())
+    bytes.into_vec()
 }
 
 /// `GET /APP/x?q HTTP/1.1` as `GET /x?q HTTP/1.1`.

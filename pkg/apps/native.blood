@@ -79,7 +79,7 @@ pub shareable service NativeHost {
     /// Makes ready to run libraries, with the shim at `shim`; why not, when it could not.
     fn open(_shim: str) -> Option<str> { .None }
     /// One HTTP/1.1 request for the version whose library is `library`; `folder` is the app's own,
-    /// where its `main` runs.
+    /// where its `main` runs; it is made when it is not there.
     fn call(library: str, folder: str, request: [u8]) -> Reply
     /// Makes ready one of the lanes, the threads that serve requests; false when it cannot.
     fn open_lane(_lane: u64) -> bool { false }
@@ -105,6 +105,8 @@ pub shareable service NativeHost {
     /// Without `block` it does not sleep.
     fn wait(_lane: u64, _block: bool) -> Vec<Ready> { [] }
     fn wake(_lane: u64) {}
+    /// Makes room for many open descriptors at once, before there are connections.
+    fn many_descriptors() {}
     /// Makes apps' file syncs, on a thread of its own, until `shutdown`.
     fn help() {}
     fn shutdown() {}
@@ -170,15 +172,11 @@ pub layer NativeRunner(data: str): Runner needs { NativeCompiler, NativeHost, st
     fn claim(app: str, lane: u64) -> u64 { NativeHost.claim("${app_dir(data, app)}/files", lane) }
 
     fn begin(lane: u64, ticket: u64, id: str, request: [u8], bounds: Bounds) -> Turn {
-        let folder: str = "${app_dir(data, bounds.app)}/files"
-        try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { .. } => return Turn.Done(no_reply("the app's storage failed")) }
-        NativeHost.start(lane, ticket, library_of(data, bounds.app, id), folder, request)
+        NativeHost.start(lane, ticket, library_of(data, bounds.app, id), "${app_dir(data, bounds.app)}/files", request)
     }
 
     fn answer(id: str, request: [u8], bounds: Bounds) -> Reply {
-        let folder: str = "${app_dir(data, bounds.app)}/files"
-        try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { .. } => return no_reply("the app's storage failed") }
-        NativeHost.call(library_of(data, bounds.app, id), folder, request)
+        NativeHost.call(library_of(data, bounds.app, id), "${app_dir(data, bounds.app)}/files", request)
     }
 }
 
