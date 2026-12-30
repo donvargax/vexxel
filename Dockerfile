@@ -17,7 +17,7 @@ ENV PATH=/opt/llvm/bin:$PATH
 # The compiler that builds the server and the apps: it makes state machines and has the live way's
 # commands. It is the `suspend` branch of github.com/donvargax/blood, published by its commit, and
 # workspace.blood pins the Blood version it forks. native/compiler.sh builds the same from source.
-FROM ghcr.io/donvargax/blood-suspend:7daf80c3897c79ad907d72e6d2a44a896dd4eb20@sha256:286fdc4accdc3c2abc78578fab8a9c4d376678be9dcf50443a5f83ad47ecf959 AS suspend
+FROM ghcr.io/donvargax/blood-suspend:95a82078119878e78c2b11cd6f3b5786fdd2a086@sha256:6121c78930b6a771dd608e86dc63de155bdd361bc0ad567aa77185c6530ce844 AS suspend
 
 # The fork, with what a build needs beside LLVM.
 FROM llvm AS toolchain
