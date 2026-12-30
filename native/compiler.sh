@@ -4,10 +4,10 @@
 #
 # usage: sh native/compiler.sh OUT  -> OUT/{blood,share,std-store,src}, what native/build.sh takes
 #   BLOOD_SRC  a checkout of github.com/donvargax/blood at the commit the Dockerfile names; not changed
-#   STOCK      the stock toolchain folder that builds it (`blood` and `share`), v0.0.25
+#   STOCK      the stock toolchain folder that builds it (`blood` and `share`), v0.0.27
 # Needs clang and lld first on PATH: native/llvm.sh.
 set -eu
-: "${BLOOD_SRC:?a checkout of the fork}" "${STOCK:?the stock v0.0.25 toolchain folder}"
+: "${BLOOD_SRC:?a checkout of the fork}" "${STOCK:?the stock v0.0.27 toolchain folder}"
 src=$(cd "$BLOOD_SRC" && pwd)
 mkdir -p "$1"
 out=$(cd "$1" && pwd)

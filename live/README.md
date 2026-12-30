@@ -18,7 +18,7 @@ The image does all of this itself (see the [Dockerfile](../Dockerfile)). By hand
 ```sh
 # The compiler, once, as for native apps. See the top of each script for what it needs.
 sh native/llvm.sh ~/live-llvm && export PATH=~/live-llvm/bin:$PATH
-BLOOD_SRC=../blood-fork STOCK=~/.blood/toolchains/v0.0.25 sh native/compiler.sh ~/blood-suspend
+BLOOD_SRC=../blood-fork STOCK=~/.blood/toolchains/v0.0.27 sh native/compiler.sh ~/blood-suspend
 COMPILER=~/blood-suspend sh native/build.sh ~/live-compiler
 # The server with the live way, with the stock compiler. DIR is any scratch folder.
 sh live/workspace.sh DIR build live.main --release -o ../vexxeld-live
@@ -170,6 +170,6 @@ jobs do not: building the compiler takes more memory than their runners have.
 - One compiler takes the writes for all apps, with no cap on its memory and no timeout. In earlier measurements, small apps took a few
   hundred MiB, and about 1.5 GiB at the peak of a first build. If it dies, restart the server.
 - A first Wasm build takes about 20 seconds with a cold cache.
-- The compiler is a fork of v0.0.25. Later Blood has removed the server that its live way builds on.
+- The compiler is a fork of v0.0.27. Later Blood has removed the server that its live way builds on.
 - `try` and `publish` print the compiler's own report as text, not a structured answer.
 - One compiler serves live and native apps, so its loop checks are compiled into live apps too.

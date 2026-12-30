@@ -783,14 +783,14 @@ new code ([how](live/README.md#native-apps)).
 Outside the image, make the compiler's folder once, then start the server with it. The compiler is
 [the fork](https://github.com/donvargax/blood) at the commit that the [Dockerfile](Dockerfile) names.
 Building it takes about 9 GiB of memory and ten minutes, and needs a checkout of the fork at that commit
-and Blood v0.0.25's toolchain. With Docker, `/opt/blood-suspend` of the fork's image is the same
+and Blood v0.0.27's toolchain. With Docker, `/opt/blood-suspend` of the fork's image is the same
 folder ready-built, and takes the place of `../blood-suspend` below. `--data` and `--native` must be
 absolute paths, and LLVM must stay first on the server's `PATH`:
 
 ```sh
 sh native/llvm.sh "$PWD/../vexxel-llvm"   # LLVM 23.1.4: a 2 GB download
 export PATH="$PWD/../vexxel-llvm/bin:$PATH"
-BLOOD_SRC=/path/to/fork STOCK=$HOME/.blood/toolchains/v0.0.25 sh native/compiler.sh "$PWD/../blood-suspend"
+BLOOD_SRC=/path/to/fork STOCK=$HOME/.blood/toolchains/v0.0.27 sh native/compiler.sh "$PWD/../blood-suspend"
 COMPILER=$PWD/../blood-suspend sh native/build.sh "$PWD/../vexxel-native"
 ./vexxeld serve --data "${TMPDIR:-/tmp}/vexxel-native-try" --native "$(cd ../vexxel-native && pwd)"
 ./vexxel deploy path/to/app --native --app todo
@@ -866,6 +866,24 @@ running version keeps answering.
   done. An older version is built again when it is rolled back to.
 
 What may improve these is in the [roadmap](ROADMAP.md).
+
+#### From Blood 0.0.25 to 0.0.27
+
+Native apps are compiled from source by the server, so after the upgrade each one is built again
+when the server starts. One that no longer compiles is not served until its source is changed and
+deployed again; the server's log says why. What we met in our own apps and probes:
+
+- `sql.sqlite` also needs the `.Random` capability in its `Dep`.
+- A package the source names, such as `html`, must be listed in `deps`, even when another
+  dependency already brings it in.
+- A grant in a package's `grants` needs a `source`, such as `source: .Blood`.
+- An HTTP client, or anything else that needs `tls.Tls`, has to provide a TLS layer itself: add the
+  `tls` package (capability `.Fs`) and provide `tls.Unaudited` once, in `main`.
+- `log.otlp` and `log.internal` are gone. The `otel` package and `log.SpanTracker.IdGenerator` take
+  their place.
+
+A version built before the upgrade is built from its source again when it is rolled back to, so the
+same applies to it.
 
 #### Requests that wait
 
