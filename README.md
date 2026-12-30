@@ -66,7 +66,7 @@ does the same for plain Blood programs.
 - It isn't multi-tenant. The compiler's checks are the only separation between native apps, and
   between an app and the server. Nobody has tested those checks against attacks. There is one shared
   key.
-- A native app has no CPU or memory limit. The [planned policy](docs/decisions/app-limits.md) is not
+- A native app has no CPU or memory limit. The [planned policy](docs/designs/app-limits.md) is not
   built.
 - A native app can be slower than the same app run as its own Blood process. Earlier runs on an
   ordinary route showed this; the current code has not been measured.
@@ -1075,6 +1075,7 @@ Both are MIT licensed, Copyright (c) 2026 Anomaly.
 | `live/` | [The live way](live/README.md): apps changed one definition at a time. |
 | `native/` | For [native apps](#native-apps): how the compiler and its LLVM are put in place, the patch to Blood's packages and the shim. |
 | `docs/decisions/` | [Why the design is as it is](docs/decisions/): one record for each choice, rewritten when it changes. |
+| `docs/designs/` | [Designs still being worked out](docs/designs/), one file for each topic. |
 | `examples/hello/` | The sample app. |
 | `testdata/` | Apps only the scenarios deploy. |
 

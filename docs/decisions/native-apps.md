@@ -32,7 +32,7 @@ hands the app its requests. [Native apps](../../README.md#native-apps) lists wha
 The operating system no longer separates the apps. The compiler's checks are all that keeps one app
 out of another and out of the server, and nobody has tested them against attacks. Native code can
 reach the shared key and every app's data, a fault can
-[reach past its app](crash-containment.md), and there is no [CPU or memory limit](app-limits.md).
+[reach past its app](crash-containment.md), and there is no [CPU or memory limit](../designs/app-limits.md).
 
 ## Held by
 

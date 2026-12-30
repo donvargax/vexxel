@@ -1,7 +1,7 @@
 name: links
 
-# Fails when README.md or a design decision record links to a local file or heading that is not
-# there, using lychee. External URLs are not checked. It runs on every pull request and every push
+# Fails when README.md, ROADMAP.md, a design decision record or a design still in progress links to a
+# local file or heading that is not there, using lychee. External URLs are not checked. It runs on every pull request and every push
 # to main, without path filters, because a link also breaks when only its destination changes.
 #
 # A manual run's `break` input breaks a destination in the runner's checkout, to show the check
@@ -45,4 +45,4 @@ jobs:
       - name: Check links
         run: >-
           "$RUNNER_TEMP/lychee-x86_64-unknown-linux-gnu/lychee" --offline --include-fragments=anchor-only
-          --no-progress README.md docs/decisions/*.md
+          --no-progress README.md ROADMAP.md docs/decisions/*.md docs/designs/*.md

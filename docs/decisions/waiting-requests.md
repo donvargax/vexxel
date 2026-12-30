@@ -21,7 +21,9 @@ says which waits pause and which hold the thread.
   and Vexxel has [no check for that](../../ROADMAP.md). **Not measured.**
 - **A thread for each waiting request**, on the app's own worker pool. A waiting request then keeps
   its thread from all other work. **Not measured** on Vexxel; see [the compiler](compiler.md).
-- **A copy of the app on each thread.** What the app keeps in memory would be split between copies.
+- **A copy of the app on each thread.** It would work for a stateless app, one that keeps nothing in
+  memory between requests, as replicas do in Kubernetes. Vexxel has no check that identifies such
+  apps, and another app's memory would be split between the copies.
 
 ## Tradeoff
 
