@@ -3,14 +3,13 @@
 # tag vX.Y.Z on that commit, and a GitHub release with notes. release.yml runs it after every check
 # passed on a push to main; release-test.sh runs it against fakes.
 #
-# The next version, from the commits since the last tag: before 1.0.0 a feature or a breaking change
-# raises the minor and anything else the patch; from 1.0.0 a breaking change raises the major, a
-# feature the minor and anything else the patch.
+# git-cliff chooses the next version from the commits since the last tag, by cliff.toml. When none of
+# them calls for a release, nothing is published.
 #
 # The tag is pushed before the image, so a version belongs to one commit for good. A run that stops
 # after that is finished by running it again: it takes the same version.
 #
-# Needs: GITHUB_REPOSITORY, GH_TOKEN, a Docker login to ghcr.io, and the whole history.
+# Needs: git-cliff, GITHUB_REPOSITORY, GH_TOKEN, a Docker login to ghcr.io, and the whole history.
 set -euo pipefail
 
 # 0.1.0 was published from this commit, without a tag.
@@ -20,6 +19,7 @@ baseline=${RELEASE_BASELINE:-05cce6d6def159f6352ca590a84fcd01236a18cc}
 repository=${GITHUB_REPOSITORY:?}
 image=ghcr.io/${repository,,}
 sha=$(git rev-parse HEAD)
+config=$(cd "$(dirname "$0")/../.." && pwd)/cliff.toml
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 summary() { echo "$*" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
@@ -60,23 +60,16 @@ else
     summary "$sha is part of the newer $containing: nothing to do."
     exit 0
   fi
-  if [ -n "$newest_tag" ]; then
-    from=$newest_tag last=${newest_tag#v}
-  else
-    from=$baseline last=$baseline_version
+  last=$newest_tag
+  if [ -z "$last" ]; then
+    # git-cliff counts from a tag, and 0.1.0 has none: this one is never pushed.
+    last=v$baseline_version
+    git tag "$last" "$baseline"
   fi
-  git log --format=%s "$from..$sha" >"$work/subjects"
-  git log --format=%B "$from..$sha" >"$work/bodies"
-  breaking=false feature=false
-  if grep -qE '^[a-z]+(\([^)]*\))?!:' "$work/subjects" || grep -qE '^BREAKING[ -]CHANGE:' "$work/bodies"; then breaking=true; fi
-  if grep -qE '^feat(\([^)]*\))?!?:' "$work/subjects"; then feature=true; fi
-  IFS=. read -r major minor patch <<<"$last"
-  if $breaking && [ "$major" -gt 0 ]; then
-    next=v$((major + 1)).0.0
-  elif $breaking || $feature; then
-    next=v$major.$((minor + 1)).0
-  else
-    next=v$major.$minor.$((patch + 1))
+  next=$(git-cliff --config "$config" --bumped-version)
+  if [ "$next" = "$last" ]; then
+    summary "No commit since $last calls for a release: nothing is published."
+    exit 0
   fi
 fi
 version=${next#v}
@@ -121,9 +114,9 @@ digest=$(sed -n 's/.*digest: \(sha256:[0-9a-f]*\).*/\1/p' "$work/push" | tail -n
     fi
   done
   printf '\n---\n\n'
-  echo "Versions: before 1.0.0, a feature or a breaking change raises the minor number and any other"
-  echo "change the patch number. From 1.0.0, a breaking change raises the major number, a feature the"
-  echo "minor number and any other change the patch number."
+  echo "Versions: before 1.0.0, a feature or a breaking change raises the minor number. From 1.0.0, a"
+  echo "breaking change raises the major number and a feature the minor number. A fix, a performance"
+  echo "change, a refactor or a revert raises the patch number. Other changes make no release."
 } >"$work/notes.md"
 
 gh release create "$next" --verify-tag --title "$next" --notes-file "$work/notes.md"

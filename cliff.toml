@@ -1,4 +1,5 @@
-# git-cliff chooses each release's version and writes its notes (.github/workflows/release.yml).
+# git-cliff chooses each release's version (.github/scripts/release.sh). The rule is in README.md,
+# "Releases".
 [changelog]
 body = """
 {% for group, commits in commits | group_by(attribute="group") %}
