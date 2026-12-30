@@ -197,3 +197,10 @@ Feature: Native apps are built from their source and served by version
     Given a running server
     When a native app whose one-line main needs a missing file is deployed to "web"
     Then "/web/ana" answers 503 with "the app's main ended without serving"
+
+  @ID-NATIVE-18 @only-binary @linux @native-compiler
+  Scenario: Requests that wait for another request's signal go on when it is given
+    Given a running server
+    When a native app whose worker routes wait is deployed to "waits"
+    Then "waits" answers requests that wait for a channel, a latch and a flag once another request gives them
+    And "waits" was started once for all of these

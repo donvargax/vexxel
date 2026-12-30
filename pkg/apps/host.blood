@@ -1,16 +1,17 @@
 /// Where native libraries run: in this process, on the server's serving threads, its "lanes".
 /// A library's first request enters its `main`, which does the app's set-up and stops inside
-/// `http.serve`, waiting. Each request is written into that wait's mailbox, and the serving loop
-/// hands it to a call of its own that it does not await. That call suspends where it would wait,
-/// and the loop takes the app's next request. So one app answers while it waits.
+/// `http.serve`, waiting. Each request is then a call of its own, which Blood's compiler has made a
+/// state machine: it suspends where it would wait, and the app takes its next request. So one app
+/// answers while it waits.
 ///
 /// A running app belongs to one lane, which alone enters it: from the request that starts it until
 /// the server ends. A lane's `wait` sleeps on its own wake descriptor and on what every suspended
-/// call of its apps waits for: descriptors, a time, a cancelled scope or a file sync, which a
-/// helper thread makes. Each request has a record the server maps (see the shim), with its own
-/// region arena, kept for the next request once it ends.
+/// call of its apps waits for: descriptors, a time, a word in memory that another thread of the
+/// app changes, or a file sync, which a helper thread makes. Each request has a record the server
+/// maps, laid out as a task of Blood's runtime (`std/rt/vexxel.blood` in `native/packages`), with
+/// its own region arena, kept for the next request once it ends.
 ///
-/// `shim.so` (`native/shim`) keeps a waiting call's state in a block this server maps, and a
+/// `shim.so` (`native/shim`) keeps a waiting `main`'s state in a block this server maps, and a
 /// thread's current block is its pthread value.
 ///
 /// An app's relative paths, like its database's, are its folder's while its `main` sets up: the
@@ -40,7 +41,7 @@ pub shareable extern service Native {
     fn chdir(@ptr path: [u8]) -> i32 = "chdir";
     fn sigaction(signal: i32, act: u64, old: u64) -> i32 = "sigaction";
     fn getcontext(context: u64) -> i32 = "getcontext";
-    fn makecontext(context: u64, entry: u64, args: i32) = "makecontext";
+    fn makecontext(context: u64, entry: u64, count: i32, first: u64, second: u64) = "makecontext";
     fn swapcontext(from: u64, to: u64) -> i32 = "swapcontext";
     fn mprotect(addr: u64, len: u64, prot: i32) -> i32 = "mprotect";
     fn pthread_self() -> u64 = "pthread_self";
@@ -51,7 +52,7 @@ pub shareable extern service Native {
     fn eventfd(start: u32, flags: i32) -> i32 = "eventfd";
     fn ppoll(fds: u64, nfds: u64, limit: u64, mask: u64) -> i32 = "ppoll";
     fn read(fd: i32, into: u64, len: u64) -> i64 = "read";
-    fn write(fd: i32, from: u64, len: u64) -> i64 = "write";
+    fn write(fd: i32, @ptr from: [u64], len: u64) -> i64 = "write";
     fn close(fd: i32) -> i32 = "close";
     fn fsync(fd: i32) -> i32 = "fsync";
     fn fdatasync(fd: i32) -> i32 = "fdatasync";
@@ -59,48 +60,79 @@ pub shareable extern service Native {
     fn clock_gettime(id: i32, time: u64) -> i32 = "clock_gettime";
     fn free(at: u64) = "free";
     fn fcntl(fd: i32, command: i32, arg: i32) -> i32 = "fcntl";
-    /// Out of a mapped page, and into one: the only two ways its bytes are touched.
+    /// Out of a mapped page, and into one, bytes or a word: the only ways it is touched.
     fn copy_out(@ptr mut to: [u8], from: u64, len: u64) -> u64 = "memcpy";
     fn copy_in(to: u64, @ptr from: [u8], len: u64) -> u64 = "memmove";
-    @indirect fn start(fp: u64) -> u32;
+    fn word_out(@ptr mut to: [u64], from: u64, len: u64) -> u64 = "memcpy";
+    fn word_in(to: u64, @ptr from: [u64], len: u64) -> u64 = "memmove";
+    fn clear(at: u64, value: i32, len: u64) -> u64 = "memset";
+    /// Where `of` is, for a `len` of 0: `memmove` answers its first argument.
+    fn address(@ptr of: [u8], from: u64, len: u64) -> u64 = "memmove";
     @indirect fn code(fp: u64) -> i32;
 }
 
 /// Where the key is, for the shim.
 priv const KEY_AT: u64 = 0x500000000000u64
 priv const BLOCK_BYTES: u64 = 65536
-priv const REQUEST_AT: u64 = 32
-/// The most of a request that the mailbox holds at once; a longer one goes in pieces.
-priv const PIECE: u64 = 65536
-/// The server's word in the mailbox: more pieces follow, stop.
-priv const MORE: u64 = 1u64 << 63
-priv const STOP: u64 = 1u64 << 61
+/// The server's word where the app's `main` waits in `serve`, which ends it.
+priv const STOP_AT: u64 = 16
 
 /// The serving threads that run apps.
 pub const LANES: u64 = 4
 /// Helper threads that make apps' file syncs. More syncs than these queue behind them.
 pub const HELPERS: u64 = 4
 
-/// Where the shim counts cancelled scopes and finds the lanes' wake descriptors.
-priv const CANCELLED_AT: u64 = KEY_AT + 512
-priv const WAKES_AT: u64 = KEY_AT + 520
+/// How many descriptors the process's table has room for from the start: 512 KiB of the kernel's
+/// memory.
+priv const DESCRIPTORS: i32 = 65536
 
-/// A request's record (see the shim): its mapping's size and what the server reads of it.
+/// A request's record: its mapping's size and what is in it, as `std/rt/vexxel.blood` has it. The
+/// call's frame where it is suspended, the descriptors it waits for and until when, the word in
+/// memory it waits on and, until that wait is over, what links it there, its arena, and the chain
+/// of locks it holds.
 priv const CALL_BYTES: u64 = 4096
+priv const FRAME: u64 = 16
+priv const FDS: u64 = 48
+priv const NFDS: u64 = 56
+priv const DUE: u64 = 64
+priv const WORD: u64 = 88
+priv const LINK: u64 = 96
+priv const ARENA: u64 = 104
+priv const LOCKS: u64 = 200
+/// Its file sync: 1 to be made, 2 made. Then the descriptor, whether it is of the data alone, and
+/// the error.
+priv const SYNC: u64 = 264
+priv const SYNC_FD: u64 = 272
+priv const SYNC_DATA: u64 = 280
+priv const SYNC_ERROR: u64 = 288
+/// The descriptor that wakes its lane.
+priv const WAKE: u64 = 296
+priv const REPLY: u64 = 304
+priv const REPLY_LEN: u64 = 312
+priv const REQUEST: u64 = 320
+priv const REQUEST_LEN: u64 = 328
+/// How many semaphores it holds permits of or flights it leads, and whether they were ever too many
+/// to keep.
+priv const HELD: u64 = 344
+priv const HELD_OVER: u64 = 352
+/// How its last turn ended: 1 suspended, 2 done, 3 trapped.
+priv const TURN: u64 = 360
+/// What is cleared for a new request.
+priv const HEAD_BYTES: u64 = 368
+
+/// What a suspended call waits for.
 priv const WAIT_FDS: u64 = 1
-priv const WAIT_TIME: u64 = 2
+priv const WAIT_WORD: u64 = 2
 priv const WAIT_SYNC: u64 = 3
-priv const WAIT_SYNCED: u64 = 4
 
 /// A request that is suspended, and who it is for.
 struct Parked {
     folder: str,
     call: u64,
     ticket: u64,
-    /// Only a file sync can change while parked. Cache the other waits until the next suspension.
+    /// What it waits for and until when stay as they are until its next turn.
     kind: u64,
     due: u64,
-    cancelled: u64,
     /// Its file sync is with a helper.
     sent: bool,
 }
@@ -113,12 +145,10 @@ struct Lane {
     holders: Map<str, u64>,
     /// Answers to return from the next wait, including those of a failed app.
     ready: Vec<Ready>,
-    /// The cancellations seen.
-    cancelled: u64,
 }
 
 priv fn empty_lane(wake: i32) -> Lane {
-    Lane { wake, parked: Vec.new<Parked>(), holders: Map.new<str, u64>(), ready: Vec.new<Ready>(), cancelled: 0 }
+    Lane { wake, parked: Vec.new<Parked>(), holders: Map.new<str, u64>(), ready: Vec.new<Ready>() }
 }
 
 /// One file sync to make.
@@ -131,6 +161,7 @@ struct Hosted {
     library: str,
     block: u64,
     start: u64,
+    turn: u64,
     trap: u64,
     running: bool,
     /// Where the fault handler and this server leave each other's state (see the shim).
@@ -182,10 +213,9 @@ priv fn bytes_at(at: u64, size: u64) -> Vec<u8> needs { Native } {
 }
 
 priv fn word_at(at: u64) -> u64 needs { Native } {
-    let bytes: Vec<u8> = bytes_at(at, 8)
-    let v: u64 = 0
-    for i in 0u64..8 { v = v | (bytes[i].to_u64() << (8 * i)) }
-    v
+    let v: [u64; 1] = [0u64]
+    let _ = Native.word_out(mut v, at, 8)
+    v[0]
 }
 
 priv fn put_bytes(at: u64, bytes: [u8]) needs { Native } {
@@ -199,16 +229,14 @@ priv fn now_at(at: u64) -> u64 needs { Native } {
 }
 
 priv fn put_at(at: u64, value: u64) needs { Native } {
-    let bytes: Vec<u8> = []
-    for i in 0u64..8 { bytes.push(((value >> (8 * i)) & 255).to_u8()) }
-    put_bytes(at, bytes.view_of())
+    let _ = Native.word_in(at, [value], 8)
 }
 
 /// The app's entry, made when it is new. Only its lane takes it, so nothing else changes it
 /// between this and `give_back`.
 priv fn take(all: std.sync.Shared<std.sync.Mutex<Map<str, Hosted>>>, folder: str) -> Hosted {
     std.sync.Shared.with_mutex<Map<str, Hosted>, Hosted>(all, |mut apps: Map<str, Hosted>| -> Hosted {
-        apps.remove(folder) ?? Hosted { folder: folder.clone(), library: "", block: 0, start: 0, trap: 0, running: false, record: 0, stack: 0, stack_bytes: 0, dead: false, why: "", crashes: 0, wake_ns: 0, since_ns: 0, crashed: Vec.new<str>(), spare: Vec.new<u64>() }
+        apps.remove(folder) ?? Hosted { folder: folder.clone(), library: "", block: 0, start: 0, turn: 0, trap: 0, running: false, record: 0, stack: 0, stack_bytes: 0, dead: false, why: "", crashes: 0, wake_ns: 0, since_ns: 0, crashed: Vec.new<str>(), spare: Vec.new<u64>() }
     })
 }
 
@@ -218,35 +246,35 @@ priv fn give_back(all: std.sync.Shared<std.sync.Mutex<Map<str, Hosted>>>, move a
     })
 }
 
-/// A record for a new request: one of the app's spare ones, or a new one; 0 with no memory.
-priv fn record_for(mut app: Hosted) -> u64 needs { Native } {
+/// A record for a new request: one of the app's spare ones, with its arena, or a new one; 0 with no
+/// memory.
+priv fn record_for(mut app: Hosted, wake: i32) -> u64 needs { Native } {
     let call: u64 = app.spare.pop() ?? 0
     if call == 0 { call = mapped(CALL_BYTES) }
     if call != 0 {
-        for i in 0u64..12 { put_at(call + 8 * i, 0) }
-        // The chain of locks it holds starts empty.
-        put_at(call + 144, 0)
-        // It holds no permit and leads no flight.
-        put_at(call + 152, 0)
-        put_at(call + 160, 0)
+        let arena: u64 = word_at(call + ARENA)
+        let _ = Native.clear(call, 0i32, HEAD_BYTES)
+        put_at(call + ARENA, arena)
+        // The descriptor and POLLIN, as `poll` takes them.
+        put_at(call + WAKE, (wake.to_u64() & 4294967295) | (1u64 << 32))
     }
     call
 }
 
 /// The reply the request left in its record, which is freed with it.
 priv fn reply_in(call: u64) -> Reply needs { Native } {
-    let at: u64 = word_at(call + 80)
+    let at: u64 = word_at(call + REPLY)
     if at == 0 { return no_reply("the app gave no reply") }
-    let answer: Reply = reply_of(bytes_at(at, word_at(call + 88)))
+    let answer: Reply = reply_of(bytes_at(at, word_at(call + REPLY_LEN)))
     Native.free(at)
-    put_at(call + 80, 0)
+    put_at(call + REPLY, 0)
     answer
 }
 
 /// Gives the records' arenas back: the instance that used them is over and did not crash.
 priv fn drop_spares(mut app: Hosted) needs { Native } {
     for call in app.spare {
-        let base: u64 = word_at(call + 96)
+        let base: u64 = word_at(call + ARENA)
         // The block's mapped length is in the 64 bytes before it (`std.rt.arena_adopt`).
         if base != 0 { let _ = Native.munmap(base - 64, word_at(base - 64)) }
         let _ = Native.munmap(call, CALL_BYTES)
@@ -254,8 +282,8 @@ priv fn drop_spares(mut app: Hosted) needs { Native } {
     app.spare.clear()
 }
 
-/// The mailbox of a call that waits in `serve`; 0 for one that does not.
-priv fn mailbox(app: Hosted) -> u64 needs { Native } {
+/// Where the app's `main` waits in `serve`; 0 when it does not.
+priv fn desk_of(app: Hosted) -> u64 needs { Native } {
     if word_at(app.block) == 0 { 0 } else { word_at(app.block + 32) }
 }
 
@@ -270,20 +298,19 @@ pub fn standing(crashes: u64, ran_ns: u64) -> u64 {
     if ran_ns >= 600000000000 { 0 } else { crashes }
 }
 
-/// Runs the app until it pauses in `serve` or its `main` ends; `false` when it crashed, which
-/// retires this instance.
-priv fn run(mut app: Hosted) -> bool needs { Native, std.sys.Clock } {
+/// Enters the app at `code`, on its stack, until that returns: its `main` once it pauses in `serve`
+/// or ends, or a request's turn. `false` when it crashed, which retires this instance.
+priv fn run(mut app: Hosted, code: u64, first: u64, second: u64) -> bool needs { Native, std.sys.Clock } {
     // The record: the server's context at 0, the app's at 1024, then what the handler reads.
     let record: u64 = app.record
     let entry: u64 = record + 1024
     put_at(app.block + 24, record)
     put_at(record + 2056, 0)
-    let _ = Native.getcontext(entry)
     // `uc_link`, then `uc_stack`'s pointer and size.
     put_at(entry + 8, record)
     put_at(entry + 16, app.stack + 4096)
     put_at(entry + 32, app.stack_bytes)
-    Native.makecontext(entry, app.start, 0i32)
+    Native.makecontext(entry, code, 2i32, first, second)
     put_at(record + 2048, 1)
     let _ = Native.swapcontext(record, entry)
     put_at(record + 2048, 0)
@@ -301,24 +328,23 @@ priv fn run(mut app: Hosted) -> bool needs { Native, std.sys.Clock } {
     false
 }
 
-/// Enters the app until `serve` is done with the word in its mailbox; why it could not.
-priv fn enter(mut app: Hosted) -> Option<str> needs { Native, std.sys.Clock } {
-    loop {
-        if !run(mut app) { return .Some("the app crashed") }
-        if Native.code(app.trap) != 0 { return .Some("the app's code trapped") }
-        if word_at(app.block) == 0 { return .Some("the app's main ended") }
-        let mail: u64 = word_at(app.block + 32)
-        if mail != 0 && word_at(mail + 16) == 0 { return .None }
-    }
+/// Runs a request until it waits or ends; why it could not.
+priv fn turn(mut app: Hosted, call: u64) -> Option<str> needs { Native, std.sys.Clock } {
+    // The shim's `poll` asks which request runs.
+    put_at(app.block + 80, call)
+    if !run(mut app, app.turn, call, desk_of(app)) { return .Some("the app crashed") }
+    put_at(app.block + 80, 0)
+    if word_at(call + TURN) == 3 { return .Some("the app's code trapped") }
+    .None
 }
 
 /// Tells a running version to end: its `serve` returns and its `main` cleans up.
 priv fn stop(mut app: Hosted) needs { Native, std.sys.Clock } {
-    let mail: u64 = mailbox(app)
-    if mail != 0 {
-        put_at(mail + 16, STOP)
+    let desk: u64 = desk_of(app)
+    if desk != 0 {
+        put_at(desk + STOP_AT, 1)
         loop {
-            if !run(mut app) || Native.code(app.trap) != 0 || word_at(app.block) == 0 { break }
+            if !run(mut app, app.start, 0, 0) || Native.code(app.trap) != 0 || word_at(app.block) == 0 { break }
         }
         drop_spares(mut app)
         // A `main` that trapped while it ended, as one serving inside a task scope does when this
@@ -351,6 +377,8 @@ priv fn equip(mut app: Hosted) -> bool needs { Native } {
         app.stack = mapped(app.stack_bytes + 4096)
         if app.stack == 0 || Native.mprotect(app.stack, 4096, 0i32) != 0 { app.stack = 0; return false }
         put_at(app.record + 2080, app.stack)
+        // What `run` starts from: `makecontext` sets the rest of it each time.
+        if Native.getcontext(app.record + 1024) != 0 { app.stack = 0; return false }
     }
     true
 }
@@ -399,8 +427,9 @@ priv fn load(mut app: Hosted, library: str, again: bool) -> bool needs { Native,
     if again { std.sys.Fs.remove(path) ?? () }
     let .Some((from, to)) = range else { return false }
     app.start = Native.dlsym(handle, c_text("t_start").view_of())
+    app.turn = Native.dlsym(handle, c_text("t_turn").view_of())
     app.trap = Native.dlsym(handle, c_text("blood_last_trap_code").view_of())
-    if app.start == 0 || app.trap == 0 { return false }
+    if app.start == 0 || app.turn == 0 || app.trap == 0 { return false }
     put_at(app.record + 2064, from)
     put_at(app.record + 2072, to)
     true
@@ -440,7 +469,7 @@ priv fn ready(mut app: Hosted, library: str) -> Option<str> needs { Native, std.
 priv fn begin(mut app: Hosted) -> Option<str> needs { Native, std.sys.Clock } {
     put_bytes(app.block, Vec.filled(BLOCK_BYTES, 0u8).view_of())
     loop {
-        if !run(mut app) { return .Some("the app crashed while it started") }
+        if !run(mut app, app.start, 0, 0) { return .Some("the app crashed while it started") }
         if Native.code(app.trap) != 0 { return .Some("the app's code trapped while it started") }
         if word_at(app.block) == 0 { return .Some("the app's main ended without serving") }
         if word_at(app.block + 32) != 0 {
@@ -451,7 +480,7 @@ priv fn begin(mut app: Hosted) -> Option<str> needs { Native, std.sys.Clock } {
 }
 
 /// Starts the app in its folder, one app at a time.
-priv fn started(starting: std.sync.Shared<std.sync.Mutex<bool>>, mut app: Hosted) -> Option<str> needs { Native, std.sys.Clock } {
+priv fn started(starting: std.sync.Shared<std.sync.Mutex<bool>>, mut app: Hosted) -> Option<str> needs { Native, std.sys.Clock, std.sys.Fs } {
     while !std.sync.Shared.with_mutex<bool, bool>(starting, |mut held: bool| -> bool {
         if held { return false }
         held = true
@@ -459,6 +488,7 @@ priv fn started(starting: std.sync.Shared<std.sync.Mutex<bool>>, mut app: Hosted
     }) {
         std.sys.Clock.sleep(std.time.millis(1))
     }
+    std.sys.Fs.make_dir_all(app.folder) ?? ()
     let why: Option<str> = if Native.chdir(c_text(app.folder).view_of()) != 0 {
         .Some("the app's storage failed")
     } else {
@@ -469,31 +499,12 @@ priv fn started(starting: std.sync.Shared<std.sync.Mutex<bool>>, mut app: Hosted
     why
 }
 
-/// Hands `serve` the request, piece by piece, and runs its call until it first waits or ends; why
-/// it could not.
+/// Runs the request in the record at `call` until it first waits or ends; why it could not. The app
+/// takes its copy of the request's bytes in this turn.
 priv fn hand(mut app: Hosted, call: u64, request: [u8]) -> Option<str> needs { Native, std.sys.Clock } {
-    let mail: u64 = mailbox(app)
-    put_at(app.block + 80, call)
-    let at: u64 = 0
-    loop {
-        let n: u64 = std.num.min<u64>(request.len() - at, PIECE)
-        put_bytes(mail + REQUEST_AT, request[at..at + n])
-        at += n
-        put_at(mail + 16, if at < request.len() { n | MORE } else { n })
-        if enter(mut app) is .Some(why) { return .Some(why) }
-        if at == request.len() { break }
-    }
-    put_at(app.block + 80, 0)
-    .None
-}
-
-/// Runs a suspended call until it waits again or ends; why it could not.
-priv fn resume(mut app: Hosted, call: u64) -> Option<str> needs { Native, std.sys.Clock } {
-    put_at(app.block + 88, call)
-    if !run(mut app) { return .Some("the app crashed") }
-    if Native.code(app.trap) != 0 { return .Some("the app's code trapped") }
-    if word_at(app.block) == 0 { return .Some("the app's main ended") }
-    .None
+    put_at(call + REQUEST, Native.address(request, 0, 0))
+    put_at(call + REQUEST_LEN, request.len())
+    turn(mut app, call)
 }
 
 /// The status line, the header lines and the body `serve` wrote.
@@ -514,9 +525,7 @@ priv fn reply_of(bytes: Vec<u8>) -> Reply {
         if one == "\r\n" { break }
         head.push(one)
     }
-    let body: Vec<u8> = []
-    for i in at..bytes.len() { body.push(bytes[i]) }
-    Reply { status, head, body, fault: "" }
+    Reply { status, head, body: bytes[at..bytes.len()].to_vec(), fault: "" }
 }
 
 /// Mark ended calls with the null record. Keep indices stable through the poll and resume passes,
@@ -562,7 +571,7 @@ priv fn begun(all: std.sync.Shared<std.sync.Mutex<Map<str, Hosted>>>, starting: 
         give_back(all, move app)
         return Turn.Done(no_reply(said))
     }
-    let call: u64 = record_for(mut app)
+    let call: u64 = record_for(mut app, lane.wake)
     if call == 0 {
         give_back(all, move app)
         return Turn.Done(no_reply("the server has no memory for the request"))
@@ -574,8 +583,8 @@ priv fn begun(all: std.sync.Shared<std.sync.Mutex<Map<str, Hosted>>>, starting: 
             fail_parked(mut lane, folder, said)
             Turn.Done(no_reply(said))
         },
-        .None => if word_at(call) != 0 {
-            lane.parked.push(suspended(mut lane.holders, folder, call, ticket, lane.cancelled))
+        .None => if word_at(call + FRAME) != 0 {
+            lane.parked.push(suspended(mut lane.holders, folder, call, ticket))
             Turn.Parked
         } else {
             let answer: Reply = reply_in(call)
@@ -588,13 +597,11 @@ priv fn begun(all: std.sync.Shared<std.sync.Mutex<Map<str, Hosted>>>, starting: 
 }
 
 /// Whether the call at `call`, suspended, holds a mutex or a semaphore permit, or leads a single
-/// flight. Its record's offset
-/// 144 heads Blood's chain of the locks it holds, each node the next one and, at 32, a word that
-/// only the locks of a semaphore or a single flight set. The shim keeps at 152 how many semaphores
-/// it holds permits of or flights it leads, and marks 160 if they were ever too many to keep.
+/// flight. Blood's chain of the locks it holds has in each node the next one and, at 32, a word that
+/// only the locks of a semaphore or a single flight set.
 priv fn holds_lock(call: u64) -> bool needs { Native } {
-    if word_at(call + 152) != 0 || word_at(call + 160) != 0 { return true }
-    let node: u64 = word_at(call + 144)
+    if word_at(call + HELD) != 0 || word_at(call + HELD_OVER) != 0 { return true }
+    let node: u64 = word_at(call + LOCKS)
     while node != 0 {
         if word_at(node + 32) == 0 { return true }
         node = word_at(node)
@@ -604,11 +611,11 @@ priv fn holds_lock(call: u64) -> bool needs { Native } {
 
 /// Only a running call can change its locks. Check each time it parks, including after a
 /// resume, before the lane can start or resume another request.
-priv fn suspended(mut holders: Map<str, u64>, folder: str, call: u64, ticket: u64, cancelled: u64) -> Parked needs { Native } {
+priv fn suspended(mut holders: Map<str, u64>, folder: str, call: u64, ticket: u64) -> Parked needs { Native } {
     if holds_lock(call) { holders.insert(folder.clone(), call) }
-    let kind: u64 = word_at(call + 8)
-    let due: u64 = if kind == WAIT_FDS || kind == WAIT_TIME { word_at(call + 32) } else { std.u64.MAX }
-    Parked { folder: folder.clone(), call, ticket, kind, due, cancelled, sent: false }
+    let kind: u64 = if word_at(call + SYNC) != 0 { WAIT_SYNC } else if word_at(call + WORD) != 0 { WAIT_WORD } else { WAIT_FDS }
+    let due: u64 = word_at(call + DUE)
+    Parked { folder: folder.clone(), call, ticket, kind, due: if due == 0 { std.u64.MAX } else { due }, sent: false }
 }
 
 priv fn blocked(holders: Map<str, u64>, p: Parked) -> bool {
@@ -616,18 +623,24 @@ priv fn blocked(holders: Map<str, u64>, p: Parked) -> bool {
     match holders.lookup(p.folder) { .Some(holder) => holder != p.call, .None => false }
 }
 
-/// Whether the wait ended. A sleeper held back by a lock must still see cancellations once
-/// the holder lets go. Only the helper can change a file sync to WAIT_SYNCED.
-priv fn can_resume(p: Parked, fds: u64, first: u64, end: u64, after: u64, cancelled: u64) -> bool needs { Native } {
-    if p.kind == WAIT_TIME { return p.cancelled != cancelled || p.due <= after }
-    if p.kind == WAIT_FDS {
-        if first == end || p.due <= after { return true }
-        for k in first..end {
-            if (word_at(fds + 8 * k) >> 48) != 0 { return true }
-        }
-        return false
+/// Whether the wait for a word in memory or for a file sync is over: the app's thread that changed
+/// the word has unlinked the call, the helper has made the sync. Both have woken the lane, which
+/// may have been before the call was looked at, as when a lock held it back.
+priv fn woken(p: Parked) -> bool needs { Native } {
+    if p.kind == WAIT_WORD { return word_at(p.call + LINK) == 0 }
+    p.kind == WAIT_SYNC && word_at(p.call + SYNC) == 2
+}
+
+/// Whether the wait ended; its descriptors were looked at from `first` to `end`.
+priv fn can_resume(p: Parked, fds: u64, first: u64, end: u64, after: u64) -> bool needs { Native } {
+    if p.due <= after || woken(p) { return true }
+    if p.kind != WAIT_FDS { return false }
+    // More descriptors than there was room for: the call looks at them itself.
+    if first == end { return word_at(p.call + NFDS) != 0 }
+    for k in first..end {
+        if (word_at(fds + 8 * k) >> 48) != 0 { return true }
     }
-    word_at(p.call + 8) == WAIT_SYNCED
+    false
 }
 
 /// Sleeps until the lane is woken or a suspended call of its can go on, and runs those that can.
@@ -656,8 +669,8 @@ priv fn turned(all: std.sync.Shared<std.sync.Mutex<Map<str, Hosted>>>, mut lane:
         }
         let first: u64 = n
         if kind == WAIT_FDS {
-            let from: u64 = word_at(call + 16)
-            let count: u64 = word_at(call + 24)
+            let from: u64 = word_at(call + FDS)
+            let count: u64 = word_at(call + NFDS)
             // A wait on more descriptors than there is room for is looked at without sleeping.
             if count <= room - n {
                 for k in 0u64..count { put_at(fds + 8 * (n + k), word_at(from + 8 * k)) }
@@ -667,8 +680,7 @@ priv fn turned(all: std.sync.Shared<std.sync.Mutex<Map<str, Hosted>>>, mut lane:
             }
         }
         due = std.num.min<u64>(due, lane.parked[i].due)
-        if kind == WAIT_TIME && lane.parked[i].cancelled != lane.cancelled { at_once = true }
-        if kind == WAIT_SYNC && word_at(call + 8) == WAIT_SYNCED { at_once = true }
+        if woken(lane.parked[i]) { at_once = true }
         slots.push(.Some((first, n)))
     }
     let now: u64 = now_at(time)
@@ -677,32 +689,30 @@ priv fn turned(all: std.sync.Shared<std.sync.Mutex<Map<str, Hosted>>>, mut lane:
     put_at(limit, left / 1000000000)
     put_at(limit + 8, left % 1000000000)
     let _ = Native.ppoll(fds, n, if forever { 0 } else { limit }, 0)
-    let _ = Native.read(lane.wake, time, 8)
-    // The counter is in the shim's page, which is there whenever a call is suspended.
-    if !slots.is_empty() { lane.cancelled = word_at(CANCELLED_AT) }
+    if (word_at(fds) >> 48) != 0 { let _ = Native.read(lane.wake, time, 8) }
     let after: u64 = now_at(time)
     for i in 0u64..slots.len() {
         let .Some((first, end)) = slots[i] else { continue }
         let call: u64 = lane.parked[i].call
         // An earlier resume may have failed the app or suspended while holding a lock.
         if call == 0 || blocked(lane.holders, lane.parked[i]) { continue }
-        if !can_resume(lane.parked[i], fds, first, end, after, lane.cancelled) { continue }
+        if !can_resume(lane.parked[i], fds, first, end, after) { continue }
         let folder: str = lane.parked[i].folder.clone()
         let ticket: u64 = lane.parked[i].ticket
         let _ = lane.holders.remove(folder)
         let app: Hosted = take(all, folder)
         let _ = Native.pthread_setspecific((word_at(KEY_AT) & 4294967295).to_u32(), app.block)
-        match resume(mut app, call) {
+        match turn(mut app, call) {
             .Some(why) => {
                 app.running = false
                 fail_parked(mut lane, folder, why)
             },
-            .None => if word_at(call) == 0 {
+            .None => if word_at(call + FRAME) == 0 {
                 lane.ready.push(Ready { ticket, reply: reply_in(call) })
                 app.spare.push(call)
                 lane.parked[i].call = 0
             } else {
-                lane.parked[i] = suspended(mut lane.holders, folder, call, ticket, lane.cancelled)
+                lane.parked[i] = suspended(mut lane.holders, folder, call, ticket)
             },
         }
         give_back(all, move app)
@@ -715,21 +725,16 @@ priv fn reply_copy(r: Reply) -> Reply { Reply { status: r.status, head: r.head.c
 
 /// Makes the file sync a request's record asks for, and leaves what it returned there.
 priv fn synced(call: u64) needs { Native } {
-    let fd: i32 = word_at(call + 40).to_i32()
-    let done: i32 = if word_at(call + 48) != 0 { Native.fdatasync(fd) } else { Native.fsync(fd) }
+    let fd: i32 = word_at(call + SYNC_FD).to_i32()
+    let done: i32 = if word_at(call + SYNC_DATA) != 0 { Native.fdatasync(fd) } else { Native.fsync(fd) }
     let error: u64 = if done == 0 { 0 } else { word_at(Native.errno()) & 4294967295 }
     let _ = Native.close(fd)
-    put_at(call + 56, if done == 0 { 0u64 } else { 1u64 })
-    put_at(call + 64, error)
-    put_at(call + 8, WAIT_SYNCED)
+    put_at(call + SYNC_ERROR, error)
+    put_at(call + SYNC, 2)
 }
 
 priv fn signal(wake: i32) needs { Native } {
-    let one: u64 = mapped(4096)
-    if one == 0 { return }
-    put_at(one, 1)
-    let _ = Native.write(wake, one, 8)
-    let _ = Native.munmap(one, 4096)
+    let _ = Native.write(wake, [1u64], 8)
 }
 
 /// A lane's state, and the pages its `wait` works in.
@@ -751,13 +756,8 @@ pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock, std.sys.Fs } {
     let flushing: std.sync.Shared<std.sync.Mutex<i32>> = std.sync.Shared.new_mutex<i32>(-1i32)
     let stopping: std.sync.WaitFlag = std.sync.WaitFlag.new()
 
-    /// Whether the shim is loaded, and with it the page it shares.
-    let loaded: std.sync.WaitFlag = std.sync.WaitFlag.new()
-
     fn open(shim: str) -> Option<str> {
-        let why: Option<str> = load_shim(shim)
-        if why is .None { loaded.notify_all() }
-        why
+        load_shim(shim)
     }
 
     fn call(library: str, folder: str, request: [u8]) -> Reply {
@@ -793,8 +793,6 @@ pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock, std.sys.Fs } {
         if used < 0 { return false }
         std.sync.Shared.with_mutex<Map<u64, LaneAt>, ()>(at, |mut m: Map<u64, LaneAt>| { m.insert(lane, LaneAt { wake, work }) })
         std.sync.Shared.with_mutex<Map<u64, Lane>, ()>(lanes, |mut m: Map<u64, Lane>| { m.insert(lane, empty_lane(wake)) })
-        // The shim wakes the lanes when a scope is cancelled; without it nothing sleeps on one.
-        if loaded.wait_timeout(0) { put_at(WAKES_AT + 8 * lane, wake.to_u64()) }
         true
     }
 
@@ -866,6 +864,23 @@ pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock, std.sys.Fs } {
     }
 
     fn wake(lane: u64) { signal(lane_at(at, lane).wake) }
+
+    /// Linux keeps a process's descriptors in a table that it doubles when one does not fit, and in a
+    /// process with threads each doubling stops whoever opens a descriptor for some 15 ms, the door
+    /// for one. So the table is made large now, by a copy of a descriptor under a high number. A
+    /// process may open more than these; the table then grows as before.
+    fn many_descriptors() {
+        let least: i32 = DESCRIPTORS - 1
+        while least > 0 {
+            // F_DUPFD, which refuses a number over what the process may open.
+            let copy: i32 = Native.fcntl(lane_at(at, 0).wake, 0, least)
+            if copy >= 0 {
+                let _ = Native.close(copy)
+                return
+            }
+            least = least / 2
+        }
+    }
 
     fn help() {
         let helper: i32 = std.sync.Shared.with_mutex<i32, i32>(flushing, |mut fd: i32| -> i32 { fd })

@@ -1,0 +1,281 @@
+/// Which waits of a native app keep the server's thread though they are reached by a function value,
+/// told from the compiler's own output. The compiler suspends a wait wherever it is, but an ordinary
+/// route runs with its thread kept, so its waits hold up the other requests on that thread.
+///
+/// A deploy is told of each closure or function value in the app's code that can wait and that an
+/// ordinary route reaches. The library's symbols say cheaply whether the app has any that can
+/// suspend; only then is the program's LLVM text, which says who calls what, asked of the compiler.
+///
+/// It goes by the shape of the compiler's symbols, which nothing promises: `blood$PACKAGE_NAME$HASH`
+/// for a function, with `_` and at least `MADE_DIGITS` hex digits before the last `$` when the
+/// compiler made it, `.task` after that for the body that suspends, and `qfnthunk_HASH` for a value. It
+/// also takes a library's symbol table to hold each name whole, after a zero byte. A compiler that
+/// names them otherwise loses warnings and nothing else: ID-NATIVE-08 then fails.
+namespace apps
+
+/// The functions that run an app's code for an ordinary route (`native/packages/serve.patch`).
+priv const ORDINARY: str = "http.vexxel_serial_"
+
+/// What the address of a function value points to: a function of this name, and the hash that ends
+/// the symbol of the code it calls.
+priv const THUNK: str = "qfnthunk_"
+
+/// Hex digits that end the name of a function the compiler made: `page_a124…`, for a closure or
+/// function value that `page` takes, and for `page` itself with the layers it is called under.
+priv const MADE_DIGITS: u64 = 24
+
+priv fn is_hex(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') }
+
+/// A symbol without its last `$` and what follows, which tells copies of one function apart.
+priv fn label_of(symbol: str) -> str {
+    let end: u64 = symbol.len()
+    for i in 6u64..symbol.len() {
+        if symbol.byte(i) == '$' { end = i }
+    }
+    symbol[0..end].clone()
+}
+
+/// Where the made part of a label starts, its `_`; none for a function the app wrote.
+priv fn made_at(label: str) -> Option<u64> {
+    let at: u64 = label.len()
+    while at > 0 && is_hex(label.byte(at - 1)) { at -= 1 }
+    if at == 0 || label.byte(at - 1) != '_' || label.len() - at < MADE_DIGITS { return .None }
+    .Some(at - 1)
+}
+
+/// The function that takes the value `symbol` stands for, when that is code of one of the app's
+/// `packages`: "demo.web.page". A layer's functions are made too, and are no values: a type's name
+/// has a capital.
+priv fn taker(symbol: str, packages: Vec<str>) -> Option<str> {
+    for p in packages {
+        let start: str = "blood$$${p}_"
+        if !symbol.starts_with(start) { continue }
+        let label: str = label_of(symbol)
+        let .Some(end) = made_at(label) else { return .None }
+        if end <= start.len() { return .None }
+        let name: str = label[start.len()..end].clone()
+        let parts: Vec<str> = name.split(".")
+        let last: str = parts[parts.len() - 1].clone()
+        if last.is_empty() || (last.byte(0) >= 'A' && last.byte(0) <= 'Z') { return .None }
+        return .Some(name)
+    }
+    .None
+}
+
+/// The part of a symbol after its last `$`, without what marks one of its bodies.
+priv fn hash_of(symbol: str) -> str {
+    let whole: str = whole_name(symbol)
+    let start: u64 = label_of(whole).len() + 1
+    if start >= whole.len() { "" } else { whole[start..whole.len()].clone() }
+}
+
+/// Whether the bytes at `at` start with `name`. A library is mostly code: only what starts like a name
+/// is read as text, however long it is.
+priv fn starts_at(bytes: [u8], at: u64, name: str) -> bool {
+    if bytes.len() - at < name.len() { return false }
+    for i in 0u64..name.len() { if bytes[at + i] != name.byte(i) { return false } }
+    true
+}
+
+/// Whether the library has a function value of the app's that can suspend: the compiler gives each
+/// function that can a second body, `.task`, and each value a `qfnthunk_`.
+pub fn has_waiting_value(library: [u8], packages: Vec<str>) -> bool {
+    let waiting: Vec<str> = []
+    let values: std.Set<str> = std.Set.new()
+    let at: u64 = 0
+    while at < library.len() {
+        // The names in a library's symbol table end in a zero byte.
+        let end: u64 = std.bytes.find_byte(library, at, library.len(), 0u8)
+        if starts_at(library, at, THUNK) || starts_at(library, at, "blood$$") {
+            let name: str = std.text.from_utf8_lossy(library[at..end])
+            if name.starts_with(THUNK) {
+                let _ = values.insert(whole_name(name)[THUNK.len()..whole_name(name).len()].clone())
+            } else if name.contains(".task") && taker(name, packages) is .Some(_) {
+                waiting.push(hash_of(name))
+            }
+        }
+        at = end + 1
+    }
+    for hash in waiting { if values.contains(hash) { return true } }
+    false
+}
+
+/// The program's functions, by what their bodies name.
+struct Calls {
+    pub at: Map<str, u64> = Map.new()
+    pub names: Vec<str> = []
+    pub refs: Vec<Vec<u64>> = []
+    pub waits: Vec<bool> = []
+}
+
+/// The library's functions that wait, whatever their bodies do.
+priv fn is_wait(symbol: str) -> bool {
+    if !symbol.starts_with("blood$$std.") { return false }
+    let name: str = plain_name(symbol) ?? ""
+    name == "std.tasks.sleep" || name == "std.sync.WaitFlag.wait_timeout"
+}
+
+/// A function's symbol without what marks one of its bodies, `.direct` or `.task`.
+priv fn whole_name(symbol: str) -> str {
+    let end: u64 = symbol.len()
+    for i in 1u64..symbol.len() {
+        if symbol.byte(i) == '$' { end = symbol.len() }
+        if symbol.byte(i) == '.' && end == symbol.len() { end = i }
+    }
+    if symbol.starts_with("blood$$") || symbol.starts_with(THUNK) { return symbol[0..end].clone() }
+    symbol.clone()
+}
+
+priv fn node(mut c: Calls, name: str) -> u64 {
+    let one: str = whole_name(name)
+    let i: u64 = c.at.get(one) ?? c.names.len()
+    if i < c.names.len() { return i }
+    c.at.insert(one.clone(), i)
+    c.waits.push(is_wait(one))
+    c.names.push(move one)
+    c.refs.push([])
+    i
+}
+
+/// Whether a call of `name` in `line` waits in the system.
+priv fn system_wait(name: str, line: str) -> bool {
+    match name {
+        "poll" | "epoll_wait" | "fsync" | "fdatasync" => true
+        // `epoll_pwait2`
+        "syscall" => line.contains("i64 441")
+        _ => false
+    }
+}
+
+/// The runtime's own waits belong to it: a function that takes a lock is not one that waits.
+priv fn is_runtime(name: str) -> bool {
+    name.starts_with("blood$$std.rt.") || name.starts_with("blood$$std.sync.") || name.starts_with("__blood_")
+        || name.starts_with("blood_rt_") || name.contains(ORDINARY)
+}
+
+/// The end of the name that starts at `at`, after its `@`.
+priv fn name_end(line: str, at: u64) -> u64 {
+    let end: u64 = at
+    while end < line.len() {
+        let c: u8 = line.byte(end)
+        let word: bool = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !word && c != '$' && c != '_' && c != '.' && c != '-' { break }
+        end += 1
+    }
+    end
+}
+
+/// Adds one file of the program's LLVM text.
+priv fn read_calls(mut c: Calls, text: str) {
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    let within: Option<u64> = .None
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end: u64 = std.bytes.find_byte(bytes.view_of(), at, bytes.len(), 10u8)
+        let line: str = text[at..end]
+        at = end + 1
+        if line == "}" { within = .None }
+        let starts: bool = line.starts_with("define ")
+        if !starts && within is .None { continue }
+        let from: u64 = 0
+        while from < line.len() {
+            let mark: u64 = std.text.find_byte_in(line, from, line.len(), '@')
+            if mark >= line.len() { break }
+            let first: u64 = if mark + 1 < line.len() && line.byte(mark + 1) == '"' { mark + 2 } else { mark + 1 }
+            let last: u64 = name_end(line, first)
+            from = last + 1
+            if last == first || line.byte(first) == '.' { continue }
+            let name: str = line[first..last].clone()
+            if starts && within is .None {
+                within = .Some(node(mut c, name))
+                continue
+            }
+            let .Some(here) = within else { continue }
+            if system_wait(name, line) {
+                c.waits[here] = true
+            } else {
+                let to: u64 = node(mut c, name)
+                c.refs[here].push(to)
+            }
+        }
+    }
+}
+
+/// Marks in `into` all that the marked ones reach.
+priv fn spread(refs: Vec<Vec<u64>>, mut into: Vec<bool>, stops: Vec<bool>) {
+    let open: Vec<u64> = []
+    for i in 0u64..into.len() { if into[i] { open.push(i) } }
+    while !open.is_empty() {
+        let i: u64 = open.pop() ?? 0
+        for to in refs[i] {
+            if into[to] || stops[to] { continue }
+            into[to] = true
+            open.push(to)
+        }
+    }
+}
+
+/// "demo.web.nap", for a function that has a name in the source.
+priv fn plain_name(symbol: str) -> Option<str> {
+    if !symbol.starts_with("blood$$") { return .None }
+    let label: str = label_of(symbol)
+    let end: u64 = made_at(label) ?? label.len()
+    let name: str = label[6..end].clone()
+    if name.starts_with("std.") { return .Some(name) }
+    // After the package's name.
+    let from: u64 = std.text.find_byte_in(name, 0, name.len(), '_')
+    if from + 1 >= name.len() { return .None }
+    .Some(name[from + 1..name.len()].clone())
+}
+
+/// The file that has the function `name`, "demo.web.page".
+priv fn file_with(name: str, files: Vec<SourceFile>) -> Option<str> {
+    let parts: Vec<str> = name.split(".")
+    let last: str = parts[parts.len() - 1].clone()
+    let space: str = std.text.join(parts[0..parts.len() - 1].to_vec(), ".")
+    for f in files {
+        if f.text.contains("namespace $space") && (f.text.contains("fn $last(") || f.text.contains("fn $last<")) { return .Some(f.path.clone()) }
+    }
+    .None
+}
+
+/// What to tell of the program whose LLVM text is `parts`, of the app's `packages` and `files`: one
+/// line for each function value that can wait and that an ordinary route reaches.
+pub fn waiting_values(parts: Vec<str>, packages: Vec<str>, files: Vec<SourceFile>) -> Vec<str> {
+    let c: Calls = Calls {}
+    for text in parts { read_calls(mut c, text) }
+    let none: Vec<bool> = []
+    let runtime: Vec<bool> = []
+    let reached: Vec<bool> = []
+    let callers: Vec<Vec<u64>> = []
+    for name in c.names {
+        none.push(false)
+        runtime.push(is_runtime(name))
+        reached.push(name.contains(ORDINARY))
+        callers.push([])
+    }
+    for i in 0u64..c.refs.len() { for to in c.refs[i] { callers[to].push(i) } }
+    spread(c.refs, mut reached, none)
+    let waits: Vec<bool> = []
+    for i in 0u64..c.waits.len() {
+        waits.push(c.waits[i] && (is_wait(c.names[i]) || !runtime[i]))
+    }
+    spread(callers, mut waits, runtime)
+    let out: Vec<str> = []
+    for i in 0u64..c.names.len() {
+        if !waits[i] || !reached[i] { continue }
+        let .Some(place) = taker(c.names[i], packages) else { continue }
+        if !c.at.contains("$THUNK${hash_of(c.names[i])}") { continue }
+        let said: Vec<str> = []
+        for to in c.refs[i] {
+            if !waits[to] || to == i { continue }
+            if plain_name(c.names[to]) is .Some(name) && !said.contains("`$name`") { said.push("`$name`") }
+        }
+        let what: str = if said.is_empty() { "a function that can wait" } else { "${std.text.join(said, ", ")} can wait and" }
+        let file: str = match file_with(place, files) { .Some(path) => " ($path)", .None => "" }
+        let line: str = "$what is used as a function value in `$place`$file, which an ordinary route runs. That call holds one of the server's shared worker threads for the whole wait, which can slow other requests and other apps."
+        if !out.contains(line) { out.push(line) }
+    }
+    out.sort()
+    out
+}

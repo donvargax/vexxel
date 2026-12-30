@@ -300,3 +300,60 @@ test "catching main failures preserves nested expressions and subsequent definit
         }
     }
 }
+
+// A program as the compiler writes it: the ordinary route's `page` and the worker route's `work`
+// each hand a value to `through`.
+priv const WAITS_IR: str = r###"
+define internal void @"blood$http_http.vexxel_serial_app_5b7ea3da1e0dad1beb784f106ba3017a$0c0e2332bf150fd6634c5a205603a471"(ptr %a) #0 {
+  call fastcc void @blood$web_demo.web.page$3a3b84ab6b8cfc7473a1a682e03f7bc6()
+  ret void
+}
+define internal fastcc void @blood$web_demo.web.page$3a3b84ab6b8cfc7473a1a682e03f7bc6() inlinehint #0 {
+  %fv = insertvalue { ptr, ptr } poison, ptr @qfnthunk_55e4a52c231ca5f57ab09d949560a71f, 0
+  %r = call fastcc i32 @blood$web_demo.web.through$8fe8b9b49a77b1f319985c09ed657ee5(ptr %fv)
+}
+define internal fastcc void @blood$web_demo.web.work$1a3b84ab6b8cfc7473a1a682e03f7bc6() inlinehint #0 {
+  %fv = insertvalue { ptr, ptr } poison, ptr @qfnthunk_65e4a52c231ca5f57ab09d949560a71f, 0
+}
+define private i32 @qfnthunk_65e4a52c231ca5f57ab09d949560a71f(ptr %env) {
+  %r = tail call fastcc i32 @blood$web_demo.web.work_b12432b78419d61aa134b5deeb19624a$65e4a52c231ca5f57ab09d949560a71f()
+}
+define hidden fastcc i32 @blood$web_demo.web.work_b12432b78419d61aa134b5deeb19624a$65e4a52c231ca5f57ab09d949560a71f() #0 {
+  %r = call i32 @poll(ptr %p, i64 1, i32 -1)
+}
+define private i32 @qfnthunk_55e4a52c231ca5f57ab09d949560a71f(ptr %env) {
+  %r = tail call fastcc i32 @blood$web_demo.web.page_a12432b78419d61aa134b5deeb19624a$55e4a52c231ca5f57ab09d949560a71f()
+}
+define hidden fastcc i32 @blood$web_demo.web.page_a12432b78419d61aa134b5deeb19624a$55e4a52c231ca5f57ab09d949560a71f() inlinehint #0 {
+  %r = call fastcc i32 @blood$web_demo.web.nap$7d77dae7c9f49e731d0a6ccc02f57ed6()
+}
+"###
+priv const WAITS_NAP: str = "define internal i32 @blood$$web_demo.web.nap$$7d77dae7c9f49e731d0a6ccc02f57ed6() {\n  %r = call i8 @blood$$std.sync.WaitFlag.wait_timeout$$0a(ptr %f, i64 1)\n}\n"
+priv const LOCKS_NAP: str = "define internal i32 @blood$$web_demo.web.nap$$7d77dae7c9f49e731d0a6ccc02f57ed6() {\n  %r = call i8 @blood$$std.sync.lock$$0a(ptr %f)\n}\ndefine i8 @blood$$std.sync.lock$$0a(ptr %f) {\n  %r = call i32 @poll(ptr %p, i64 1, i32 -1)\n}\n"
+
+test "only a function value that waits in an ordinary route is told of" {
+    let packages: Vec<str> = ["web"]
+    let files: Vec<SourceFile> = [SourceFile { path: "main.blood", text: "namespace demo.web\n\nfn page() -> str { through(nap) }\n" }]
+    let said: Vec<str> = waiting_values([WAITS_IR, WAITS_NAP], packages, files)
+    assert said.len() == 1
+    assert said[0].starts_with("`demo.web.nap` can wait and is used as a function value in `demo.web.page` (main.blood), which an ordinary route runs.")
+    // A lock is the runtime's own wait, and another app's code is not this one's.
+    assert waiting_values([WAITS_IR, LOCKS_NAP], packages, files).is_empty()
+    assert waiting_values([WAITS_IR, WAITS_NAP], ["other"], files).is_empty()
+}
+
+test "a library has a function value that can suspend when its symbols say so" {
+    let value: str = "\0poll\0qfnthunk_55e4a52c231ca5f57ab09d949560a71f"
+    let made: str = "$value\0blood$$web_demo.web.page_a12432b78419d61aa134b5deeb19624a$$55e4a52c231ca5f57ab09d949560a71f"
+    assert has_waiting_value(std.bytes.of_str("$made.task\0"), ["web"])
+    assert has_waiting_value(std.bytes.of_str("$made.task.llvm.12\0"), ["web"])
+    // However long a name is.
+    let long: str = made.replace("web.page_", "web.${"page".repeat(2000)}_")
+    assert long.len() > 8000 && has_waiting_value(std.bytes.of_str("$long.task\0"), ["web"])
+    // One cut off by the end of the file is read to there.
+    assert has_waiting_value(std.bytes.of_str("$made.task"), ["web"]) && !has_waiting_value(std.bytes.of_str("${value}\0blo"), ["web"])
+    assert !has_waiting_value(std.bytes.of_str("$made\0"), ["web"])
+    assert !has_waiting_value(std.bytes.of_str("$made.task\0"), ["other"])
+    assert !has_waiting_value(std.bytes.of_str(made.replace("qfnthunk_55", "qfnthunk_66")), ["web"])
+    assert !has_waiting_value(std.bytes.of_str("$value\0blood$$web_demo.web.Web_a12432b78419d61aa134b5deeb19624a$$55e4.task\0"), ["web"])
+}

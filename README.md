@@ -57,8 +57,9 @@ The aim is one server where:
   restarted and an app that is not ready gets no traffic; a busy one is left alone.
 - One container image holds the server, Devour and the compiler.
 
-A link pass turns waiting handlers into state machines, which is how they pause.
-The same technique, for plain Blood programs, is published as an experiment at [a fork of Blood](https://github.com/donvargax/blood).
+The compiler turns waiting handlers into state machines, which is how they pause. It is
+[a fork of Blood](https://github.com/donvargax/blood), an experiment on its `suspend` branch, which
+does the same for plain Blood programs.
 
 ## What doesn't yet
 
@@ -76,7 +77,6 @@ The same technique, for plain Blood programs, is published as an experiment at [
 
 - **Multi-tenancy,** with a micro VM.
 - **Every wait pauses,** wherever it's called from, not only on worker routes.
-- **The compiler makes the state machines itself,** so the separate C++ pass goes away.
 - **Is one server the right design?** Measure the same apps as plain Blood processes and as pods,
   and publish the numbers.
 - **Sign-in beyond one shared key.**
@@ -96,7 +96,7 @@ Linux containers. We have not tried Docker on either system. The `vexxel` comman
 program that CI builds natively on Linux, macOS and Windows.
 
 You need Docker, `curl` and a POSIX shell. The quick start runs a ready-built
-image, named on its `image=` line, with everything in it: Blood, our patched compiler and LLVM
+image, named on its `image=` line, with everything in it: Blood, the native compiler and LLVM
 do not need to be installed, and nothing is compiled on your machine. If Docker answers `denied`
 or `not found`, you cannot read a published image there: build it yourself instead,
 [from source](#from-source). Run these from a folder you can write to:
@@ -780,12 +780,18 @@ The container image carries the compiler and turns native apps on. An app kept i
 be a native app too: it is changed, tried and published as any other, and the next request runs the
 new code ([how](live/README.md#native-apps)).
 
-Outside the image, build the compiler once (about 8 GiB of memory and ten minutes; it needs a checkout of Blood at
-v0.0.25, that release's toolchain, clang, lld, g++ and LLVM's `llvm-config`), then start the
-server with it. `--data` and `--native` must be absolute paths:
+Outside the image, make the compiler's folder once, then start the server with it. The compiler is
+[the fork](https://github.com/donvargax/blood) at the commit that the [Dockerfile](Dockerfile) names.
+Building it takes about 9 GiB of memory and ten minutes, and needs a checkout of the fork at that commit
+and Blood v0.0.25's toolchain. With Docker, `/opt/blood-suspend` of the fork's image is the same
+folder ready-built, and takes the place of `../blood-suspend` below. `--data` and `--native` must be
+absolute paths, and LLVM must stay first on the server's `PATH`:
 
 ```sh
-BLOOD_SRC=/path/to/blood STOCK=$HOME/.blood/toolchains/v0.0.25 sh native/build.sh "$PWD/../vexxel-native"
+sh native/llvm.sh "$PWD/../vexxel-llvm"   # LLVM 23.1.4: a 2 GB download
+export PATH="$PWD/../vexxel-llvm/bin:$PATH"
+BLOOD_SRC=/path/to/fork STOCK=$HOME/.blood/toolchains/v0.0.25 sh native/compiler.sh "$PWD/../blood-suspend"
+COMPILER=$PWD/../blood-suspend sh native/build.sh "$PWD/../vexxel-native"
 ./vexxeld serve --data "${TMPDIR:-/tmp}/vexxel-native-try" --native "$(cd ../vexxel-native && pwd)"
 ./vexxel deploy path/to/app --native --app todo
 ```
@@ -809,6 +815,11 @@ running version keeps answering.
   - It does not undo what the app wrote into memory before the fault, or free a lock it held: a
     lock shared by the whole process stays held. A fault outside the app's code, or on a thread
     the app started itself, still ends the server.
+- **An app that uses `fork`**, as one with a worker pool does, starts the compiler's own threads
+  inside the server at its first `fork`: one for each CPU, as many as `BLOOD_THREADS` when it is set.
+  They take two open files each and one more for the app. When the system refuses one of those files
+  or threads, the compiler's runtime ends the process with status 70, which is the whole server.
+  Requests do not run on these threads.
 - **No limit on time or memory.** Native code uses no `fuel` and has no `max_pages` limit.
   Admission still checks `fuel_per_sec` for the app name. A zero rate refuses every request
   with 429. After switching from Wasm to native, requests can still get 429 until the name's
@@ -850,6 +861,9 @@ running version keeps answering.
 - A `main` that fails to start shows at the first request, not at deploy.
 - What the app logs goes to the server's standard error, not to Devour.
 - A replaced version's code stays loaded until the server restarts.
+- After an upgrade that changes how the server and a built app work together, the server builds each
+  native app it serves again when it starts, one after another, and opens its doors when they are
+  done. An older version is built again when it is rolled back to.
 
 What may improve these is in the [roadmap](ROADMAP.md).
 
@@ -866,8 +880,9 @@ code of a worker route (its head check and `on_send`), and apps served with `htt
 A worker route gives up its thread while it waits for a socket or another descriptor to be ready,
 in `std.tasks.sleep` (which cancelling its own scope or a parent scope from the worker pool still ends
 early; no other way of cancelling is claimed), in SQLite's wait for a locked
-database, and in a file sync (`fsync` or `fdatasync`), which a helper thread makes. It does so also
-when the wait is in a closure or other function passed to a function and called there.
+database, and in a file sync (`fsync` or `fdatasync`), which a helper thread makes. It does so too
+while it waits in `Channel.recv`, `Latch.wait` or `WaitFlag.wait_timeout`, so another request of the
+app can give the signal. All of these pause also inside a closure or other function used as a value.
 
 **The worker handler.** `BoundServer.run` and `run_on_signals` ask for the same services as in
 Blood. `http.WorkerLane.FromPool` asks for one more than in Blood, `http.WorkerHandler`. A function
@@ -893,13 +908,10 @@ worker routes. We tried two such apps:
 **These waits still hold a serving thread**, and with it every request waiting to go on there, of
 other apps too:
 
-- A wait in a function passed as a value, closures included, where the compiler cannot follow that
-  value to calls that pause: it is stored (as in `http.Client.Host`), returned, or handed to another
-  thread or a pool, or the code that passes it is also run by an ordinary route. The deploy
-  succeeds and warns, naming the function and where it is used, as `warning` with `--json`. An app
-  that submits jobs to its own worker pool itself gets no warning for what its handler then waits
-  on there: the compiler takes the pool to be given no jobs, as under Vexxel.
-- A wait in code that runs one request at a time, listed above.
+- A wait in code that runs one request at a time, listed above. Where an ordinary route waits in a
+  function passed as a value, closures included, the deploy succeeds and warns, naming the function
+  and where it is used, as `warning` with `--json`. On a worker route such a wait pauses, and gets
+  no warning.
 - A call that blocks its own thread: `std.sys.Clock.sleep`, reading or writing a file, and waiting
   for another task or thread, such as joining a task, receiving from a channel, or taking a lock
   or a permit that one of the app's own threads holds.
@@ -910,18 +922,12 @@ takes no other request and goes on with no other, even if the semaphore has perm
 Other apps carry on. A transaction left open across a wait is not covered: the app's next request
 can run its statements inside it. That includes a wait inside a closure run within the transaction.
 
-**Do not make a request on a worker route wait for another request to signal it.** Vexxel does not
-cover these waits of `std.sync`: a `Channel` (`recv`, or `send` to a full one), `Latch.wait`,
-`Barrier.wait`, a `WaitFlag` wait with no time limit, and `wait_any` on a channel. The loading
-cache of `pkg.cache`, where a second request for a key waits for the first one's load, is another.
-The waiting request blocks its serving thread. A request of the same app runs on that thread, so
-the one that would signal never goes on and neither is answered.
-
-What is known and what is not: we saw this with a semaphore and with a `SingleFlight`, before they
-were covered. The app stopped answering and the server ignored `SIGTERM`, so it had to be killed.
-The waits named above have not been tested; from the code we expect the same. We also expect other
-native apps on the same serving thread (one of four) to stop answering, which has not been tested
-either. A fix is planned, first after the release.
+**One request may wait for another's signal**, on worker routes. We tested a channel's `recv`, a
+`Latch` and a `WaitFlag`. Not tested: `send` to a full channel, `Barrier.wait`, `wait_any`, and the
+loading cache of `pkg.cache`, where a second request for a key waits for the first one's load. If a
+wait does block its serving thread, the request that would signal never goes on, and neither is
+answered. A request that waits this way while it holds a lock or a permit, as above, keeps its app's
+other requests out, so none of them can signal it.
 
 ### Telemetry
 
@@ -1066,7 +1072,7 @@ Both are MIT licensed, Copyright (c) 2026 Anomaly.
 | `pkg/apps/` | Deployments, rollback, each app's limits and data, and the runner that executes a module. |
 | `pkg/wasm/` | The Wasm interpreter. |
 | `live/` | [The live way](live/README.md): apps changed one definition at a time. |
-| `native/` | The compiler patches, the link pass, the package patches and the shim for [native apps](#native-apps). |
+| `native/` | For [native apps](#native-apps): how the compiler and its LLVM are put in place, the patch to Blood's packages and the shim. |
 | `examples/hello/` | The sample app. |
 | `testdata/` | Apps only the scenarios deploy. |
 
@@ -1124,10 +1130,10 @@ both on the Blood version `workspace.blood` pins:
 
 | When | What runs |
 | --- | --- |
-| Pull request and push to `main`, `image` | Linux: the container image builds [from source](#from-source), the patched compiler and the live way's scenarios included, and runs the [quick start](#quick-start) on it. |
+| Pull request and push to `main`, `image` | Linux: the container image builds [from source](#from-source), with the native compiler of the fork's own image and the live way's scenarios, and runs the [quick start](#quick-start) on it. |
 | Pull request | Linux: type check, lint, audit, scenario tests' freshness, and the fake tests tagged `smoke` or reaching a changed `.blood` file. |
 | Push to `main`, `ci` | Linux: the same checks and every fake test, less what a pull request's run already passed on the same tree. |
-| Push to `main`, and a pull request changing `ci.yml`, `.github/scripts` or `.github/actions`, `cd` on Linux | Type check and scenario tests' freshness, then every program built and every test, in process and against the programs. That includes the tests tagged `native-compiler`, the server's native scenarios and the live way's, against the image's patched compiler, which the job builds or takes from the cache. |
+| Push to `main`, and a pull request changing `ci.yml`, `.github/scripts` or `.github/actions`, `cd` on Linux | Type check and scenario tests' freshness, then every program built and every test, in process and against the programs. That includes the tests tagged `native-compiler`, the server's native scenarios and the live way's, against the native compiler the image ships, which the job builds from its source or takes from the cache. |
 | The same, `cd` on macOS and Windows | Type check (of the server's packages too) and scenario tests' freshness. Then the `vexxel` command is built and [run on what needs no server](.github/scripts/cli-test.sh), and its package's tests run except those tagged `binary`: the in-process deploy and trust scenarios, the fake control door, the warnings and the builder. Tests tagged `linux` are skipped, and on Windows `posix` too. The server is not built. No test of `pkg/apps` or `pkg/vexxeld`, the Linux server's packages, runs, in-process ones included; `pkg/wasm` and `pkg/packed` have no test files. |
 | Push to `main`, `release`, after every other job passed | Linux: publishes the image the `image` job tested, tags the commit and writes the release ([Releases](#releases)). |
 

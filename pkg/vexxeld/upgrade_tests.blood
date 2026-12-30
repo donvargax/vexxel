@@ -1,0 +1,33 @@
+namespace vexxeld
+
+priv fn files_in(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for entry in std.sys.Fs.list(dir)? { out.push(entry.name.clone()) }
+    out.sort()
+    move out
+}
+
+// An example test: no scenario step runs an older server.
+test "a server finds a native app's library built for another interface, and builds its own before it serves and before a rollback" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs, std.Log.Null, apps.Gates, FakeCompiler, FakeHost } {
+            provide { apps.NativeRunner("/data") } {
+                let limits: apps.Limits = apps.limits_of(apps.no_limits_file(), "web")
+                for says in ["one", "two"] { assert apps.deploy("/data", "web", native_source(says, "{ \"$says\" }").view_of(), limits)? is .Ok(_) }
+                let own: Vec<str> = files_in("/data/apps/web/native")?
+                assert own.len() == 2
+                // As an older server left it.
+                for name in own {
+                    std.sys.Fs.remove("/data/apps/web/native/$name")?
+                    std.sys.Fs.write("/data/apps/web/native/${name.split(".")[0]}.so", std.bytes.of_str("older"))?
+                }
+                assert apps.build_served("/data")?.is_empty()
+                // The served version's alone, beside the two older ones.
+                assert files_in("/data/apps/web/native")?.len() == 3
+                let .Ok(back) = apps.rollback("/data", "web")? else { assert false; return }
+                assert back.warning.is_empty()
+                assert files_in("/data/apps/web/native")?.len() == 4
+            }
+        }
+    }
+}

@@ -1,8 +1,8 @@
 #!/bin/sh
-# Builds vexxeld-live and runs the live scenarios against the patched compiler.
+# Builds vexxeld-live and runs the live scenarios against the compiler.
 # usage: sh live/test.sh DIR COMPILER [--generate] [BLOOD TEST ARGS...]
 #   DIR        a scratch folder for the assembled workspace and the program
-#   COMPILER   the patched compiler (live/compiler/build.sh)
+#   COMPILER   the compiler (native/build.sh)
 #   --generate write the scenario tests from the feature file first, and copy them back here
 set -eu
 live=$(cd "$(dirname "$0")" && pwd)
@@ -22,10 +22,10 @@ fi
 blood build live.main -o "$ws/vexxeld-live"
 export LIVE_BIN="$ws/vexxeld-live" LIVE_COMPILER="$compiler" LIVE_EXAMPLE="$live/examples/greet"
 # The native scenarios need a compiler that builds native apps too, as the image's does
-# (native/build.sh puts `repo` and the pass beside it).
+# (native/build.sh puts `repo` and the shim beside it).
 dir_of_compiler=$(dirname "$compiler")
 native=
-if [ -d "$dir_of_compiler/repo" ] && [ -f "$dir_of_compiler/blood_suspend.so" ]; then
+if [ -d "$dir_of_compiler/repo" ] && [ -f "$dir_of_compiler/shim.so" ]; then
     native=1
 else
     echo "live/test.sh: the compiler builds no native apps; their scenarios are left out" >&2

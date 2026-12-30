@@ -5,7 +5,8 @@
 # its own). What fails is written to OUT/SIDE/problems, and the rest is still built.
 #
 # usage: perf-build.sh KIT OUT SIDE    KIT holds apps/, the same apps for both sides
-#   NATIVE_DIR    the compiler's folder, when NATIVE_READY is "success"
+#   NATIVE_DIR       the compiler's folder, when NATIVE_READY is "success"
+#   NATIVE_LLVM_BIN  the clang and lld it builds apps with; perf-measure.sh puts them first on PATH
 set -euo pipefail
 kit=$(cd "${1:?usage: perf-build.sh KIT OUT SIDE}" && pwd)
 mkdir -p "${2:?}"
@@ -30,6 +31,7 @@ step wasm-app wasm_app
 if [ "${NATIVE_READY:-}" = success ] && [ -x "${NATIVE_DIR:-}/blood" ]; then
     # The server is given the compiler at the path it was built at: perf-measure.sh moves it back.
     echo "$NATIVE_DIR" >"$out/native-home"
+    echo "${NATIVE_LLVM_BIN:-}" >"$out/native-llvm"
     mv "$NATIVE_DIR" "$out/native"
 else
     echo native-compiler >>"$out/problems"
