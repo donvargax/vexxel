@@ -1,0 +1,165 @@
+/// The checks an operator gives an app in the `--limits` file, and what their results make of the
+/// app. Nothing here runs a check: `pkg/vexxeld/checks.blood` does.
+///
+/// An app without checks is always open and never restarted for its health. A check passes or
+/// fails; one the app was too busy to take does neither, and is not recorded here.
+namespace apps
+
+/// One check. The numbers are defaults this project picked; each can be set for each check.
+@derive(std.Json)
+pub struct Check {
+    /// What is asked for, with `GET`; it passes with a status from 200 to 399.
+    pub path: str,
+    /// From the start of one check to the start of the next.
+    pub interval_ms: u64 = 10000u64,
+    /// How long the app may work on one check, not counting the time it was kept from it.
+    pub timeout_ms: u64 = 1000u64,
+    /// Failures in a row that count, and passes in a row that do.
+    pub failures: u64 = 3u64,
+    pub passes: u64 = 1u64,
+    /// How often the server looks at the check, and the most time one look adds to it.
+    pub look_ms: u64 = 100u64,
+    /// The wait before a restart, which doubles with each restart up to the longest, and starts
+    /// over when the app ran for `steady_ms`.
+    pub restart_ms: u64 = 10000u64,
+    pub restart_most_ms: u64 = 300000u64,
+    pub steady_ms: u64 = 600000u64,
+    /// How long the app's own requests may keep the check out, none of them ending, before it is
+    /// restarted. Without it they may for ever.
+    pub stuck_after_ms: Option<u64>,
+}
+
+@derive(std.Json)
+pub struct Checks {
+    pub liveness: Option<Check>,
+    pub readiness: Option<Check>,
+    pub startup: Option<Check>,
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Liveness, Readiness, Startup }
+
+pub const KINDS: [Kind; 3] = [.Liveness, .Readiness, .Startup]
+
+pub fn name_of(kind: Kind) -> str {
+    match kind { .Liveness => "liveness", .Readiness => "readiness", .Startup => "startup" }
+}
+
+pub fn check_of(all: Checks, kind: Kind) -> Option<Check> {
+    match kind { .Liveness => all.liveness.clone(), .Readiness => all.readiness.clone(), .Startup => all.startup.clone() }
+}
+
+/// How a native app that fails is started again: the wait before it, as `Check` says.
+@derive(Copy)
+pub struct Backoff { pub first_ms: u64, pub most_ms: u64, pub steady_ms: u64 }
+
+pub fn backoff_of(check: Check) -> Backoff { Backoff { first_ms: check.restart_ms, most_ms: check.restart_most_ms, steady_ms: check.steady_ms } }
+
+/// The wait after `restarts` restarts in a row.
+pub fn backoff_ms(b: Backoff, restarts: u64) -> u64 {
+    let wait: u64 = std.num.min<u64>(b.first_ms, b.most_ms)
+    for _ in 0..std.num.min<u64>(restarts, 64) {
+        if wait >= b.most_ms / 2 + b.most_ms % 2 { return if wait == 0 { 0 } else { b.most_ms } }
+        wait *= 2
+    }
+    wait
+}
+
+/// Milliseconds as nanoseconds, or as many as fit.
+pub fn ns_of_ms(ms: u64) -> u64 { std.u64.saturating_mul(ms, 1000000u64) }
+
+/// What an app's checks say of the copy or version that runs now.
+@derive(Copy, Eq)
+pub struct Health {
+    /// Its startup check has passed, or it has none. Until then the other two wait.
+    pub started: bool,
+    pub ready: bool,
+    /// Failures in a row of each check, and passes in a row of the two that open the app.
+    pub live_fails: u64,
+    pub ready_fails: u64,
+    pub start_fails: u64,
+    pub ready_passes: u64,
+    pub start_passes: u64,
+}
+
+/// An app that has just started or just changed version.
+pub fn new_health(c: Checks) -> Health {
+    Health { started: c.startup is .None, ready: c.readiness is .None, live_fails: 0, ready_fails: 0, start_fails: 0, ready_passes: 0, start_passes: 0 }
+}
+
+/// Whether ordinary requests reach the app.
+pub fn takes_traffic(h: Health) -> bool { h.started && h.ready }
+
+/// Whether the app has failed its liveness or its startup check as often as it may.
+pub fn has_failed(c: Checks, h: Health) -> bool {
+    let live: bool = match c.liveness { .Some(one) => h.live_fails >= one.failures, .None => false }
+    let start: bool = match c.startup { .Some(one) => !h.started && h.start_fails >= one.failures, .None => false }
+    live || start
+}
+
+/// `h` after one more result.
+pub fn after(c: Checks, h: Health, kind: Kind, passed: bool) -> Health {
+    let .Some(check) = check_of(c, kind) else { return h }
+    let to: Health = h
+    match kind {
+        .Liveness => { to.live_fails = if passed { 0 } else { h.live_fails + 1 } },
+        .Readiness => {
+            to.ready_fails = if passed { 0 } else { h.ready_fails + 1 }
+            to.ready_passes = if passed { h.ready_passes + 1 } else { 0 }
+            if to.ready_passes >= check.passes { to.ready = true }
+            if to.ready_fails >= check.failures { to.ready = false }
+        },
+        .Startup => {
+            to.start_fails = if passed { 0 } else { h.start_fails + 1 }
+            to.start_passes = if passed { h.start_passes + 1 } else { 0 }
+            if to.start_passes >= check.passes { to.started = true }
+        },
+    }
+    to
+}
+
+/// The settings a `kind` check has, or with `restarts` only those that may be 0.
+priv fn settings_of(kind: str, restarts: bool) -> Vec<str> {
+    let names: Vec<str> = []
+    if !restarts { for name in ["path", "interval_ms", "timeout_ms", "failures", "look_ms"] { names.push(name.clone()) } }
+    if !restarts && kind != "liveness" { names.push("passes") }
+    if !restarts && kind == "liveness" { names.push("stuck_after_ms") }
+    if kind != "readiness" { for name in ["restart_ms", "restart_most_ms", "steady_ms"] { names.push(name.clone()) } }
+    names
+}
+
+/// Why the setting `name` of a `kind` check cannot be what it is.
+priv fn wrong_setting(kind: str, name: str, value: std.json.Value) -> Option<str> {
+    if !settings_of(kind, false).contains(name) { return .Some("has no setting $name") }
+    if name == "path" {
+        let path: str = std.json.Value.as_str(value) ?? ""
+        if !path.starts_with("/") { return .Some("needs a path that starts with /") }
+        for b in std.bytes.of_str(path) { if b <= 32u8 || b >= 127u8 { return .Some("needs a path of plain characters, without spaces") } }
+        return .None
+    }
+    let .Some(n) = std.json.Value.as_u64(value) else { return .Some("needs a whole number for $name") }
+    if n == 0 && !settings_of(kind, true).contains(name) { return .Some("needs at least 1 for $name") }
+    .None
+}
+
+/// Why the limits file's `checks` cannot be used; `.None` when they can, and for a text that is
+/// not JSON, which `parse_limits` refuses. A name that means nothing is refused here: ignored, it
+/// would leave an app unchecked without a word.
+pub fn wrong_checks(text: str) -> Option<str> {
+    let whole: std.json.Value = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return .None }
+    let .Some(checks) = std.json.Value.get_first_view(whole, "checks") else { return .None }
+    let .Object { keys: names, values: each } = checks else { return .Some("checks needs an object of apps") }
+    for i in 0..names.len() {
+        let .Object { keys: kinds, values: settings } = each[i] else { return .Some("checks of ${names[i]} needs an object") }
+        for k in 0..kinds.len() {
+            let kind: str = kinds[k].clone()
+            if kind != "liveness" && kind != "readiness" && kind != "startup" { return .Some("${names[i]} has no check named $kind") }
+            let .Object { keys, values } = settings[k] else { return .Some("the $kind check of ${names[i]} needs an object") }
+            if std.json.Value.get_first_view(settings[k], "path") is .None { return .Some("the $kind check of ${names[i]} needs a path that starts with /") }
+            for s in 0..keys.len() {
+                if wrong_setting(kind, keys[s], values[s]) is .Some(why) { return .Some("the $kind check of ${names[i]} $why") }
+            }
+        }
+    }
+    .None
+}

@@ -90,7 +90,7 @@ test "the public door answers every request, however many are waiting" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe } {
         provide { std.sys.MemFs } {
             let stop = std.sync.WaitFlag.new()
-            provide { Answers, Held, apps.Meters, Counters, apps.LoadedHost } {
+            provide { Answers, Held, apps.Meters, Counters, Watches, apps.LoadedHost } {
                 try {
                     // The app's own slots are not what is tested here.
                     let site: Site = Site { data: "/data", limits: apps.parse_limits("{\"default\":{\"slots\":1000}}")? }
@@ -210,7 +210,7 @@ test "a native app's requests reach its owning lane with no other lane between, 
             let seen = std.sync.Shared.new_mutex<Vec<Seen>>(Vec.new<Seen>())
             defer std.sync.Shared.release_mutex(move owners)
             defer std.sync.Shared.release_mutex(move seen)
-            provide { Owned(owners, seen), apps.Gates, apps.Meters, Counters, apps.LoadedHost } {
+            provide { Owned(owners, seen), apps.Gates, apps.Meters, Counters, Watches, apps.LoadedHost } {
                 try {
                     let site: Site = Site { data: "/data", limits: apps.parse_limits("{\"default\":{\"slots\":1000}}")? }
                     std.sys.Fs.make_dir_all("/data/apps")?

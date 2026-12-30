@@ -103,7 +103,14 @@ priv fn pill(class: str, label: str) -> html.Html { html"""
     <span class="pill $class">$label</span>
     """ }
 
+/// What the app's checks say comes first: it needs no Devour.
 priv fn status_of_row(devour: str, a: AppRow) -> html.Html {
+    let health: str = a.health ?? "ok"
+    if health == "failing" { return pill("bad", "Failing") }
+    if health == "restarting" { return pill("bad", "Restarting") }
+    if health == "starting" { return pill("warn", "Starting") }
+    if health == "not ready" { return pill("warn", "Not ready") }
+    if health == "busy" { return pill("warn", "Busy") }
     if devour != "ok" || a.requests is .None { return pill("", "No data") }
     if (a.requests ?? 0) == 0 { return pill("", "Idle") }
     if (a.failed ?? 0) > 0 { return pill("warn", "Failures") }
@@ -267,9 +274,9 @@ priv fn summary(now: Overview) -> html.Html {
     ])
 }
 
-pub fn overview_page(site: Site, theme: str) -> http.Response needs { Readings, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
-    let now: Overview = overview(site.data, "1m")?
-    let hour: Overview = if now.devour == "ok" { overview(site.data, "1h")? } else { now }
+pub fn overview_page(site: Site, theme: str) -> http.Response needs { apps.Gate, Watch, Readings, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let now: Overview = overview(site, "1m")?
+    let hour: Overview = if now.devour == "ok" { overview(site, "1h")? } else { now }
     let rows: Vec<html.Html> = []
     for a in hour.apps {
         let version: str = apps.history_of(site.data, a.app)?.current()
@@ -471,6 +478,20 @@ priv fn version_row(id: str, serving: bool, since: str) -> html.Html {
         """
 }
 
+/// The app's checks and what came of each last; nothing for an app that has none.
+priv fn checks_table(lines: Vec<CheckLine>) -> html.Html {
+    if lines.is_empty() { return no_legend() }
+    let rows: Vec<html.Html> = []
+    for line in lines {
+        rows.push(html"""
+            <tr><th scope="row">${line.kind}</th><td class="mono" data-label="Path">${line.path}</td><td data-label="Last result">${line.last}</td><td class="num" data-label="Every">${line.every_ms} ms</td><td class="num" data-label="Timeout">${line.timeout_ms} ms</td><td class="num" data-label="Failures in a row">${line.failures}</td></tr>
+            """)
+    }
+    html"""
+        <h2>Checks</h2><div class="card table"><table class="stack"><thead><tr><th>Check</th><th>Path</th><th>Last result</th><th class="num">Every</th><th class="num">Timeout</th><th class="num">Failures in a row</th></tr></thead><tbody>${html.Html.concat(rows)}</tbody></table></div>
+        """
+}
+
 priv fn row_named(all: Overview, app: str) -> Option<AppRow> {
     for a in all.apps { if a.app == app { return .Some(a.clone()) } }
     .None
@@ -513,12 +534,12 @@ priv fn app_charts(row: AppRow, at: Frame, marks: [f64], max_pages: Option<u64>)
 priv fn unanswered(title: str) -> html.Html { chart(title, "no data", "", no_legend(), nothing_to_draw("no data"), no_legend(), "") }
 
 /// `.None` for a name that serves nothing.
-pub fn app_page(site: Site, theme: str, app: str, asked_range: str) -> Option<http.Response> needs { Readings, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+pub fn app_page(site: Site, theme: str, app: str, asked_range: str) -> Option<http.Response> needs { apps.Gate, Watch, Readings, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let history: apps.History = apps.history_of(site.data, app)?
     if history.ids.is_empty() { return .None }
     let (range, length) = span_of_range(asked_range)
-    let now: Overview = overview(site.data, "1m")?
-    let whole: Overview = if now.devour == "ok" { overview(site.data, range)? } else { now }
+    let now: Overview = overview(site, "1m")?
+    let whole: Overview = if now.devour == "ok" { overview(site, range)? } else { now }
     let row: AppRow = row_named(whole, app) ?? return .None
     let fresh: AppRow = row_named(now, app) ?? return .None
     let down: bool = now.devour != "ok"
@@ -560,10 +581,11 @@ pub fn app_page(site: Site, theme: str, app: str, asked_range: str) -> Option<ht
     for id in apps.kept_versions(site.data, app, history)? {
         versions.push(version_row(id, id == current, served_since(switched.lines.view_of(), id, down, cut)))
     }
+    let checks: html.Html = checks_table(check_lines(site, app))
     let note: str = if down { "Devour is not answering: there is no data to show." } else { "" }
     let warned: html.Html = if now.partial || whole.partial || switched.partial { partial_note("counts, deploy marks and version times may be incomplete") } else { no_legend() }
     let body: html.Html = html"""
-        <p class="note"><a href="/">Apps</a> / $app</p><div class="row"><h1>$app</h1>${status_of_row(now.devour, row)}<span class="grow"></span><a href="/logs?app=$app"><b>Logs</b></a><a href="/traces?app=$app"><b>Traces</b></a></div><p class="note">$note</p>$warned<div class="card facts">$facts</div><div class="tiles">$tiles</div><div class="row"><span class="note">Dashed lines mark deploys and rollbacks. Times in UTC.</span><span class="grow"></span><div class="ranges" role="group" aria-label="Time range">${range_link(app, range, "15m", "15 min")}${range_link(app, range, "1h", "1 hour")}${range_link(app, range, "24h", "24 hours")}</div></div><div class="charts">$charts</div><h2>Versions</h2><div class="card table"><table class="stack"><thead><tr><th>Version</th><th>State</th><th>Last switched to (UTC)</th></tr></thead><tbody>${html.Html.concat(versions)}</tbody></table></div><p class="note">This page only reads. Deploy or roll back with the vexxel command.</p>
+        <p class="note"><a href="/">Apps</a> / $app</p><div class="row"><h1>$app</h1>${status_of_row(now.devour, row)}<span class="grow"></span><a href="/logs?app=$app"><b>Logs</b></a><a href="/traces?app=$app"><b>Traces</b></a></div><p class="note">$note</p>$warned<div class="card facts">$facts</div><div class="tiles">$tiles</div><div class="row"><span class="note">Dashed lines mark deploys and rollbacks. Times in UTC.</span><span class="grow"></span><div class="ranges" role="group" aria-label="Time range">${range_link(app, range, "15m", "15 min")}${range_link(app, range, "1h", "1 hour")}${range_link(app, range, "24h", "24 hours")}</div></div><div class="charts">$charts</div>$checks<h2>Versions</h2><div class="card table"><table class="stack"><thead><tr><th>Version</th><th>State</th><th>Last switched to (UTC)</th></tr></thead><tbody>${html.Html.concat(versions)}</tbody></table></div><p class="note">This page only reads. Deploy or roll back with the vexxel command.</p>
         """
     .Some(shell(theme, "Vexxel app: $app", "Apps", 10, body))
 }

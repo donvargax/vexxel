@@ -64,9 +64,13 @@ is built, and its limits, are in the [README](README.md#what-works-today).
   one. A default may return after measuring what a waiting try costs and how many wait in practice.
 - **A hostname for each app.** Serve an app at the root of `NAME.<domain>`, alongside `/APP/`, so
   root-relative links and browser calls work unchanged.
-- **Liveness and readiness checks for apps.** A liveness check would tell the server when to
-  restart a stuck app. A readiness check would tell it when to send the app traffic. How to check a
-  busy app without mistaking it for a stuck one is open.
+- **Restart an app that never gives its thread back.** The [checks](README.md#checks) can only report
+  one as busy: nothing interrupts native code that loops or blocks its thread.
+- **Checks: measure the defaults.** The intervals, timeouts and counts are Kubernetes' or this
+  project's guesses, tried on small apps only. Measure how long real apps take to start and to answer
+  a check, then keep or change them.
+- **Two copies during a deploy.** An app with a readiness check answers 503 from a deploy until the
+  new version passes. Keeping the old copy until then needs both to run at once.
 
 ## Next
 

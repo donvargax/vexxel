@@ -8,11 +8,13 @@ namespace vexxeld
 
 /// `status` 0 before any request.
 /// `kind` is every `Content-Type` sent, joined by ` | `; `raw` is the body as bytes, `body` as text.
-pub struct Answer { status: u64, body: str, raw: Vec<u8>, kind: str, deployment: str, cookie: str }
+pub struct Answer { status: u64, body: str, raw: Vec<u8>, kind: str, deployment: str, cookie: str, retry: str }
 
 pub service Driver {
     /// The limits the next `start` is given for `app`.
     fn limit(app: str, setting: apps.Change)
+    /// One field of a check of `app`'s in that file: `value` is its JSON.
+    fn check(app: str, kind: str, field: str, value: str)
     fn start(collector: bool) fails { bdd.Failed }
     /// A request at the public door with any method and one header of its own, none when `name`
     /// is empty; and the values of the reply's header `read`, joined by ` | `.
@@ -52,24 +54,28 @@ pub service Driver {
     fn counted(app: str, name: str, want: u64) -> u64 fails { bdd.Failed }
 }
 
-/// The last answer, which a step may look at after the one that got it.
-priv fn new_limits() -> std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> {
-    std.sync.Shared.new_mutex<Map<str, apps.Change>>(Map.new<str, apps.Change>())
+/// What a scenario has put in the limits file so far.
+priv struct Settings { limits: Map<str, apps.Change>, checks: Vec<Given> }
+
+priv fn new_limits() -> std.sync.Shared<std.sync.Mutex<Settings>> {
+    std.sync.Shared.new_mutex<Settings>(Settings { limits: Map.new<str, apps.Change>(), checks: Vec.new<Given>() })
 }
 
 priv fn change(fuel: Option<u64>, per_sec: Option<u64>, versions: Option<u64>) -> apps.Change {
     apps.Change { fuel, fuel_per_sec: per_sec, max_pages: .None, slots: .None, kv_keys: .None, kv_value: .None, kv_key: .None, log_lines: .None, log_bytes: .None, max_wasm: .None, max_native_source: .None, max_deployments: versions }
 }
 
-priv fn add_limit(all: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>, app: str, setting: apps.Change) {
-    std.sync.Shared.with_mutex<Map<str, apps.Change>, ()>(all, |mut m: Map<str, apps.Change>| -> () {
-        m.insert(app.clone(), setting.clone())
-    })
+priv fn add_limit(all: std.sync.Shared<std.sync.Mutex<Settings>>, app: str, setting: apps.Change) {
+    std.sync.Shared.with_mutex<Settings, ()>(all, |mut s: Settings| -> () { s.limits.insert(app.clone(), setting.clone()) })
 }
 
-priv fn limits_text(all: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>) -> str {
-    std.sync.Shared.with_mutex<Map<str, apps.Change>, str>(all, |mut m: Map<str, apps.Change>| -> str {
-        std.json.encode(apps.LimitsFile { default: .None, apps: .Some(m.clone()) })
+priv fn add_check(all: std.sync.Shared<std.sync.Mutex<Settings>>, one: Given) {
+    std.sync.Shared.with_mutex<Settings, ()>(all, |mut s: Settings| -> () { s.checks.push(one.clone()) })
+}
+
+priv fn limits_text(all: std.sync.Shared<std.sync.Mutex<Settings>>) -> str {
+    std.sync.Shared.with_mutex<Settings, str>(all, |mut s: Settings| -> str {
+        "{\"apps\":${std.json.encode(s.limits)},\"checks\":${checks_text(s.checks.view_of())}}"
     })
 }
 
@@ -100,7 +106,7 @@ pub fn guest_bytes(name: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails
 
 pub fn all_guests() -> Map<str, Vec<u8>> needs { std.sys.Env, std.sys.Fs } fails { bdd.Failed } {
     let out: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>()
-    for name in ["hello", "echo", "hog", "page", "notes1", "notes2", "notes3", "notesbad"] { out.insert(name.clone(), guest_bytes(name)?) }
+    for name in ["hello", "echo", "hog", "page", "warming", "notes1", "notes2", "notes3", "notesbad"] { out.insert(name.clone(), guest_bytes(name)?) }
     out
 }
 
@@ -413,12 +419,13 @@ priv fn get_or_post(post: bool, path: str, body: [u8]) -> http.TestReq {
 priv fn answer_of(res: http.TestRes) -> Answer {
     let id: str = match res.header("x-deployment") { .Some(v) => v.to_owned(), .None => "" }
     let cookie: str = match res.header("set-cookie") { .Some(v) => v.to_owned(), .None => "" }
+    let retry: str = match res.header("retry-after") { .Some(v) => v.to_owned(), .None => "" }
     let kinds: Vec<str> = []
     for h in res.headers { if h.0.eq_ignore_ascii_case("content-type") { kinds.push(h.1.clone()) } }
-    Answer { status: res.status.to_u64(), body: std.text.from_utf8_lossy(res.body.view_of()), raw: res.body.clone(), kind: std.text.join(kinds, " | "), deployment: id, cookie }
+    Answer { status: res.status.to_u64(), body: std.text.from_utf8_lossy(res.body.view_of()), raw: res.body.clone(), kind: std.text.join(kinds, " | "), deployment: id, cookie, retry }
 }
 
-priv fn site_of(limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>) -> Site fails { std.json.Bad } {
+priv fn site_of(limits: std.sync.Shared<std.sync.Mutex<Settings>>) -> Site fails { std.json.Bad } {
     Site { data: DATA, limits: apps.parse_limits(limits_text(limits))? }
 }
 
@@ -426,13 +433,13 @@ priv fn site_of(limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>>) 
 /// the route's word.
 priv fn test_config() -> http.Config { http.Config { max_body: std.u32.MAX.to_u64() } }
 
-priv fn at_control(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn at_control(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, NoSource, Control(site) } {
         answer_of(http.call_exchange(req, test_config()))
     }
 }
 
-priv fn at_public(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, apps.Meter, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn at_public(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, apps.Meter, Watch, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Public(site) } {
         answer_of(http.call_exchange(req, test_config()))
     }
@@ -482,11 +489,12 @@ priv fn rows_in(path: str, statement: str) -> str needs { std.sys.Fs, std.sys.Cl
     }
 }
 
-pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver needs { apps.Runner, apps.Gate, apps.Meter, Stats, Sink, Collected, Readings, std.Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    let limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> = new_limits()
+pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver needs { apps.Runner, apps.Gate, apps.Meter, Watch, Stats, Sink, Collected, Readings, std.Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let limits: std.sync.Shared<std.sync.Mutex<Settings>> = new_limits()
     let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
 
     fn limit(app: str, setting: apps.Change) { add_limit(limits, app, setting) }
+    fn check(app: str, kind: str, field: str, value: str) { add_check(limits, Given { app: app.clone(), kind: kind.clone(), field: field.clone(), value: value.clone() }) }
 
     fn start(collector: bool) fails { bdd.Failed } {
         try {
@@ -501,6 +509,10 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
         try {
             let site: Site = site_of(limits)?
             let req: http.TestReq = get_or_post(post, path, body.view_of())
+            // The built server's lanes look by themselves. The fake host's checks never wait.
+            let ticket: u64 = 0
+            let looks: Looks = no_looks()
+            look(site, 0, mut ticket, mut looks, Map.new<str, u64>())
             if !control { return at_public(site, req) }
             let authed: http.TestReq = req.bearer(read_key(DATA)?)
             if get_kept(notes, "collector").is_empty() {
@@ -724,16 +736,18 @@ priv fn fetch(url: str, post: bool, name: str, value: str, move body: Vec<u8>) -
         let res: http.ClientResponse = http.Client.execute(req)?
         let id: str = match res.header("x-deployment") { .Some(v) => v.clone(), .None => "" }
         let cookie: str = match res.header("set-cookie") { .Some(v) => v.clone(), .None => "" }
+        let retry: str = match res.header("retry-after") { .Some(v) => v.clone(), .None => "" }
         let kind: str = std.text.join(res.headers.get_all("content-type"), " | ")
-        Answer { status: res.status.to_u64(), body: std.text.from_utf8_lossy(res.body.view_of()), raw: res.body.clone(), kind, deployment: id, cookie }
+        Answer { status: res.status.to_u64(), body: std.text.from_utf8_lossy(res.body.view_of()), raw: res.body.clone(), kind, deployment: id, cookie, retry }
     }
 }
 
 pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run: std.sync.Shared<std.sync.Mutex<Running>>): Driver needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Process, std.sys.Clock } {
-    let limits: std.sync.Shared<std.sync.Mutex<Map<str, apps.Change>>> = new_limits()
+    let limits: std.sync.Shared<std.sync.Mutex<Settings>> = new_limits()
     let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
 
     fn limit(app: str, setting: apps.Change) { add_limit(limits, app, setting) }
+    fn check(app: str, kind: str, field: str, value: str) { add_check(limits, Given { app: app.clone(), kind: kind.clone(), field: field.clone(), value: value.clone() }) }
 
     fn start(collector: bool) fails { bdd.Failed } {
         let args: Vec<str> = []
@@ -833,7 +847,7 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
                 let id: str = match res.header("x-deployment") { .Some(v) => v.clone(), .None => "" }
                 let kind: str = std.text.join(res.headers.get_all("content-type"), " | ")
                 let seen: str = std.text.join(res.headers.get_all(read), " | ")
-                (Answer { status: res.status.to_u64(), body: std.text.from_utf8_lossy(res.body.view_of()), raw: res.body.clone(), kind, deployment: id, cookie: "" }, seen)
+                (Answer { status: res.status.to_u64(), body: std.text.from_utf8_lossy(res.body.view_of()), raw: res.body.clone(), kind, deployment: id, cookie: "", retry: "" }, seen)
             }
         } catch { _ => { fail bdd.Failed { msg: "request $url failed" } } }
     }
@@ -977,10 +991,31 @@ pub layer FakeCompiler: apps.NativeCompiler needs { std.sys.Fs } {
     }
 }
 
+/// What the scenarios' native app to check (`checks_steps_tests.blood`) answers on the routes that
+/// need no waiting: whether it is jammed, and its starts, are files in its folder.
+priv fn fake_checked(folder: str, request: [u8]) -> apps.Reply needs { std.sys.Fs } {
+    let asked: str = std.text.from_utf8_lossy(request).split(" ")[1].clone()
+    let status: u16 = 200
+    let said: str = "alive"
+    try {
+        if asked == "/starts" {
+            said = "started ${if std.sys.Fs.exists("$folder/starts")? { std.sys.Fs.read("$folder/starts")?.len() } else { 1 }} times"
+        } else if asked == "/jam" {
+            std.sys.Fs.write("$folder/jammed", [])?
+            said = "jammed"
+        } else if std.sys.Fs.exists("$folder/jammed")? {
+            status = 500
+            said = "jammed"
+        }
+    } catch { std.sys.IoError { .. } => { return apps.no_reply("no folder") } }
+    apps.Reply { status, head: "Content-Type: text/plain\r\n", body: std.bytes.of_str(said), fault: "" }
+}
+
 /// What the fake host's app answers.
-priv fn faked(library: str, request: [u8]) -> apps.Reply needs { std.sys.Fs } {
+priv fn faked(library: str, folder: str, request: [u8]) -> apps.Reply needs { std.sys.Fs } {
     let says: str = ""
     try {
+        if std.sys.Fs.read_text(library)?.contains("\n// checked\n") { return fake_checked(folder, request) }
         for line in std.sys.Fs.read_text(library)?.split("\n") {
             if line.starts_with("// says ") { says = line["// says ".len()..line.len()].clone() }
         }
@@ -999,13 +1034,53 @@ priv fn faked(library: str, request: [u8]) -> apps.Reply needs { std.sys.Fs } {
 
 /// Stands in for where libraries run: it answers what the library it is routed to says and the
 /// path it was asked, and traps on `/boom` as the real app of these scenarios does.
-pub layer FakeHost: apps.NativeHost needs { std.sys.Fs } {
+pub layer FakeHost: apps.NativeHost needs { std.sys.Fs, std.sys.Clock } {
     // The fake's apps never wait, so a request ends where it starts.
     fn start(_lane: u64, _ticket: u64, library: str, folder: str, request: [u8]) -> apps.Turn {
-        apps.Turn.Done(faked(library, request))
+        apps.Turn.Done(fake_call(library, folder, request))
     }
 
-    fn call(library: str, _folder: str, request: [u8]) -> apps.Reply { faked(library, request) }
+    fn call(library: str, folder: str, request: [u8]) -> apps.Reply { fake_call(library, folder, request) }
+
+    // The one lane of the in-process driver.
+    fn claim(_folder: str, _lane: u64) -> u64 { 0 }
+
+    fn resting(folder: str) -> u64 {
+        let (until, _why) = fake_rest(folder)
+        let now: u64 = std.sys.Clock.now()
+        if until > now { until - now } else { 0 }
+    }
+
+    /// The next copy has started once more, and is not jammed.
+    fn retire(_lane: u64, folder: str, why: str, wait: Option<apps.Backoff>) {
+        let ms: u64 = match wait { .Some(b) => apps.backoff_ms(b, 0), .None => 0 }
+        // A folder that cannot be written leaves the app as it was, which the scenarios see.
+        let _ = try fake_retired(folder, "${std.sys.Clock.now() + apps.ns_of_ms(ms)} $why")
+    }
+}
+
+priv fn fake_retired(folder: str, rests: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let starts: u64 = if std.sys.Fs.exists("$folder/starts")? { std.sys.Fs.read("$folder/starts")?.len() } else { 1 }
+    std.sys.Fs.write("$folder/starts", Vec.filled(starts + 1, 120u8))?
+    if std.sys.Fs.exists("$folder/jammed")? { std.sys.Fs.remove("$folder/jammed")? }
+    std.sys.write_text("$folder/rests", rests)?
+}
+
+/// Until when the fake's app rests after it was retired, and why it was.
+priv fn fake_rest(folder: str) -> (u64, str) needs { std.sys.Fs } {
+    try {
+        if !std.sys.Fs.exists("$folder/rests")? { return (0, "") }
+        let kept: str = std.sys.Fs.read_text("$folder/rests")?
+        let until: str = kept.split(" ")[0].clone()
+        (std.text.parse_u64(until)?, kept[until.len() + 1..kept.len()].clone())
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.Overflow { .. } => (0, "") }
+}
+
+priv fn fake_call(library: str, folder: str, request: [u8]) -> apps.Reply needs { std.sys.Fs, std.sys.Clock } {
+    let (until, why) = fake_rest(folder)
+    let now: u64 = std.sys.Clock.now()
+    if until > now { return apps.no_reply("$why; it restarts in ${(until - now + 999999999) / 1000000000} s") }
+    faked(library, folder, request)
 }
 
 priv const NATIVE_PACKAGE: str = r###"Package {
@@ -2289,7 +2364,7 @@ pub fn lists_deployments(app: str, count: u64) needs { Driver } fails { bdd.Fail
 // provide { std.Log.Null }
 // provide { SeededIds }
 // provide { log.Ring(buf) }
-// provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, MemorySink(true) }
+// provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, Watches, MemorySink(true) }
 // provide { FakeCompiler, FakeHost }
 // provide { apps.NativeRunner("/data") }
 // provide { InProcess(buf, guests) }
@@ -2348,6 +2423,7 @@ pub fn answers_bytes(path: str, bytes: str) needs { Driver } fails { bdd.Failed 
 
 priv fn checked_answer(path: str, status: u64, text: str) -> Answer needs { Driver } fails { bdd.Failed } {
     let got: Answer = Driver.send(false, false, path, Vec.new<u8>())?
+    Driver.keep("retry", got.retry)
     bdd.expect_eq("status of $path (${got.body})", got.status, status)?
     bdd.expect_contains("body of $path", got.body, text)?
     move got
