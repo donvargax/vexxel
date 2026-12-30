@@ -165,7 +165,8 @@ jobs do not: building the compiler takes more memory than their runners have.
   is served. The answer says `saved, deployment failed`, with status 500 for a Wasm app that did
   not build (no test exercises this) and the deploy's own status for a native one.
 - A native app's build takes minutes, and other control requests wait for it.
-- Apps are created only by `import`. Manifests cannot be edited through the server.
+- Apps are created only by `import`. Manifests cannot be edited through the server. Before
+  upgrading a store, read [the upgrade notes](../README.md#from-blood-0025-to-0028).
 - A stale write is detected only when the same definition changed: there is no read check.
 - One compiler takes the writes for all apps, with no cap on its memory and no timeout. In earlier measurements, small apps took a few
   hundred MiB, and about 1.5 GiB at the peak of a first build. If it dies, restart the server.

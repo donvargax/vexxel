@@ -933,6 +933,16 @@ What we met in our own apps and probes, and what Blood's notes say:
 - `log.otlp` and `log.internal` are gone. The `otel` package and `log.SpanTracker.IdGenerator` take
   their place.
 
+**A [live store](live/README.md) can keep serving and refuse every edit.** Before you upgrade, keep
+a copy of its data, check its whole workspace, `workspace.blood`'s grants included, and on a copy of
+the upgraded server `try` a real change and `publish` it. A Wasm app that still answers shows
+nothing about this. In a trial with 0.5.0's `live/testdata/notes`, whose grants have no `source`,
+the stored `greet` kept serving, but `try` and `publish` of changes to `greet` or `notes` answered
+409 `Grant needs a field source`, leaving the revision, definitions and serving IDs as they were.
+`deploy` from the store failed too (500 for `greet`, 400 for `notes`). The live API
+[cannot edit manifests](live/README.md#known-limits), and no supported way to migrate such a store
+has been shown. If you are blocked, keep the server that works and its data.
+
 A version built before the upgrade is built from its source again when it is rolled back to, so the
 same applies to it. **`vexxel rollback` can say `rolled back` and exit 0 while the app is down**: it
 warns `blood build failed` and the app answers 503. After a rollback or a redeploy, read the warning
