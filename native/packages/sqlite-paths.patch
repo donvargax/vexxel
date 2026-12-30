@@ -1,0 +1,44 @@
+diff --git a/pkg/bsqlite/storage/pager/sidecars.blood b/pkg/bsqlite/storage/pager/sidecars.blood
+index 3ddc936..5e613be 100644
+--- a/pkg/bsqlite/storage/pager/sidecars.blood
++++ b/pkg/bsqlite/storage/pager/sidecars.blood
+@@ -513,7 +513,20 @@ priv fn acquire(path: str, access: Access, scratch: str) -> Pager needs { std.sy
+     acquire_in(path, access, scratch, false)?
+ }
+ 
++/// Vexxel: `path` made absolute against the working directory as it is now. The server is in the
++/// app's folder only while `main` sets up, so a database opened there keeps this instead of the
++/// name it was given, and finds the same files when it opens them again. It changes nothing for a
++/// path first opened in a request. Empty and absolute paths come back as they are. It fails, with
++/// no fallback to the relative name, when the directory cannot be had.
++pub fn bsqlite.internal.vexxel_absolute(path: str) -> str needs { std.sys.Fs } fails { Error } {
++    if path.len == 0 || path.starts_with("/") { return path.clone() }
++    let folder = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => fail Error.Io }
++    "$folder/$path"
++}
++
+ priv fn acquire_in(path: str, access: Access, scratch: str, shared_open: bool) -> Pager needs { std.sys.Fs } fails { Error } {
++    let path = bsqlite.internal.vexxel_absolute(path)?
++    let scratch = bsqlite.internal.vexxel_absolute(scratch)?
+     let p = opening_pager(path, access, scratch)?
+     errdefer Pager.close(move p)
+     let (guard, held) = pin_files_in(mut p.files, access, shared_open)?
+diff --git a/pkg/sql/sqlite/layer.blood b/pkg/sql/sqlite/layer.blood
+index 3c45cb1..294d1a7 100644
+--- a/pkg/sql/sqlite/layer.blood
++++ b/pkg/sql/sqlite/layer.blood
+@@ -80,7 +80,13 @@ pub struct MemoryOptions {
+ 
+ priv fn pool_open_options(path: str, options: OpenOptions) -> Pool needs { std.sys.Fs, std.sys.Random } fails { sql.Error } {
+     let cap: u64 = options.stmt_cache.cap()?
+-    pool_open_with_cache(path, options.readers, options.busy_ms, cap, options.trusted, options.scratch)?
++    // Vexxel: the pool opens connections again later, from another working directory.
++    let path = try { bsqlite.internal.vexxel_absolute(path)? } catch { e => fail map_bs_error(e) }
++    let scratch: Option<str> = match options.scratch {
++        .Some(dir) => .Some(try { bsqlite.internal.vexxel_absolute(dir)? } catch { e => fail map_bs_error(e) }),
++        .None => .None,
++    }
++    pool_open_with_cache(path, options.readers, options.busy_ms, cap, options.trusted, scratch)?
+ }
+ 
+ priv fn mem_pool_open_bytes(move image: Vec<u8>, options: MemoryOptions) -> Pool needs { std.sys.Clock, std.sys.Random } fails { sql.Error } {

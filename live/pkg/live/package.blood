@@ -8,9 +8,11 @@ Package {
     }
     deps: [
         Dep { name: "packed", source: .Path { path: "../packed" } }
-        Dep { name: "apps", source: .Path { path: "../apps" }, caps: [.Clock, .Env, .Fs, .Process, .Stdio], allow_ffi: true }
+        Dep { name: "apps", source: .Path { path: "../apps" }, caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio], allow_ffi: true }
         Dep { name: "vexxeld", source: .Path { path: "../vexxeld" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
     ]
     test_deps: [Dep { name: "bdd", source: .Git { url: "https://github.com/donvargax/blood-bdd.git", tag: "v0.5.1", path: "bdd" }, caps: [.Fs, .Stdio] }]
 }

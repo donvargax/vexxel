@@ -328,11 +328,18 @@ priv fn run(mut app: Hosted, code: u64, first: u64, second: u64) -> bool needs {
     false
 }
 
-/// Runs a request until it waits or ends; why it could not.
+/// Runs a request until it waits or ends; why it could not. `desk_of` reads `main`'s frame, so it is
+/// asked before that is put aside.
 priv fn turn(mut app: Hosted, call: u64) -> Option<str> needs { Native, std.sys.Clock } {
     // The shim's `poll` asks which request runs.
     put_at(app.block + 80, call)
-    if !run(mut app, app.turn, call, desk_of(app)) { return .Some("the app crashed") }
+    // The library's entry resumes the suspended frame the block holds, and `main`'s is there. With
+    // none selected it starts the turn; it leaves the word empty, so `main`'s is put back.
+    let desk: u64 = desk_of(app)
+    let main: u64 = word_at(app.block)
+    put_at(app.block, 0)
+    if !run(mut app, app.turn, call, desk) { return .Some("the app crashed") }
+    put_at(app.block, main)
     put_at(app.block + 80, 0)
     if word_at(call + TURN) == 3 { return .Some("the app's code trapped") }
     .None

@@ -13,7 +13,7 @@ run = [
 ]
 
 [tasks.pr]
-description = "What a pull request checks, with every fake test: no program is built or run"
+description = "What a pull request checks, with every fake test: no program of ours is run"
 run = [
     { task = "fetch" },
     { task = "static" },
@@ -71,7 +71,7 @@ done
 '''
 
 [tasks.fake]
-description = "Run every test that starts no process"
+description = "Run every test that starts no program"
 run = "bash .github/scripts/fake-tests.sh"
 
 [tasks.test]

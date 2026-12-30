@@ -204,3 +204,34 @@ Feature: Native apps are built from their source and served by version
     When a native app whose worker routes wait is deployed to "waits"
     Then "waits" answers requests that wait for a channel, a latch and a flag once another request gives them
     And "waits" was started once for all of these
+
+  @ID-NATIVE-19 @only-binary @linux @native-compiler
+  Scenario: A native app that makes two calls at once goes on answering
+    Given a running server
+    When "hello" is deployed to "alpha"
+    And a native app that makes two calls at once is deployed to "twice"
+    Then "twice" answers 1000 requests, each calling "alpha" twice at once
+
+  @ID-NATIVE-20 @only-binary @linux @native-compiler
+  Scenario: A native app that makes two calls at once goes on answering on one runtime thread
+    Given a running server whose runtime has one thread
+    When "hello" is deployed to "alpha"
+    And a native app that makes two calls at once is deployed to "twice"
+    Then "twice" answers 1000 requests, each calling "alpha" twice at once
+
+  @ID-NATIVE-21 @only-binary @linux @native-compiler
+  Scenario: A database a native app opens by a relative name takes writes after a restart
+    Given a running server
+    When a native app that keeps notes in a database is deployed to "notes"
+    Then "notes" takes the note "one" and empties the database's log
+    When the server is restarted
+    Then "notes" takes the note "two" and lists "one,two"
+    When the server is restarted
+    Then "notes" takes the note "three" and lists "one,two,three"
+
+  @ID-NATIVE-22 @only-binary @linux @native-compiler
+  Scenario: Another app answers while a native app makes its two calls on one runtime thread
+    Given a running server whose runtime has one thread
+    When "hello" is deployed to "alpha"
+    And a native app that makes two calls at once is deployed to "twice"
+    Then "alpha" answers while "twice" is asked to call it twice at once

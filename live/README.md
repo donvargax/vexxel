@@ -8,8 +8,8 @@ the same limits, record, telemetry, sign-in and rollback as a push.
 It needs the [native compiler](../README.md#native-apps), whose store-editing commands stock Blood does not have. The container image comes with it and runs the live way: see the
 [quick start](../README.md#change-an-app-the-live-way). Everything for it is in this folder, plus one hook in the
 server (`pkg/vexxeld/source.blood` and `POST /control/more/{op}`), which does nothing without it.
-Built from source, the stock server is `blood build vexxeld.main`, without it; the server with the live
-way is built from here.
+Built from source, `blood build vexxeld.main` with that compiler makes the server without it; the server
+with the live way is built from here.
 
 ## Build
 
@@ -18,10 +18,10 @@ The image does all of this itself (see the [Dockerfile](../Dockerfile)). By hand
 ```sh
 # The compiler, once, as for native apps. See the top of each script for what it needs.
 sh native/llvm.sh ~/live-llvm && export PATH=~/live-llvm/bin:$PATH
-BLOOD_SRC=../blood-fork STOCK=~/.blood/toolchains/v0.0.25 sh native/compiler.sh ~/blood-suspend
+BLOOD_SRC=../blood-fork STOCK=~/.blood/toolchains/v0.0.28 sh native/compiler.sh ~/blood-suspend
 COMPILER=~/blood-suspend sh native/build.sh ~/live-compiler
-# The server with the live way, with the stock compiler. DIR is any scratch folder.
-sh live/workspace.sh DIR build live.main --release -o ../vexxeld-live
+# The server with the live way, built by the same compiler. DIR is any scratch folder.
+PATH=~/live-compiler:$PATH sh live/workspace.sh DIR build live.main --release -o ../vexxeld-live
 # Serve: vexxeld's own options, and the compiler.
 data=${TMPDIR:-/tmp}/vexxel-server   # outside the checkout: it holds the key
 DIR/vexxeld-live serve --data "$data" --compiler ~/live-compiler/blood
@@ -165,11 +165,12 @@ jobs do not: building the compiler takes more memory than their runners have.
   is served. The answer says `saved, deployment failed`, with status 500 for a Wasm app that did
   not build (no test exercises this) and the deploy's own status for a native one.
 - A native app's build takes minutes, and other control requests wait for it.
-- Apps are created only by `import`. Manifests cannot be edited through the server.
+- Apps are created only by `import`. Manifests cannot be edited through the server. Before
+  upgrading a store, read [the upgrade notes](../README.md#from-blood-0025-to-0028).
 - A stale write is detected only when the same definition changed: there is no read check.
 - One compiler takes the writes for all apps, with no cap on its memory and no timeout. In earlier measurements, small apps took a few
   hundred MiB, and about 1.5 GiB at the peak of a first build. If it dies, restart the server.
 - A first Wasm build takes about 20 seconds with a cold cache.
-- The compiler is a fork of v0.0.25. Later Blood has removed the server that its live way builds on.
+- The compiler is a fork of v0.0.28. Later Blood has removed the server that its live way builds on.
 - `try` and `publish` print the compiler's own report as text, not a structured answer.
 - One compiler serves live and native apps, so its loop checks are compiled into live apps too.

@@ -3,12 +3,12 @@
 Workspace {
     members: ["pkg/*"]
     // The compiler, for every machine and CI. After changing it, run `blood pkg update`.
-    toolchain: "0.0.25"
+    toolchain: "0.0.28"
     // What the server's HTTP library needs beyond what it is given.
     grants: [
         // Blood's SQLite, behind the apps' databases.
-        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Random, .Stdio] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }
