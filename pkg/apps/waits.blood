@@ -5,6 +5,12 @@
 /// A deploy is told of each closure or function value in the app's code that can wait and that an
 /// ordinary route reaches. The library's symbols say cheaply whether the app has any that can
 /// suspend; only then is the program's LLVM text, which says who calls what, asked of the compiler.
+///
+/// It goes by the shape of the compiler's symbols, which nothing promises: `blood$PACKAGE_NAME$HASH`
+/// for a function, with `_` and at least `MADE_DIGITS` hex digits before the last `$` when the
+/// compiler made it, `.task` after that for the body that suspends, and `qfnthunk_HASH` for a value. It
+/// also takes a library's symbol table to hold each name whole, after a zero byte. A compiler that
+/// names them otherwise loses warnings and nothing else: ID-NATIVE-08 then fails.
 namespace apps
 
 /// The functions that run an app's code for an ordinary route (`native/packages/serve.patch`).
@@ -63,6 +69,14 @@ priv fn hash_of(symbol: str) -> str {
     if start >= whole.len() { "" } else { whole[start..whole.len()].clone() }
 }
 
+/// Whether the bytes at `at` start with `name`. A library is mostly code: only what starts like a name
+/// is read as text, however long it is.
+priv fn starts_at(bytes: [u8], at: u64, name: str) -> bool {
+    if bytes.len() - at < name.len() { return false }
+    for i in 0u64..name.len() { if bytes[at + i] != name.byte(i) { return false } }
+    true
+}
+
 /// Whether the library has a function value of the app's that can suspend: the compiler gives each
 /// function that can a second body, `.task`, and each value a `qfnthunk_`.
 pub fn has_waiting_value(library: [u8], packages: Vec<str>) -> bool {
@@ -72,11 +86,11 @@ pub fn has_waiting_value(library: [u8], packages: Vec<str>) -> bool {
     while at < library.len() {
         // The names in a library's symbol table end in a zero byte.
         let end: u64 = std.bytes.find_byte(library, at, library.len(), 0u8)
-        if end > at + 12 && end - at < 4096 && (library[at] == 'b' || library[at] == 'q') {
+        if starts_at(library, at, THUNK) || starts_at(library, at, "blood$$") {
             let name: str = std.text.from_utf8_lossy(library[at..end])
             if name.starts_with(THUNK) {
                 let _ = values.insert(whole_name(name)[THUNK.len()..whole_name(name).len()].clone())
-            } else if name.starts_with("blood$$") && name.contains(".task") && taker(name, packages) is .Some(_) {
+            } else if name.contains(".task") && taker(name, packages) is .Some(_) {
                 waiting.push(hash_of(name))
             }
         }

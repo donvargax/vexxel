@@ -347,6 +347,11 @@ test "a library has a function value that can suspend when its symbols say so" {
     let made: str = "$value\0blood$$web_demo.web.page_a12432b78419d61aa134b5deeb19624a$$55e4a52c231ca5f57ab09d949560a71f"
     assert has_waiting_value(std.bytes.of_str("$made.task\0"), ["web"])
     assert has_waiting_value(std.bytes.of_str("$made.task.llvm.12\0"), ["web"])
+    // However long a name is.
+    let long: str = made.replace("web.page_", "web.${"page".repeat(2000)}_")
+    assert long.len() > 8000 && has_waiting_value(std.bytes.of_str("$long.task\0"), ["web"])
+    // One cut off by the end of the file is read to there.
+    assert has_waiting_value(std.bytes.of_str("$made.task"), ["web"]) && !has_waiting_value(std.bytes.of_str("${value}\0blo"), ["web"])
     assert !has_waiting_value(std.bytes.of_str("$made\0"), ["web"])
     assert !has_waiting_value(std.bytes.of_str("$made.task\0"), ["other"])
     assert !has_waiting_value(std.bytes.of_str(made.replace("qfnthunk_55", "qfnthunk_66")), ["web"])
