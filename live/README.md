@@ -5,7 +5,7 @@ inside the server. A person or an agent changes one definition at a time, a comp
 in the server checks the whole program, and what is published is built and deployed by hash, with
 the same limits, record, telemetry, sign-in and rollback as a push.
 
-It needs a patched Blood compiler. The container image comes with it and runs the live way: see the
+It needs the [native compiler](../README.md#native-apps), whose store-editing commands stock Blood does not have. The container image comes with it and runs the live way: see the
 [quick start](../README.md#change-an-app-the-live-way). Everything for it is in this folder, plus one hook in the
 server (`pkg/vexxeld/source.blood` and `POST /control/more/{op}`), which does nothing without it.
 Built from source, the stock server is `blood build vexxeld.main`, without it; the server with the live
@@ -16,8 +16,10 @@ way is built from here.
 The image does all of this itself (see the [Dockerfile](../Dockerfile)). By hand:
 
 ```sh
-# The patched compiler, once. See the top of the script for what it needs.
-BLOOD_SRC=../blood-v0.0.25 STOCK=~/.blood/toolchains/v0.0.25 sh live/compiler/build.sh ~/live-compiler
+# The compiler, once, as for native apps. See the top of each script for what it needs.
+sh native/llvm.sh ~/live-llvm && export PATH=~/live-llvm/bin:$PATH
+BLOOD_SRC=../blood-fork STOCK=~/.blood/toolchains/v0.0.25 sh native/compiler.sh ~/blood-suspend
+COMPILER=~/blood-suspend sh native/build.sh ~/live-compiler
 # The server with the live way, with the stock compiler. DIR is any scratch folder.
 sh live/workspace.sh DIR build live.main --release -o ../vexxeld-live
 # Serve: vexxeld's own options, and the compiler.
@@ -168,7 +170,6 @@ jobs do not: building the compiler takes more memory than their runners have.
 - One compiler takes the writes for all apps, with no cap on its memory and no timeout. In earlier measurements, small apps took a few
   hundred MiB, and about 1.5 GiB at the peak of a first build. If it dies, restart the server.
 - A first Wasm build takes about 20 seconds with a cold cache.
-- The compiler is patched v0.0.25. Later Blood has removed the server these patches build on.
+- The compiler is a fork of v0.0.25. Later Blood has removed the server that its live way builds on.
 - `try` and `publish` print the compiler's own report as text, not a structured answer.
-- The image's compiler carries the patches in [`native/compiler`](../native/compiler) as well as
-  these: one compiler serves both. Its loop checks are compiled into live apps too.
+- One compiler serves live and native apps, so its loop checks are compiled into live apps too.

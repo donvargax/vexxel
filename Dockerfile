@@ -1,11 +1,18 @@
-# One image: the Vexxel server with the live way, our patched Blood compiler and what it needs,
-# Devour beside it (collector and read API), and the sample apps.
-# The clang and lld the server and the compiler build apps with, and no other: the pass in
-# native/compiler is loaded into lld, so both must be the LLVM it was built with.
-FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS llvm
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang-20 lld-20 libc6-dev && \
+# One image: the Vexxel server with the live way, the Blood compiler that makes state machines and what
+# it needs, Devour beside it (collector and read API), and the sample apps.
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS base
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libc6-dev libgcc-13-dev && \
     rm -rf /var/lib/apt/lists/*
-ENV PATH=/usr/lib/llvm-20/bin:$PATH
+
+# The clang and lld the server and the compiler build apps with, and no other.
+FROM base AS llvm-download
+RUN apt-get update && apt-get install -y --no-install-recommends curl xz-utils
+COPY native/llvm.sh /src/native/
+RUN sh /src/native/llvm.sh /opt/llvm
+
+FROM base AS llvm
+COPY --from=llvm-download /opt/llvm /opt/llvm
+ENV PATH=/opt/llvm/bin:$PATH
 
 # The stock compiler workspace.blood pins, so a new pin needs no change here.
 FROM llvm AS toolchain
@@ -14,17 +21,15 @@ COPY workspace.blood ./
 RUN version=$(sed -n 's/^ *toolchain: *"\([^"]*\)".*/\1/p' workspace.blood) && mkdir /opt/blood && \
     curl -sSfL "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz" | tar -xz -C /opt/blood
 
-# The patched compiler: Blood v0.0.25 with the patches of live/compiler and native/compiler. About
-# 8 GiB of memory at the peak. Only a change to those folders builds it again.
+# The compiler that makes state machines and has the live way's commands: the `suspend` branch of
+# github.com/donvargax/blood, published by its commit. native/compiler.sh builds the same from source.
+FROM ghcr.io/donvargax/blood-suspend:187e239cc9a92124db4b95df0b37487341ad3094@sha256:c5cc1c20dc870988a398c5c0a5fc46a5bfa54d02ccc160e09255bc5c8fc848be AS suspend
+
+# What native apps need beside it: a few seconds, so any change to native/ may build it again.
 FROM toolchain AS compiler
-RUN apt-get update && apt-get install -y --no-install-recommends g++ llvm-20-dev
-RUN git init -q /src/blood && cd /src/blood && \
-    git fetch -q --depth 1 https://github.com/anomalyco/blood 427981f4d5a53da52eaa1f70b75170bd23c2de46 && \
-    git checkout -q FETCH_HEAD
-COPY live/compiler /patches/live
-COPY native /patches/native
-RUN sh /patches/live/apply.sh /src/blood && \
-    BLOOD_SRC=/src/blood STOCK=/opt/blood sh /patches/native/build.sh /opt/vexxel/compiler
+COPY --from=suspend /opt/blood-suspend /opt/blood-suspend
+COPY native /src/native
+RUN COMPILER=/opt/blood-suspend sh /src/native/build.sh /opt/vexxel/compiler
 
 FROM toolchain AS build
 ENV PATH=/opt/blood:$PATH
@@ -45,7 +50,8 @@ RUN sh live/test.sh /tmp/live-test /opt/vexxel/compiler/blood && touch /out/live
 
 FROM llvm
 COPY --from=compiler /opt/vexxel /opt/vexxel
-COPY --from=toolchain /opt/blood/LICENSE /opt/blood/THIRD-PARTY-NOTICES.md /opt/blood/UNICODE-LICENSE.txt /opt/vexxel/compiler/
+COPY --from=suspend /opt/blood-suspend/LICENSE /opt/blood-suspend/LICENSE-suspend \
+    /opt/blood-suspend/THIRD-PARTY-NOTICES.md /opt/blood-suspend/UNICODE-LICENSE.txt /opt/vexxel/compiler/
 COPY --from=build /out/vexxeld /out/devour /usr/local/bin/
 COPY --from=build /out/hello.wasm /out/devour.LICENSE /src/LICENSE /usr/share/vexxel/
 COPY live/examples/greet /usr/share/vexxel/greet

@@ -335,6 +335,7 @@ priv fn serve(o: Options, site: Site) needs { Hostnames, apps.Descriptors, apps.
     // Before either door is open: no request is the first to read an app. One that cannot be read
     // does not stop the others.
     for (app, why) in apps.keep_served(site.data)? { std.Log.log(.Error, app, why, []) }
+    for (app, why) in apps.build_served(site.data)? { std.Log.log(.Error, app, why, []) }
     let stop = std.sync.WaitFlag.new()
     let ready = std.sync.WaitFlag.new()
     let port = std.sync.Shared.new_mutex<u64>(0)
@@ -371,8 +372,7 @@ priv fn run_apps(o: Options, site: Site) needs { Hostnames, apps.Descriptors, ap
         provide { apps.WasmRunner } { read_and_serve(o, site)? }
         return
     }
-    // Without the pass beside it the compiler builds every app as a plain call, silently.
-    for file in ["blood", "blood_suspend.so", "shim.so"] {
+    for file in ["blood", "repo/std/rt/vexxel.blood", "shim.so"] {
         if !std.sys.Fs.exists("${o.native}/$file")? { fail std.sys.io(std.sys.IoKind.Invalid, "${o.native}/$file") }
     }
     let env: Vec<str> = []

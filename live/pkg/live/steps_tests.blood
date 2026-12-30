@@ -1,4 +1,4 @@
-/// The steps of `features/live.feature`, one set for both drivers, both with the real patched
+/// The steps of `features/live.feature`, one set for both drivers, both with the real native
 /// compiler. `InProcess` hands requests to the server's `Public` and `Control` layers with
 /// `LiveSource` behind them; `Built` runs the program in `LIVE_BIN` and talks HTTPS to it.
 /// `LIVE_COMPILER` names the compiler and `LIVE_EXAMPLE` the folder that is imported:

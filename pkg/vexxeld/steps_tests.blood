@@ -1271,7 +1271,7 @@ pub fn native_deployed(says: str, app: str) needs { Driver } fails { bdd.Failed 
     Driver.keep("reply", got.body)
 }
 
-/// A wait the app reaches only through a value, which the pass does not rewrite.
+/// A wait that an ordinary route reaches through a function value.
 priv const NATIVE_NAP: str = r###"
 fn nap() -> u32 {
     let flag: std.sync.WaitFlag = std.sync.WaitFlag.new()
@@ -1636,6 +1636,12 @@ pub layer Api: http.Exchange needs { std.tasks.Tasks, std.sys.Clock } {
         b.add_with_plan(.Get, "/handed-permit", 19, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/relock", 20, .Worker { max_bytes: .None })?
         b.add_with_plan(.Get, "/sleepers", 21, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/receive", 22, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/latch", 23, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/flag", 24, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/send", 25, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/count-down", 26, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/notify", 27, .Worker { max_bytes: .None })?
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -1651,6 +1657,10 @@ pub layer Worker(noted: str, flights: std.sync.Shared<std.sync.SingleFlight<u64,
     let signal: std.sync.Semaphore = std.sync.Semaphore.new(0u64)
     let asleep: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let fast: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let given: std.sync.Channel<u64> = std.sync.Channel.new<u64>(1u64)
+    defer drained(move given)
+    let latch: std.sync.Latch = std.sync.Latch.new(1u64)
+    let flag: std.sync.WaitFlag = std.sync.WaitFlag.new()
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let began: u64 = std.sys.Clock.now()
@@ -1743,6 +1753,22 @@ pub layer Worker(noted: str, flights: std.sync.Shared<std.sync.SingleFlight<u64,
                 over.store(1u64, .SeqCst)
                 std.tasks.Task.join_ok<()>(move watcher)
             }
+        } else if meta.route_id == 22u32 {
+            said = try { "given ${given.recv()?}" } catch { std.sync.ChannelClosed => "closed" }
+        } else if meta.route_id == 23u32 {
+            latch.wait()
+            said = "given latch"
+        } else if meta.route_id == 24u32 {
+            said = "given flag ${flag.wait_timeout(60000000000u64)}"
+        } else if meta.route_id == 25u32 {
+            let _ = given.send(7u64)
+            said = "gave"
+        } else if meta.route_id == 26u32 {
+            latch.count_down()
+            said = "gave"
+        } else if meta.route_id == 27u32 {
+            flag.notify_all()
+            said = "gave"
         } else if meta.route_id == 5u32 {
             let _ = asked.fetch_add(1u64, .SeqCst)
             said = "cancel sent"
@@ -1820,6 +1846,8 @@ pub layer Worker(noted: str, flights: std.sync.Shared<std.sync.SingleFlight<u64,
         http.Outcome.Reply(http.Response.text(201u16, "${thread()} $said ${(std.sys.Clock.now() - began) / 1000000}"))
     }
 }
+
+priv fn drained(move c: std.sync.Channel<u64>) { let _ = std.sync.Channel.into_vec<u64>(move c) }
 
 /// Calls `f` where no compiler can see which function it is.
 @inline(never)
@@ -2377,6 +2405,25 @@ pub fn stops_while_leading(app: str) needs { Driver, std.sys.Net, std.sys.Clock 
 /// @step {string} answers two requests for one key in turn, and {string} still answers
 pub fn flight_holds_app(app: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
     held_in_turn(app, "flight", "flight", "flight done", other)?
+}
+
+/// Sends `route`, which waits until `giver` gives it what it waits for.
+priv fn signalled(app: str, route: str, giver: str, says: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let waiting: std.os.Fd = sent("/$app/$route", "")?
+    std.sys.Clock.sleep(std.time.millis(400))
+    let waited: bool = silent(waiting)
+    let gave: str = seen(app, giver)
+    let after: str = seen_on(move waiting, "/$app/$route")
+    bdd.expect_eq("$route waited", waited, true)?
+    bdd.expect_contains("the giver's answer", gave, " gave ")?
+    bdd.expect_contains("the answer after it", after, says)?
+}
+
+/// @step {string} answers requests that wait for a channel, a latch and a flag once another request gives them
+pub fn signals_reach(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    signalled(app, "receive", "send", " given 7 ")?
+    signalled(app, "latch", "count-down", " given latch ")?
+    signalled(app, "flag", "notify", " given flag true ")?
 }
 
 /// @step {string} flushes a file both ways and is told when a flush fails

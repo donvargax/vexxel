@@ -1,15 +1,15 @@
 name: Native compiler
 description: The compiler the image ships, built here or taken from the cache. Linux (Ubuntu 24.04) only.
 # Before it: a checkout, ./.github/actions/blood-tools, and in a container the checkout marked as a
-# safe directory. After it, NATIVE_DIR holds the compiler and NATIVE_LLVM_BIN the LLVM it was built
-# with, which goes first on PATH for whatever builds a native app. The cache is restored only into
+# safe directory. After it, NATIVE_DIR holds the compiler and NATIVE_LLVM_BIN its LLVM,
+# which goes first on PATH for whatever builds a native app. The cache is restored only into
 # the same path: jobs share it when they run in the same container image.
 outputs:
   dir:
     description: The compiler's folder, as NATIVE_DIR.
     value: ${{ steps.name.outputs.dir }}
   llvm-bin:
-    description: LLVM 20's programs, as NATIVE_LLVM_BIN.
+    description: The LLVM it builds apps with, as NATIVE_LLVM_BIN.
     value: ${{ steps.name.outputs.llvm-bin }}
   cache-hit:
     description: "'true' when the compiler came from the cache."
@@ -17,21 +17,20 @@ outputs:
 runs:
   using: composite
   steps:
-    # As in the Dockerfile.
-    - name: LLVM 20
+    - name: What the compiler's build needs
       shell: bash
       run: |
         sudo=
         [ "$(id -u)" = 0 ] || sudo=sudo
         $sudo apt-get update
-        $sudo apt-get install -y --no-install-recommends clang-20 lld-20 llvm-20-dev
+        $sudo apt-get install -y --no-install-recommends curl git libc6-dev libgcc-13-dev xz-utils
     - name: Name the compiler
       id: name
       shell: bash
       run: |
-        llvm=/usr/lib/llvm-20/bin
         dir=$RUNNER_TEMP/native-compiler
-        key=$(PATH=$llvm:$PATH bash .github/scripts/native-compiler.sh key)
+        llvm=$dir/llvm/bin
+        key=$(bash .github/scripts/native-compiler.sh key)
         {
           echo "key=native-compiler-$key"
           echo "dir=$dir"
@@ -52,7 +51,7 @@ runs:
       shell: bash
       run: |
         bash .github/scripts/native-compiler.sh memory "before the compiler's build"
-        PATH=$NATIVE_LLVM_BIN:$PATH bash .github/scripts/native-compiler.sh build "$NATIVE_DIR"
+        bash .github/scripts/native-compiler.sh build "$NATIVE_DIR"
         bash .github/scripts/native-compiler.sh memory "after the compiler's build"
     # Saved as soon as it is built, so that a failing test does not cost the next run a build.
     - name: Save the compiler

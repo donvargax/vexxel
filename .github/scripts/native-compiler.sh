@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# The compiler the image ships (the Dockerfile's compiler stage), built on this machine: Blood's
-# source at the Dockerfile's commit, the live way's patches, then native/build.sh. The action
+# The compiler the image ships, built on this machine from source instead of taken from the fork's
+# image: the fork at the Dockerfile's commit, then native/build.sh. The action
 # .github/actions/native-compiler runs it.
 #
 #   native-compiler.sh key           prints a name for what the build is made from, for a cache
-#   native-compiler.sh build OUT     builds it into OUT
+#   native-compiler.sh build OUT     builds it into OUT, and its LLVM into OUT/llvm
 #   native-compiler.sh memory LABEL  prints the job's peak memory so far, where the kernel says
 #
-# key and build need LLVM 20 first on PATH (clang, lld, llvm-config), g++ and the stock `blood`.
+# key and build need the stock `blood`; build needs curl, git and xz too, and a C library's headers.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 commit() {
   local found
-  found=$(sed -n 's|.*github\.com/anomalyco/blood \([0-9a-f]\{40\}\).*|\1|p' Dockerfile)
-  [ -n "$found" ] || { echo "the Dockerfile names no Blood commit" >&2; return 1; }
+  found=$(sed -n 's|^FROM ghcr\.io/donvargax/blood-suspend:\([0-9a-f]\{40\}\)@.*|\1|p' Dockerfile)
+  [ -n "$found" ] || { echo "the Dockerfile names no commit of the fork" >&2; return 1; }
   echo "$found"
 }
 case ${1:-} in
@@ -22,23 +22,24 @@ case ${1:-} in
     {
       echo "$at"
       blood version
-      llvm-config --version
-      g++ -dumpfullversion
       getconf GNU_LIBC_VERSION
-      git rev-parse HEAD:live/compiler HEAD:native HEAD:.github/scripts/native-compiler.sh
+      git rev-parse HEAD:native HEAD:.github/scripts/native-compiler.sh
     } | sha256sum | cut -c1-32
     ;;
   build)
     at=$(commit)
     stock=$(dirname "$(command -v blood)")
     src=$(mktemp -d)
-    trap 'rm -rf "$src"' EXIT
+    plain=$(mktemp -d)
+    trap 'rm -rf "$src" "$plain"' EXIT
     git init -q "$src"
-    git -C "$src" fetch -q --depth 1 https://github.com/anomalyco/blood "$at"
+    git -C "$src" fetch -q --depth 1 https://github.com/donvargax/blood "$at"
     git -C "$src" checkout -q FETCH_HEAD
-    sh live/compiler/apply.sh "$src"
     started=$SECONDS
-    BLOOD_SRC=$src STOCK=$stock sh native/build.sh "$2"
+    sh native/llvm.sh "$2/llvm"
+    export PATH=$2/llvm/bin:$PATH
+    BLOOD_SRC=$src STOCK=$stock sh native/compiler.sh "$plain"
+    COMPILER=$plain sh native/build.sh "$2"
     echo "native compiler: built in $((SECONDS - started)) s"
     ;;
   memory)

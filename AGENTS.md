@@ -7,8 +7,7 @@
   work it could interrupt.
 - Anything Blood can do must be written in Blood. Before writing any new C or C++, identify exactly
   what Blood cannot do, explain why with the compiler's exact refusal, and put it to the project
-  owner to decide. Two files already use those languages.
-  - `native/compiler/blood_suspend.cpp`, a link-time pass written against LLVM's C++ pass plugin API.
+  owner to decide. One file already uses those languages.
   - `live/pkg/live/shim.c`, which opens a two-way socket to a long-running compiler, because
     `std.sys.Process` waits for a command to exit.
 - Write this file as plain rules, without personal quotes or private attributions.

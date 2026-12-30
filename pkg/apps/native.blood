@@ -1,13 +1,15 @@
 /// Native apps: a second kind of module, kept, deployed and rolled back as a Wasm one is. The
 /// module is the source of an ordinary `http.App` package, unchanged, behind a marker line. A
-/// deploy builds it into a library of its own, `DATA/apps/APP/native/ID.so`, against the standard
+/// deploy builds it into a library of its own, `DATA/apps/APP/native/ID.INTERFACE.so`, against the standard
 /// library and packages that `native/build.sh` patched, where `http.serve` takes its requests
 /// from the server (`host.blood`). So the app's own `main` does its set-up once.
 ///
 /// The server adds one file to the package, an export that calls `main`, and one manifest line.
 ///
-/// A wait through a function value, which the pass does not rewrite, is no refusal: the pass says so while the
-/// library links, and what it said is kept beside the library, so that every deploy of it says so.
+/// The compiler makes a function that can wait able to suspend, also one called through a function
+/// value. An ordinary route keeps its thread all the same. A function value that waits there is no
+/// refusal: what the server says of it (`waits.blood`) is kept beside the library, so that every
+/// deploy of it says so.
 ///
 /// The module is written by `packed`.
 ///
@@ -108,13 +110,15 @@ pub shareable service NativeHost {
     fn shutdown() {}
 }
 
-priv fn library_of(data: str, app: str, id: str) -> str { "${app_dir(data, app)}/native/$id.so" }
+/// What the server and a library agree on: the exports, the record of a request and the shim. The
+/// number is in a library's name, so one built for another is not loaded, but built again. Raise it
+/// when any of them changes.
+priv const INTERFACE: u64 = 2
+
+priv fn library_of(data: str, app: str, id: str) -> str { "${app_dir(data, app)}/native/$id.$INTERFACE.so" }
 
 /// What the link warned of, one line each; no file when it warned of nothing.
 pub fn warnings_of(library: str) -> str { "$library.warning" }
-
-/// How the pass starts such a line (native/compiler/blood_suspend.cpp).
-priv const WARNING_MARK: str = "blood-suspend: warning: "
 
 /// Runs Wasm modules as `WasmRunner` does, and native ones through `NativeCompiler` and
 /// `NativeHost`. `data` is the server's data folder.
@@ -185,8 +189,6 @@ pub layer PatchedCompiler(toolchain: str, data: str, env: Vec<str>): NativeCompi
     fn build(module: [u8], library: str) -> Option<str> {
         let .Some(files) = files_of(module) else { return .Some("the app's source is not packed as this server takes it") }
         try {
-            // Without the pass beside it the compiler builds every app as a plain call, silently.
-            if !std.sys.Fs.exists("$toolchain/blood_suspend.so")? { return .Some("the server's native compiler has lost blood_suspend.so") }
             // A folder and a compiler database of its own: a database belongs to the workspace that
             // made it, and a build elsewhere with it compiles that workspace's source instead.
             let work: str = "$data/native/build/${hex(module)}"
@@ -205,20 +207,17 @@ pub layer PatchedCompiler(toolchain: str, data: str, env: Vec<str>): NativeCompi
             own.push("BLOOD_CACHE_DIR=$data/native/cache")
             own.push("BLOOD_TOOLCHAIN=local")
             let command: std.sys.Command = std.sys.command("$toolchain/blood")
-            // With symbols: a warning names functions that inlining leaves no other trace of.
-            for arg in ["--db", "$work/db", "build", program, "--emit", "cdylib", "--release", "--symbols", "-o", "$library.new"] { command.args.push(arg.clone()) }
+            // With symbols: they say which functions can suspend.
+            for arg in ["--db", "$work/db", "build", program.clone(), "--emit", "cdylib", "--release", "--symbols", "-o", "$library.new"] { command.args.push(arg.clone()) }
             command.cwd = work.clone()
-            command.env = .Some(own)
+            command.env = .Some(own.clone())
             let out: std.sys.Output = std.sys.Process.run_status(command)?
             if out.status != .Code(0) {
                 let said: str = "${out.stderr}${out.stdout}"
                 let why: str = match forked_loop(said, built_copies(work, files)?) { .Some(plain) => "$plain\n", .None => "" }
                 return .Some("${why}blood build failed:\n$said")
             }
-            let warned: Vec<str> = []
-            for line in out.stderr.split("\n") {
-                if line.starts_with(WARNING_MARK) { warned.push(line[WARNING_MARK.len()..line.len()].clone()) }
-            }
+            let warned: Vec<str> = waits_of(toolchain, work, program, own, "$library.new", files)?
             // Before the library has its name: a library that is there has its warnings.
             if warned.is_empty() {
                 if std.sys.Fs.exists(warnings_of(library))? { std.sys.Fs.remove(warnings_of(library))? }
@@ -232,6 +231,26 @@ pub layer PatchedCompiler(toolchain: str, data: str, env: Vec<str>): NativeCompi
             std.Malformed { .. } => .Some("the server could not build: a file is not text"),
         }
     }
+}
+
+/// What to tell the deployer of the waits in the library just built (`waits.blood`). The compiler is
+/// asked for the program's LLVM text only when the library has a function value that can suspend.
+priv fn waits_of(toolchain: str, work: str, program: str, env: Vec<str>, library: str, files: Vec<SourceFile>) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let packages: Vec<str> = []
+    for f in files {
+        if f.path != "package.blood" && !f.path.ends_with("/package.blood") { continue }
+        if quoted_field(f.text, "name") is .Some(name) { packages.push(name) }
+    }
+    if !has_waiting_value(std.sys.Fs.read(library)?, packages) { return [] }
+    let command: std.sys.Command = std.sys.command("$toolchain/blood")
+    for arg in ["--db", "$work/db", "build", program.clone(), "--emit", "ir", "--release", "--symbols", "-o", "$work/ir"] { command.args.push(arg.clone()) }
+    command.cwd = work.clone()
+    command.env = .Some(env.clone())
+    let out: std.sys.Output = std.sys.Process.run_status(command)?
+    if out.status != .Code(0) { return ["the server could not look for waits through function values: ${out.stderr.replace("\n", " ")}"] }
+    let parts: Vec<str> = []
+    for entry in std.sys.Fs.list("$work/ir")? { parts.push(std.sys.Fs.read_text("$work/ir/${entry.name}")?) }
+    waiting_values(parts, packages, files)
 }
 
 /// The app's files as they are in the build's folder.
@@ -334,9 +353,9 @@ priv fn lay_out(work: str, files: Vec<SourceFile>) -> Result<str, str> needs { s
         for m in manifests {
             if m.path == f.path { text = if f.path == manifest_path { with_export_allowed(m.text) } else { m.text.clone() } }
         }
-        if f.path.starts_with(prefix) && in_namespace(text, space) && with_main_kept(text) is .Some(kept) {
+        if f.path.starts_with(prefix) && in_namespace(text, space) && has_main(text) {
             returns = main_shape(text).returns
-            text = with_failure_caught(kept)
+            text = with_failure_caught(text)
             marked = true
         }
         // The app's own workspace file is replaced by the build's.
@@ -590,27 +609,16 @@ priv fn with_failure_caught(text: str) -> str {
     "${text[0..shape.fails_at]}{\n    try {${text[shape.body_at + 1..close]}    } catch { _ => $otherwise }\n${text[close..text.len()]}"
 }
 
-/// The export the server enters: it only provides the machine, as a program's root must, and runs
-/// `main`.
+/// What the server enters: an export that only provides the machine, as a program's root must, and
+/// runs `main`, and one that runs a request until it waits.
 priv fn export_of(space: str, returns: bool) -> str {
     let run: str = if returns { "main().to_u32()" } else { "main()\n        0u32" }
-    "namespace $space\n\n@export(\"t_start\")\nfn t_start() -> u32 {\n    provide { std.sys.Host } {\n        $run\n    }\n}\n"
+    "namespace $space\n\n@export(\"t_start\")\nfn t_start() -> u32 {\n    provide { std.sys.Host } {\n        $run\n    }\n}\n\n@export(\"t_turn\")\nfn t_turn(call: u64, desk: u64) { std.os.vexxel_turn(call, desk) }\n"
 }
 
-/// The file with its `main` kept out of the server's export; none when it has no `main`. Inlined
-/// there, a small app's `http.serve` would be the call the export waits on, a shape the link pass
-/// cannot suspend.
-priv fn with_main_kept(text: str) -> Option<str> {
-    let out: Vec<str> = []
-    let found: bool = false
-    for line in text.split("\n") {
-        if line.starts_with("fn main(") || line.starts_with("pub fn main(") {
-            out.push("@inline(never)")
-            found = true
-        }
-        out.push(line.clone())
-    }
-    if found { .Some(std.text.join(out, "\n")) } else { .None }
+priv fn has_main(text: str) -> bool {
+    for line in text.split("\n") { if line.starts_with("fn main(") || line.starts_with("pub fn main(") { return true } }
+    false
 }
 
 /// The manifest with the server's export allowed: one line after its `name`.

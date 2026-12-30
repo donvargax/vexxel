@@ -3,7 +3,7 @@
 What may come later, for native Blood apps and the server. Nothing here is built or has a date. What
 is built, and its limits, are in the [README](README.md#what-works-today).
 
-- **First after release: sweep the waits for another request's signal** (channels, latches, barriers, flags with no time limit, `wait_any`, `pkg.cache`'s loading), which can hang a worker route.
+- **First after release: test the other waits for another request's signal** (sending to a full channel, barriers, `wait_any`, `pkg.cache`'s loading). One that blocks its thread can hang a worker route. Channels' `recv`, latches and flags pause.
 - **CPU and memory requests per app, next.** Kubernetes-style: a CPU request as a floor and a
   scheduling weight, no CPU ceiling, and a memory request equal to its limit. How to do this inside
   one server is open. Known so far:
@@ -23,10 +23,7 @@ is built, and its limits, are in the [README](README.md#what-works-today).
   document viewers are the only reported examples so far. In the first version, Blood rejects a
   serving call inside a `fork` with `worker_violation`, and Vexxel explains the error at deploy
   time.
-- **More programs as they are.** On a [worker route](README.md#requests-that-wait), a closure or
-  other function passed as an argument can pause when the compiler can trace the call. We still need
-  to handle waits in functions stored, returned or passed to another thread or pool, and in calls
-  shared with ordinary routes. Those waits can hold a serving thread. A deploy also refuses `ffi`
+- **More programs as they are.** A deploy refuses `ffi`
   and more than one program. Apps that listen themselves in other ways than the README lists, read
   arguments or start their own program file are not served.
 - **Every wait pauses (async).** Let a call that waits give up its thread wherever it is made
@@ -38,8 +35,6 @@ is built, and its limits, are in the [README](README.md#what-works-today).
   other requests out for a `std.sync.Mutex`, `Shared.with_mutex`, `std.sync.Semaphore` permit or
   `std.sync.SingleFlight` run it holds. Not covered: a SQL transaction (the lane's next request
   could join an open SQLite transaction) and a hand-written `BEGIN`.
-- **The compiler makes the state machines itself**, so the separate C++ pass
-  (`native/compiler/blood_suspend.cpp`) goes away.
 
 ## The server
 

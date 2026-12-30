@@ -1,4 +1,4 @@
-# The live way, on the patched compiler: see live/README.md. Both drivers use the real compiler.
+# The live way, on the native compiler: see live/README.md. Both drivers use the real compiler.
 Feature: Changing an app through the live store
 
   Background:

@@ -202,7 +202,7 @@ jobs:
       group: job-image-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60 # the build includes the patched compiler, and nothing is cached
+    timeout-minutes: 60 # the build includes the live scenarios, and nothing is cached
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash .github/scripts/image-test.sh

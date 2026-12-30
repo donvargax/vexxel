@@ -73,7 +73,7 @@ pub fn deploy(site: Site, app: str, module: [u8]) -> http.Response needs { Hostn
     reply(publish(site, app, module)?)
 }
 
-pub fn rollback(site: Site, app: str) -> http.Response needs { Hostnames, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+pub fn rollback(site: Site, app: str) -> http.Response needs { Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     reply(outcome(app, "rolled back", apps.rollback(site.data, app)?))
 }
 
