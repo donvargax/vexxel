@@ -21,6 +21,11 @@ priv layer NativeBuilder: Builder {
     fn pack(_folder: str) -> Built fails { Refused } { Built { app: "web", artifact: [] } }
 }
 
+/// Neither command may touch the certificate store.
+priv layer NoStore: TrustStore {
+    fn add(_certificate: str, _name: str) -> Vec<Placed> fails { Refused } { fail no_authority() }
+}
+
 priv layer BlockingDoor: Door {
     fn deploy(_to: Target, app: str, _artifact: Vec<u8>) -> Moved fails { Refused } {
         Moved { app: app.clone(), id: "new", previous: "", warning: .Some("`web.nap` can wait and is used as a function value"), offered: .None }
@@ -31,7 +36,7 @@ priv layer BlockingDoor: Door {
 
 @tag("smoke")
 test "a native deploy prints the server's warning, in text and as JSON" {
-    provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, BlockingDoor, NativeBuilder } {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, NoStore, BlockingDoor, NativeBuilder } {
         assert run(["deploy", "web", "--native"]) == 0
         assert run(["deploy", "web", "--native", "--json"]) == 0
         let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
@@ -42,7 +47,7 @@ test "a native deploy prints the server's warning, in text and as JSON" {
 
 @tag("smoke")
 test "a rollback prints the server's warning and the copy it offers" {
-    provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, WarningDoor, NoBuilder } {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.MemFs, NoStore, WarningDoor, NoBuilder } {
         assert run(["rollback", "web"]) == 0
         assert run(["rollback", "web", "--json"]) == 0
         let out: str = std.sys.Stdio.CaptureControl.stdout_text()?

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the image as the README's "from source" says, then runs its quick start as written on that
 # image, the live edit that follows it included, then checks that
-# the sample app answers, that the edit is served and is still there after a restart, that no
+# the sample app answers, at its hostname on port 443 too, that the edit is served and is still there after a restart, that no
 # process in the container runs as root, that Devour holds the app's log, that the
 # control door wants the key, and that the server never wrote the key to its log. It takes the
 # names, ports and volume the quick start uses, and stops before doing anything when the container,
@@ -40,6 +40,13 @@ TMPDIR=$scratch bash -euvo pipefail -c "$quickstart"
 answer=$(curl -sS -o - -w '\n%{http_code}' "http://127.0.0.1:${VEXXEL_PORT:-8080}/hello")
 echo "GET /hello: $answer"
 [ "$answer" = $'hi\n200' ]
+# At the app's hostname, for a client that trusts the hostnames' authority alone. The quick start does
+# not publish port 443, so the container is asked at its own address, which a Linux host reaches.
+docker cp vexxel:/data/vexxel/hostnames/ca.pem "$scratch/hostnames.pem"
+address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' vexxel)
+answer=$(curl -sS --cacert "$scratch/hostnames.pem" --resolve "hello.localhost:443:$address" https://hello.localhost/)
+echo "GET https://hello.localhost/: $answer"
+[ "$answer" = hi ]
 # Every process in the container, by its real, effective, saved and file system user: none is root.
 processes=$(docker exec vexxel bash -c 'for p in /proc/[0-9]*; do
     uid=$(sed -n "s/^Uid:[[:space:]]*//p" "$p/status" 2>/dev/null | tr "\t" " ")

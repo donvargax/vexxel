@@ -1,0 +1,66 @@
+/// Which hostname is which app's, and what the hostnames' authority can and cannot vouch for.
+namespace vexxeld
+
+/// A hostname someone might ask for: an app's, or near to one.
+priv fn some_host(mut t: std.Tape) -> str {
+    let labels: Vec<str> = ["web", "a", "web-", "-web", "9x", "Web", "we_b", "", "a.b", "localhost", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+    let ends: Vec<str> = [".localhost", ".LocalHost", ".apps.test", "", "localhost", ".localhost.apps.test", ".apps.test.example", ".example", ".xapps.test", ".localhost."]
+    let ports: Vec<str> = ["", ":443", ":8443", ":"]
+    "${labels[t.pick(labels.len())]}${ends[t.pick(ends.len())]}${ports[t.pick(ports.len())]}"
+}
+
+/// The app of `host` the slow way round. These are the labels above that a hostname may begin with:
+/// neither 64 characters long nor with `-` at an end, and app names at all.
+priv fn by_search(host: str) -> str {
+    let asked: str = host.lower().split(":")[0].clone()
+    if asked.ends_with(".") { asked = asked[0..asked.len() - 1].clone() }
+    for app in ["web", "a", "9x", "localhost", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] {
+        if asked == "$app.localhost" || asked == "$app.apps.test" { return app.clone() }
+    }
+    ""
+}
+
+@tag("smoke")
+test "a request goes to the one app that has its hostname among its addresses" {
+    verify.compare<str, str>(.{ name: "hostname to app", trials: 2000 }, |mut t: std.Tape| -> str { some_host(mut t) }, |host: str| -> str { app_at(host, "apps.test") ?? "" }, |host: str| -> str { by_search(host) })
+}
+
+/// Whether a client that trusts `authority` alone takes a certificate for `name` signed with its key.
+priv fn takes(authority: Signer, name: str) -> bool fails { tls.CertWriteError, tls.CertRejected, tls.BadServerName } {
+    let key: [u8; 32] = [7u8; 32]
+    let serial: [u8; 16] = [1u8; 16]
+    let validity: tls.CertValidity = tls.CertValidity { not_before: std.time.Timestamp { ns: authority.kept.from }, not_after: std.time.Timestamp { ns: authority.kept.until } }
+    let certificate: Vec<u8> = tls.cert_leaf_p256(name, validity, authority.issuer.view_of(), authority.key, key, serial)?
+    let roots: tls.TrustStore = tls.TrustStore.new()
+    roots.insert_der(authority.issuer.view_of())?
+    let whole: std.bytes.Span = std.bytes.Span { off: 0, len: certificate.len().to_u32() }
+    let asked: tls.ServerName = tls.ServerName.parse(name)?
+    let checked = try tls.verify_server_chain(roots, certificate.view_of(), [whole], asked, std.time.Timestamp { ns: authority.kept.from + 1 })
+    checked is .Ok(_)
+}
+
+@tag("smoke")
+test "whoever has the authority's key can vouch for the hostnames and for nothing else" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        std.sys.Fs.make_dir_all("/data")?
+        let (by, replaced) = signer("/data", "apps.test", 365)?
+        assert replaced is .None
+        for name in ["web.localhost", "localhost", "deep.er.localhost", "web.apps.test", "apps.test"] { assert takes(by, name)? }
+        for name in ["bank.example", "example", "test", "notlocalhost", "localhost.example", "xapps.test", "web.apps.test.example", "127.0.0.1", "::1", "203.0.113.9"] { assert !takes(by, name)? }
+    }
+}
+
+@tag("smoke")
+test "the authority is kept, and replaced when the names it is for are not the ones now wanted" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        std.sys.Fs.make_dir_all("/data")?
+        let (first, _) = signer("/data", "", 365)?
+        let (again, kept) = signer("/data", "", 365)?
+        assert kept is .None && again.issuer == first.issuer
+        let (other, replaced) = signer("/data", "apps.test", 365)?
+        assert replaced is .Some(_) && other.issuer != first.issuer
+        assert !takes(first, "web.apps.test")? && takes(other, "web.apps.test")?
+        let (back, narrowed) = signer("/data", "", 365)?
+        assert narrowed is .Some(_) && !takes(back, "web.apps.test")? && takes(back, "web.localhost")?
+    }
+}

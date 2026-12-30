@@ -1,0 +1,38 @@
+/// What `vexxel trust` would run on each system, and what it takes for a certificate. No system's
+/// tool is run here: ID-CLI-TRUST runs Linux's against a store of its own.
+namespace vexxel
+
+priv fn on(system: System) -> Vec<Commands> {
+    commands_for(system, "/home/ana", [("/home/ana/.pki/nssdb", true), ("/home/ana/my fox", false)], "/home/ana/ca.pem", "Vexxel apps 0011223344556677", "AA11")
+}
+
+@tag("smoke")
+test "on Linux each store is given the authority for servers alone, and the missing one is made" {
+    let all: Vec<Commands> = on(.Linux)
+    assert all.len() == 2
+    assert std.text.join(all[0].make, " ") == "certutil -N -d sql:/home/ana/.pki/nssdb --empty-password"
+    assert all[1].make.is_empty()
+    assert std.text.join(all[0].add, " ") == "certutil -A -d sql:/home/ana/.pki/nssdb -t C,, -n Vexxel apps 0011223344556677 -a -i /home/ana/ca.pem"
+    assert all[1].undo == "certutil -D -d \"sql:/home/ana/my fox\" -n \"Vexxel apps 0011223344556677\""
+}
+
+@tag("smoke")
+test "on macOS and Windows the authority goes to this person's own store, and no command asks for an administrator" {
+    let mac: Vec<Commands> = on(.MacOs)
+    assert mac.len() == 1
+    assert std.text.join(mac[0].add, " ") == "security add-trusted-cert -r trustRoot -p ssl -k /home/ana/Library/Keychains/login.keychain-db /home/ana/ca.pem"
+    assert mac[0].undo == "security delete-certificate -Z AA11 -t /home/ana/Library/Keychains/login.keychain-db"
+    let windows: Vec<Commands> = on(.Windows)
+    assert windows.len() == 1
+    assert std.text.join(windows[0].add, " ") == "certutil -user -addstore Root /home/ana/ca.pem"
+    assert windows[0].undo == "certutil -user -delstore Root AA11"
+    for one in [mac[0].add.clone(), windows[0].add.clone()] { assert !one.contains("sudo") && !one.contains("-d") }
+}
+
+@tag("smoke")
+test "a certificate is one PEM block and nothing else" {
+    assert certificate_bytes(A_CERTIFICATE) is .Some(_)
+    for wrong in ["", "hello", "$A_CERTIFICATE$A_CERTIFICATE", "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\n!!\n-----END CERTIFICATE-----"] {
+        assert certificate_bytes(wrong) is .None
+    }
+}

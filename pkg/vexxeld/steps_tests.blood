@@ -16,6 +16,14 @@ pub service Driver {
     /// One field of a check of `app`'s in that file: `value` is its JSON.
     fn check(app: str, kind: str, field: str, value: str)
     fn start(collector: bool) fails { bdd.Failed }
+    /// Starts it with these options too.
+    fn start_with(options: Vec<str>) fails { bdd.Failed }
+    /// A request over HTTPS to `host`, from a client that trusts the authority for hostnames alone.
+    fn hosted(host: str, post: bool, path: str, body: Vec<u8>) -> Answer fails { bdd.Failed }
+    /// What the last start wrote.
+    fn printed() -> str fails { bdd.Failed }
+    /// Takes a folder out of the data folder.
+    fn drop_data(folder: str) fails { bdd.Failed }
     /// A request at the public door with any method and one header of its own, none when `name`
     /// is empty; and the values of the reply's header `read`, joined by ` | `.
     fn call(method: http.Method, path: str, name: str, value: str, body: Vec<u8>, read: str) -> (Answer, str) fails { bdd.Failed }
@@ -33,6 +41,8 @@ pub service Driver {
     fn restart() fails { bdd.Failed }
     /// Asks the server to stop, with SIGTERM; whether its process is gone within 10 seconds.
     fn stops() -> bool fails { bdd.Failed }
+    /// Whether its process is gone within 10 seconds, without being asked to stop.
+    fn ended() -> bool fails { bdd.Failed }
     /// Whether the control door answers a request made in plain HTTP.
     fn answers_plain_http() -> bool fails { bdd.Failed }
     /// Whether the process the last start made is still the one answering.
@@ -433,8 +443,14 @@ priv fn site_of(limits: std.sync.Shared<std.sync.Mutex<Settings>>) -> Site fails
 /// the route's word.
 priv fn test_config() -> http.Config { http.Config { max_body: std.u32.MAX.to_u64() } }
 
+/// Every app at its hostname under `localhost`, as with HTTPS's own port.
+priv layer AtPort443: Hostnames {
+    fn opened(app: str) -> Named { named_at(app, "", 443) }
+    fn authority() -> Option<Authority> { .None }
+}
+
 priv fn at_control(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
-    provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, NoSource, Control(site) } {
+    provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, NoSource, AtPort443, Control(site) } {
         answer_of(http.call_exchange(req, test_config()))
     }
 }
@@ -545,6 +561,22 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
     fn keep(name: str, value: str) { put_kept(notes, name, value) }
     fn kept(name: str) -> str { get_kept(notes, name) }
 
+    fn start_with(_options: Vec<str>) fails { bdd.Failed } { only_binary()? }
+    fn printed() -> str fails { bdd.Failed } {
+        only_binary()?
+        ""
+    }
+    fn drop_data(_folder: str) fails { bdd.Failed } { only_binary()? }
+
+    fn hosted(host: str, post: bool, path: str, body: Vec<u8>) -> Answer fails { bdd.Failed } {
+        try {
+            let req: http.TestReq = get_or_post(post, path, body.view_of()).header("host", host)
+            provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, NoSource, Hosted(site_of(limits)?, "") } {
+                answer_of(http.call_exchange(req, test_config()))
+            }
+        } catch { _ => { fail bdd.Failed { msg: "request to $host failed" } } }
+    }
+
     fn call(method: http.Method, path: str, name: str, value: str, body: Vec<u8>, read: str) -> (Answer, str) fails { bdd.Failed } {
         try {
             let req: http.TestReq = http.TestReq.new(method, path).body_bytes(body.view_of())
@@ -562,6 +594,7 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
     fn start_with_certificate() fails { bdd.Failed } { only_binary()? }
     fn restart() fails { bdd.Failed } { only_binary()? }
     fn stops() -> bool fails { bdd.Failed } { only_binary()?; false }
+    fn ended() -> bool fails { bdd.Failed } { only_binary()?; false }
     fn same_server() -> bool fails { bdd.Failed } { only_binary()?; false }
     fn public_port() -> u64 fails { bdd.Failed } { only_binary()?; 0 }
 
@@ -643,6 +676,17 @@ priv fn started(said: str) -> bool {
     for line in said.split("\n") { at.push(line.clone()) }
     for i in 0..at.len() { if i + 1 < at.len() && at[i].starts_with("vexxeld: public ") { return true } }
     false
+}
+
+/// Whether that process ends within 10 seconds.
+priv fn process_ends(pid: u64) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bdd.Failed } {
+    try {
+        for _ in 0..100 {
+            if !std.sys.Fs.exists("/proc/$pid/cmdline")? || std.sys.Fs.read("/proc/$pid/cmdline")?.is_empty() { return true }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        false
+    } catch { _ => { fail bdd.Failed { msg: "cannot see whether the server ended" } } }
 }
 
 /// Starts `cmd` on its own, so that it outlives this call; its pid and its stderr up to the start
@@ -742,6 +786,22 @@ priv fn fetch(url: str, post: bool, name: str, value: str, move body: Vec<u8>) -
     }
 }
 
+/// Every hostname is this machine, as browsers take `.localhost` names to be.
+priv layer OnThisMachine: http.HostLookup {
+    fn resolve(_host: str) -> Vec<str> fails { http.FetchError } { ["127.0.0.1"] }
+}
+
+/// The port in the addresses the server printed for its hostnames, as `:PORT`; empty for 443.
+pub fn https_port_in(said: str) -> str fails { bdd.Failed } {
+    let mark: str = "https://APP.localhost"
+    for line in said.split("\n") {
+        for word in line.split(" ") {
+            if word.starts_with(mark) { return word[mark.len()..word.len()].clone().replace("/", "") }
+        }
+    }
+    fail bdd.Failed { msg: "the server printed no address for hostnames: $said" }
+}
+
 pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run: std.sync.Shared<std.sync.Mutex<Running>>): Driver needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Process, std.sys.Clock } {
     let limits: std.sync.Shared<std.sync.Mutex<Settings>> = new_limits()
     let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
@@ -785,6 +845,32 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
         start_server(run, bin, root, limits_text(limits))?
     }
 
+    fn start_with(options: Vec<str>) fails { bdd.Failed } {
+        let now: Running = nothing_running()
+        now.args = options.clone()
+        now.data = "$root/data"
+        now.ca = "$root/data/tls/ca.pem"
+        set_running(run, now)
+        start_server(run, bin, root, limits_text(limits))?
+    }
+
+    fn printed() -> str fails { bdd.Failed } { running(run).said }
+
+    fn drop_data(folder: str) fails { bdd.Failed } {
+        try { std.sys.Fs.remove_tree("${running(run).data}/$folder")? } catch {
+            std.sys.IoError { path, .. } => { fail bdd.Failed { msg: "cannot remove $path" } }
+        }
+    }
+
+    fn hosted(host: str, post: bool, path: str, body: Vec<u8>) -> Answer fails { bdd.Failed } {
+        let now: Running = running(run)
+        let url: str = "https://$host${https_port_in(now.said)?}$path"
+        try {
+            let pem: Vec<u8> = std.sys.Fs.read("${now.data}/hostnames/ca.pem")?
+            provide { TestRoots(pem), OnThisMachine } { fetch(url, post, "", "", body.clone())? }
+        } catch { _ => { fail bdd.Failed { msg: "request $url failed" } } }
+    }
+
     /// The operator's files: a CA and leaf of their own, made in another folder.
     fn start_with_certificate() fails { bdd.Failed } {
         let files: str = "$root/operator"
@@ -800,16 +886,11 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
     }
 
     fn stops() -> bool fails { bdd.Failed } {
-        let now: Running = running(run)
-        try {
-            std.sys.Process.kill(now.server, 15)?
-            for _ in 0..100 {
-                if !std.sys.Fs.exists("/proc/${now.server}/cmdline")? || std.sys.Fs.read("/proc/${now.server}/cmdline")?.is_empty() { return true }
-                std.sys.Clock.sleep(std.time.millis(100))
-            }
-            false
-        } catch { _ => { fail bdd.Failed { msg: "cannot stop the server" } } }
+        try { std.sys.Process.kill(running(run).server, 15)? } catch { _ => { fail bdd.Failed { msg: "cannot stop the server" } } }
+        process_ends(running(run).server)?
     }
+
+    fn ended() -> bool fails { bdd.Failed } { process_ends(running(run).server)? }
 
     fn restart() fails { bdd.Failed } {
         let now: Running = running(run)
@@ -962,7 +1043,7 @@ priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, ro
     try {
         std.sys.write_text("$root/limits.json", limits)?
         let cmd: std.sys.Command = std.sys.command(bin)
-        for a in ["serve", "--data", now.data.clone(), "--public", "127.0.0.1:0", "--control", "127.0.0.1:0", "--limits", "$root/limits.json"] { cmd.args.push(a.clone()) }
+        for a in ["serve", "--data", now.data.clone(), "--public", "127.0.0.1:0", "--control", "127.0.0.1:0", "--https", "127.0.0.1:0", "--limits", "$root/limits.json"] { cmd.args.push(a.clone()) }
         for a in now.args { cmd.args.push(a.clone()) }
         let (pid, said) = spawn(cmd, true)?
         now.server = pid

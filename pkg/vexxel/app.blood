@@ -1,25 +1,25 @@
-/// The `vexxel` command: `deploy`, `list` and `rollback`. `run` is what the in-process scenarios
+/// The `vexxel` command: `deploy`, `list`, `rollback` and `trust`. `run` is what the in-process scenarios
 /// call. Plain output is for people; `--json` prints one object with `"schema":1`, and a failure
 /// prints `"ok":false` with the problems. Exit codes are `bdd.exitcode`'s.
 namespace vexxel
 
 priv const VERSION: str = "vexxel 0.1.0"
 priv const DEFAULT_SERVER: str = "https://127.0.0.1:8081"
-priv const USAGE_TEXT: str = "usage: vexxel deploy FOLDER [--app NAME] [--native]\n       vexxel list\n       vexxel rollback APP\n\ndeploy    builds the Blood package in FOLDER and serves it under its package name\nlist      shows each app, what it serves now and what it served before\nrollback  serves an app's previous deployment again\n\n--app NAME    deploy under NAME instead of the package's name\n--native      send the package's source for the server to build (a server started\n              with --native)\n--server URL  the control door (default: VEXXEL_SERVER, else https://127.0.0.1:8081)\n--key-file FILE  holds the server's shared key (default: VEXXEL_KEY_FILE)\n--ca FILE     trust the certificate that signed the server's (default: VEXXEL_CA,\n              else the system's roots)\n--json        one JSON object for scripts and agents, on stdout\n--help, --version\n\n--json: {\"schema\":1,\"ok\":true,...} with app, id and previous (deploy, rollback) or\napps (list), plus warning and offered when the app's data needs telling; on failure \"ok\":false and problems with rule, message, fix and exit.\nExit codes: 0 done, 1 refused or the build failed, 75 try again, 80 a bad command\nline or folder, 81 unknown command, 82 blood or a Vexxel is missing, 100 internal.\n\nexample: vexxel deploy examples/hello --json\n         vexxel rollback hello"
+priv const USAGE_TEXT: str = "usage: vexxel deploy FOLDER [--app NAME] [--native]\n       vexxel list\n       vexxel rollback APP\n       vexxel trust\n\ndeploy    builds the Blood package in FOLDER and serves it under its package name\nlist      shows each app, what it serves now and what it served before\nrollback  serves an app's previous deployment again\ntrust     has this computer's browsers trust the server's https://APP.localhost\n          addresses, for you alone; it says what it added and how to undo it\n\n--app NAME    deploy under NAME instead of the package's name\n--native      send the package's source for the server to build (a server started\n              with --native)\n--server URL  the control door (default: VEXXEL_SERVER, else https://127.0.0.1:8081)\n--key-file FILE  holds the server's shared key (default: VEXXEL_KEY_FILE)\n--ca FILE     trust the certificate that signed the server's (default: VEXXEL_CA,\n              else the system's roots)\n--json        one JSON object for scripts and agents, on stdout\n--help, --version\n\n--json: {\"schema\":1,\"ok\":true,...} with app, id, previous and addresses (deploy,\nrollback), apps (list) or sha256, names and stores (trust), plus warning and offered when the app's data needs telling; on failure \"ok\":false and problems with rule, message, fix and exit.\nExit codes: 0 done, 1 refused or the build failed, 75 try again, 80 a bad command\nline or folder, 81 unknown command, 82 blood, a Vexxel or certutil is missing, 100 internal.\n\nexample: vexxel deploy examples/hello --json\n         vexxel rollback hello"
 
 priv struct Line { words: Vec<str>, app: str, server: str, key_file: str, ca: str, json: bool, native: bool }
 
 @derive(std.Json)
-priv struct MovedOut { schema: u64, ok: bool, app: str, id: str, previous: str }
+priv struct MovedOut { schema: u64, ok: bool, app: str, id: str, previous: str, addresses: Vec<str> }
 
 /// `MovedOut` when the server warned about the app's data.
 @derive(std.Json)
-priv struct WarnedOut { schema: u64, ok: bool, app: str, id: str, previous: str, warning: str, offered: str }
+priv struct WarnedOut { schema: u64, ok: bool, app: str, id: str, previous: str, addresses: Vec<str>, warning: str, offered: str }
 
 @derive(std.Json)
 priv struct AppsOut { schema: u64, ok: bool, apps: Vec<App> }
 
-pub fn run(args: [str]) -> u8 needs { Door, Builder, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn run(args: [str]) -> u8 needs { Door, Builder, TrustStore, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let json: bool = has(args, "--json")
     try {
         try {
@@ -48,7 +48,7 @@ priv fn has(args: [str], flag: str) -> bool {
     false
 }
 
-priv fn perform(args: [str]) needs { Door, Builder, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+priv fn perform(args: [str]) needs { Door, Builder, TrustStore, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     if has(args, "--help") || has(args, "-h") || (args.len() > 0 && args[0] == "help") {
         std.sys.Stdio.write_out("$USAGE_TEXT\n")?
         return
@@ -60,8 +60,8 @@ priv fn perform(args: [str]) needs { Door, Builder, std.sys.Env, std.sys.Fs, std
     let line: Line = parse(args)?
     if line.words.is_empty() { fail usage("args.missing", "no command") }
     let command: str = line.words[0].clone()
-    let operands: u64 = if command == "list" { 0 } else { 1 }
-    if command != "deploy" && command != "list" && command != "rollback" {
+    let operands: u64 = if command == "list" || command == "trust" { 0 } else { 1 }
+    if command != "deploy" && command != "list" && command != "rollback" && command != "trust" {
         fail refused("command.unknown", "unknown command: $command", "Run vexxel --help.", bdd.exitcode.UNKNOWN_COMMAND)
     }
     if line.words.len() < operands + 1 { fail usage("args.missing", "$command needs an argument") }
@@ -71,6 +71,8 @@ priv fn perform(args: [str]) needs { Door, Builder, std.sys.Env, std.sys.Fs, std
     let to: Target = target(line)?
     if command == "list" {
         show_apps(Door.apps(to)?, line.json)?
+    } else if command == "trust" {
+        trust(to, line.json)?
     } else if command == "rollback" {
         let app: str = line.words[1].clone()
         check_name(app)?
@@ -174,15 +176,19 @@ priv fn short(id: str) -> str {
 priv fn show_moved(moved: Moved, verb: str, before: str, json: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let warning: str = moved.warning.clone() ?? ""
     let offered: str = moved.offered.clone() ?? ""
+    let addresses: Vec<str> = moved.addresses.clone() ?? []
+    let no_address: str = moved.no_address.clone() ?? ""
     if json && !warning.is_empty() {
-        let out: WarnedOut = WarnedOut { schema: 1, ok: true, app: moved.app.clone(), id: moved.id.clone(), previous: moved.previous.clone(), warning, offered }
+        let out: WarnedOut = WarnedOut { schema: 1, ok: true, app: moved.app.clone(), id: moved.id.clone(), previous: moved.previous.clone(), addresses, warning, offered }
         std.sys.Stdio.write_out("${std.json.encode(out)}\n")?
     } else if json {
-        let out: MovedOut = MovedOut { schema: 1, ok: true, app: moved.app.clone(), id: moved.id.clone(), previous: moved.previous.clone() }
+        let out: MovedOut = MovedOut { schema: 1, ok: true, app: moved.app.clone(), id: moved.id.clone(), previous: moved.previous.clone(), addresses }
         std.sys.Stdio.write_out("${std.json.encode(out)}\n")?
     } else {
         let was: str = if moved.previous.is_empty() || moved.previous == moved.id { "" } else { " ($before ${short(moved.previous)})" }
         std.sys.Stdio.write_out("$verb ${moved.app} ${short(moved.id)}$was\n")?
+        for at in addresses { std.sys.Stdio.write_out("  $at\n")? }
+        if !no_address.is_empty() { std.sys.Stdio.write_out("  no hostname: $no_address\n")? }
         if !warning.is_empty() { std.sys.Stdio.write_out("warning: $warning\n")? }
         if !offered.is_empty() { std.sys.Stdio.write_out("a copy it can read, in the server's data folder: $offered\n")? }
     }

@@ -38,6 +38,8 @@ bash "$(dirname "$0")/build-guests.sh" "$guests"
 devour=$(bash "$(dirname "$0")/fetch-devour.sh" "${DEVOUR_DIR:-$bins/devour}")
 if command -v cygpath >/dev/null; then guests=$(cygpath -m "$guests"); fi
 export GUESTS_DIR=$guests DEVOUR_BIN=$devour
+# The scenarios of `vexxel trust` need certutil (libnss3-tools), on a store in a folder of their own.
+command -v certutil >/dev/null || { echo "no certutil: the scenarios tagged certutil are skipped"; skip+=(--skip-tag certutil); }
 # With NATIVE_DIR set the server takes native apps, so the rest run without it.
 native=${NATIVE_DIR:-}
 unset NATIVE_DIR

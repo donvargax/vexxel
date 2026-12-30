@@ -12,9 +12,10 @@ pub fn refused(rule: str, message: str, fix: str, exit: u8) -> Refused {
 
 /// What a deploy or a rollback did: `id` is current now, `previous` was before it. `warning` says
 /// what the code now served cannot read of the app's data, and `offered` is a copy it can, as a
-/// path in the server's data folder.
+/// path in the server's data folder. `addresses` are the app's hostnames, and `no_address` says why
+/// it has none; a server without hostnames sends neither.
 @derive(std.Json)
-pub struct Moved { pub app: str, pub id: str, pub previous: str, pub warning: Option<str>, pub offered: Option<str> }
+pub struct Moved { pub app: str, pub id: str, pub previous: str, pub warning: Option<str>, pub offered: Option<str>, pub addresses: Option<Vec<str>> = .None, pub no_address: Option<str> = .None }
 
 /// One deployed app. `history` is oldest first and ends with `current`.
 @derive(std.Json)
@@ -34,6 +35,14 @@ pub service Door {
     fn deploy(to: Target, app: str, artifact: Vec<u8>) -> Moved fails { Refused }
     fn rollback(to: Target, app: str) -> Moved fails { Refused }
     fn apps(to: Target) -> Apps fails { Refused }
+    /// What signs for the server's hostnames.
+    fn authority(_to: Target) -> Authority fails { Refused } { fail no_authority() }
+}
+
+/// Of a server that serves no hostnames, or is from before it could.
+pub fn no_authority() -> Refused {
+    refused("trust.nothing", "this server serves no hostnames over HTTPS, so there is nothing to trust",
+        "Start a server that does (vexxeld --https), or update it.", bdd.exitcode.FAILED)
 }
 
 /// The certificates of one file in place of the system's.
@@ -59,6 +68,13 @@ pub layer HttpDoor: Door needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.s
     fn apps(to: Target) -> Apps fails { Refused } {
         let body: str = send(to, http.ClientRequest.get("${to.server}/control/apps"))?
         try { std.json.decode<Apps>(body)? } catch { std.json.Bad { .. } => { fail not_vexxel(to.server) } }
+    }
+    fn authority(to: Target) -> Authority fails { Refused } {
+        let body: str = try { send(to, http.ClientRequest.get("${to.server}/control/authority"))? } catch {
+            // What a server that does not know the route answers is no message of its own.
+            Refused { rule, message, fix, exit } => { fail if rule == "server.reply-invalid" || rule == "trust.nothing" { no_authority() } else { refused(rule, message, fix, exit) } },
+        }
+        try { std.json.decode<Authority>(body)? } catch { std.json.Bad { .. } => { fail not_vexxel(to.server) } }
     }
 }
 

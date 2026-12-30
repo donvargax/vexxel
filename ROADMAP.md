@@ -62,8 +62,14 @@ is built, and its limits, are in the [README](README.md#what-works-today).
   should be judged. A few repeated samples do not establish a general noise floor to judge it by.
 - **A default for `--max-tries`.** Waiting `try` requests have no limit unless the operator gives
   one. A default may return after measuring what a waiting try costs and how many wait in practice.
-- **A hostname for each app.** Serve an app at the root of `NAME.<domain>`, alongside `/APP/`, so
-  root-relative links and browser calls work unchanged.
+- **Certificates from Let's Encrypt.** Apps have hostnames over HTTPS
+  ([README](README.md#apps-at-their-own-hostnames)), signed by an authority of the server's own that
+  each browser has to be told to trust. For a public domain, get certificates every browser accepts
+  already, and renew them.
+- **Renewal of the server's own certificates.** They last a year by default. After that the operator
+  makes new ones by hand.
+- **Plain HTTP that leads to HTTPS.** `/APP/` stays on plain HTTP and does not redirect to the app's
+  hostname. Whether it should, and when, is open.
 - **Restart an app that never gives its thread back.** The [checks](README.md#checks) can only report
   one as busy: nothing interrupts native code that loops or blocks its thread.
 - **Checks: measure the defaults.** The intervals, timeouts and counts are Kubernetes' or this

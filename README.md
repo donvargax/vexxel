@@ -48,8 +48,10 @@ The aim is one server where:
 - Request traces and counters, and a Wasm app's logs, go to an OTLP/HTTP collector, and a
   [dashboard](#the-dashboard) reads them from Devour. A native app's own log lines go to the server's
   standard error.
-- HTTPS for deploys and the dashboard, behind one shared key ([Sign in](#sign-in)). The apps' door
-  is plain HTTP.
+- HTTPS for deploys and the dashboard, behind one shared key ([Sign in](#sign-in)).
+- Each app has the root of its own hostname over HTTPS, `https://APP.localhost/`, and
+  `https://APP.DOMAIN/` with a domain of yours ([hostnames](#apps-at-their-own-hostnames)). It also
+  stays at `/APP/` over plain HTTP. A browser shows no warning once you have run `vexxel trust`.
 - A Wasm app can keep [its own data](#an-apps-data) in SQLite. A native app opens its own database.
 - Opt-in [liveness, readiness and startup checks](#checks) for each app. A stuck native app is
   restarted and an app that is not ready gets no traffic; a busy one is left alone.
@@ -82,7 +84,7 @@ The same technique, for plain Blood programs, is published as an experiment at [
 ## Next
 
 - CPU and memory requests per app.
-- A hostname for each app.
+- Certificates from Let's Encrypt for apps on a public domain.
 
 The full list is in the [roadmap](ROADMAP.md), including the waits that can hang a worker route,
 to be swept first after release.
@@ -216,6 +218,106 @@ For a folder, give its absolute path in place of `vexxel-data`, both here and wh
 server. This changes the owner of the files on your machine too, so afterwards you need `sudo` to
 read or remove them there. Use a folder that holds nothing else.
 
+## Apps at their own hostnames
+
+An app called `todo` is at `https://todo.localhost/` as well as at `/todo/` on the plain door. At its
+hostname the app has the whole address to itself, so root-relative links, redirects and calls like
+`fetch("/todos")` work unchanged. The server prints the address when it starts, and `vexxel deploy`
+prints the app's:
+
+```text
+vexxeld: apps at https://APP.localhost/
+```
+
+**Trust it once.** The server signs for these hostnames itself, so a browser warns until you have
+run this on the computer the browser is on, with the same key and `--ca` as the other
+[commands](#the-vexxel-command):
+
+```sh
+vexxel trust
+```
+
+It adds the server's authority to your own certificate stores, and says what it added, where, and the
+command that undoes it. Run it again and it changes nothing. Nothing else adds it: no deploy, no
+server start. You need to run it again when the server has a new authority: when you name another
+domain or stop naming one, on a new data folder, or when you [renew it](#limits) after a year.
+
+When the domain changes, the server says at start that it has a new authority and names the last one.
+Your stores keep trusting that one until you take it out, with the undo command that `vexxel trust`
+printed for it. On Linux that is, with the name the server gives:
+
+```sh
+certutil -D -d sql:$HOME/.pki/nssdb -n "Vexxel apps 0123456789ABCDEF"
+```
+
+| System | Where it goes | What it runs |
+| --- | --- | --- |
+| Linux | The store Chrome and Chromium read, `~/.pki/nssdb`, made if there is none, and each Firefox profile. `curl` and other programs do not read these: give them `DATA/hostnames/ca.pem`. | `certutil`, from `libnss3-tools` (Debian, Ubuntu) or `nss-tools` (Fedora) |
+| macOS | Your login keychain. Untried. | `security` |
+| Windows | Your own trusted root certificates. Untried. | `certutil` |
+
+Tried: Chrome for Testing 159 on Linux, with a store of its own. Firefox, Safari, Edge, and every
+browser on macOS and Windows are untried.
+
+**What you trust.** The authority's certificate says, in an extension clients must obey, that it is
+good for names under `localhost` and your `--domain` only, and for no IP address. Someone who copies
+its key out of a backup can pass for your apps, and for anything else you run under `localhost`, but
+not for another site. OpenSSL, `curl`, Chrome and Blood refused certificates we signed with such a key for
+other names and addresses.
+
+**The port** is 443. When that is taken, not permitted, or given to `--public` or `--control`, the
+server uses 8443, then any free port, says so and prints the address with the port in it. When no port can be had, or the authority cannot
+be read or made, the server says so and runs without hostnames. None of this stops the server or
+refuses a deploy.
+
+| Option | What it does |
+| --- | --- |
+| `--https HOST:PORT` | Where to listen: by default port 443 on the host of `--public`. `--https off` serves no hostnames. |
+| `--https-fallback PORT` | The second port to try, 8443 by default. |
+| `--domain DOMAIN` | Serves `https://APP.DOMAIN/` too. Use a domain of your own and point `*.DOMAIN` at the server. |
+| `--certificate-days N` | How long a new authority lasts, and the certificates it signs: 365 by default. Apple's systems refuse more than 825. |
+
+- An app whose name has 64 characters or ends in `-` cannot have a hostname. It deploys, the deploy
+  says so, and it is at `/APP/`.
+- Browsers take every name under `localhost` to be their own computer. Other programs may not: with
+  `curl` it works, or use `--resolve`. From another computer use `--domain`.
+- An app with a database, and a waiting request, behave as they do at `/APP/`: both doors share the
+  app's limits and its [checks](#checks). An app that is not ready answers 503 at its hostname too.
+- A deploy of a new name closes idle browser connections to the hostnames, which reconnect. Requests
+  under way finish.
+
+**A data folder from an earlier version** has an authority in `DATA/tls`, for the control door, with
+no such restriction. It stays as it is, and signs nothing new: its private key was never stored. The
+hostnames get their own authority in `DATA/hostnames`, and `vexxel trust` only ever installs that one.
+If you once imported `DATA/tls/ca.pem` in a browser to read the dashboard, that is still there.
+
+### In Docker
+
+Publish port 443 as well, on your own machine only. In the quick start's shell, with the first
+container removed:
+
+```sh
+docker rm -f vexxel
+docker run -d --name vexxel -p 127.0.0.1:$port:8080 -p 127.0.0.1:$control:8081 -p 127.0.0.1:443:443 \
+    -v vexxel-data:/data $image
+```
+
+If your machine's port 443 is taken, Docker refuses to start the container. Choose another port and
+give the server the same one, so that the address it prints is right:
+
+```sh
+docker run -d --name vexxel -p 127.0.0.1:$port:8080 -p 127.0.0.1:$control:8081 -p 127.0.0.1:9443:9443 \
+    -v vexxel-data:/data $image --https 0.0.0.0:9443
+```
+
+Without such a `-p` the hostnames cannot be reached from outside the container, and everything else works. Run
+`vexxel trust` on your machine and not in the container, with the key and `ca.pem` the quick start
+copied out:
+
+```sh
+vexxel trust --server https://127.0.0.1:$control --key-file "$keep/key" --ca "$keep/ca.pem"
+```
+
 ## Sign in
 
 Everything but the hosted apps needs one shared key. The server makes it at first start, keeps it
@@ -270,8 +372,12 @@ This is an internal build, and much of what the platform is meant to be is not t
   talks to it before the key is checked. Blood itself is pre-alpha.
 - **A self-made certificate protects only a client that checks it** (by `ca.pem` or the
   fingerprint): one that does not can be fooled by someone who alters the traffic.
-- **No certificate renewal**, and no Let's Encrypt yet. A made certificate lasts a year.
-- Sign-in for a hosted app's own users is that app's business; the apps' door is open and plain HTTP.
+- **No certificate renewal**, and no Let's Encrypt yet. A made certificate lasts a year. To renew the
+  hostnames' authority, remove `DATA/hostnames`, restart and run `vexxel trust` again.
+- **A native app can read the hostnames' authority's key**, as it runs in the server's process. What
+  the key can sign is [restricted](#apps-at-their-own-hostnames).
+- Sign-in for a hosted app's own users is that app's business; the apps' doors are open, and the one
+  with the `/APP/` paths is plain HTTP.
 - The quick start publishes both ports to your own machine only. Other containers on the same
   Docker network can reach them too.
 - The server and Devour run in the container as user and group 10001, not root. Hosted apps run
@@ -292,7 +398,8 @@ This is an internal build, and much of what the platform is meant to be is not t
 ## The vexxel command
 
 `vexxel` deploys a folder holding a Blood app to a running Vexxel, lists what is deployed and rolls
-an app back. The folder is a Blood package with a `name` and an `entry`. `vexxel` builds it to Wasm
+an app back. `vexxel trust` has your browsers trust [the apps' hostnames](#apps-at-their-own-hostnames).
+The folder is a Blood package with a `name` and an `entry`. `vexxel` builds it to Wasm
 with the `blood` on your `PATH` (which needs LLVM's `wasm-ld` to link Wasm), and the app takes the
 package's name unless you pass `--app`. It talks to the server's control door: `--server`, or
 `VEXXEL_SERVER`, or `https://127.0.0.1:8081`, with the key from `--key-file` or `VEXXEL_KEY_FILE`,
@@ -345,11 +452,11 @@ above, where `hello` answers `hi` again and `$second` still holds the other vers
 
 ```sh
 ./vexxel deploy "$second" --json
-# {"schema":1,"ok":true,"app":"hello","id":"<yo-id>","previous":"<hi-id>"}
+# {"schema":1,"ok":true,"app":"hello","id":"<yo-id>","previous":"<hi-id>","addresses":["https://hello.localhost/"]}
 ./vexxel list --json
 # {"schema":1,"ok":true,"apps":[{"app":"hello","current":"<yo-id>","history":["<hi-id>","<yo-id>"]}]}
 ./vexxel rollback hello --json
-# {"schema":1,"ok":true,"app":"hello","id":"<hi-id>","previous":"<yo-id>"}
+# {"schema":1,"ok":true,"app":"hello","id":"<hi-id>","previous":"<yo-id>","addresses":["https://hello.localhost/"]}
 ./vexxel rollback ghost --json    # no such app: exit code 1
 # {"schema":1,"ok":false,"problems":[{"rule":"app.unknown","message":"no app named ghost","fix":"Run vexxel list to see what is deployed.","exit":1}]}
 ```
@@ -361,7 +468,7 @@ above, where `hello` answers `hi` again and `$second` still holds the other vers
 | 75 | The server cannot be reached or is busy: try again. |
 | 80 | A bad command line or folder. |
 | 81 | Unknown command. |
-| 82 | `blood` is missing, the address is not a Vexxel control door, or its certificate is not trusted (`server.certificate`). |
+| 82 | `blood` or `certutil` is missing, the address is not a Vexxel control door, or its certificate is not trusted (`server.certificate`). |
 | 100 | An internal error. |
 
 ## Set up
@@ -404,12 +511,14 @@ control -X POST https://127.0.0.1:8081/control/apps/hello/rollback   # refused: 
 That last request is refused with `rollback.nothing`: after one deployment there is no earlier
 version to go back to. [The command's example](#try-it) deploys two versions and rolls back.
 
-`vexxeld --help` lists the options. It has two doors, each on its own address:
+`vexxeld --help` lists the options. It has three doors, each on its own address:
 
 - **Public** (`127.0.0.1:8080`): a request for `/APP` or `/APP/PATH` runs the app. The reply carries
   `x-deployment`, the id of what served it. It is 500 when the app exits with an error, 503 when
   the server stops it (instructions, a fault) or its [checks](#checks) say it is not ready, 429 when the app is over its limits and 404 when
   no app has the name.
+- **Hostnames** (`127.0.0.1:443`, HTTPS): `https://APP.localhost/PATH` runs the app as `/APP/PATH` does
+  ([more](#apps-at-their-own-hostnames)).
 - **Control** (`127.0.0.1:8081`, HTTPS): deploy (the module is the request's body), roll back,
   list, `GET /metrics`, [the dashboard](#the-dashboard) at `/`, `/apps/APP`, `/logs` and `/traces`,
   and its numbers at `/api/apps`. Everything but the sign-in form needs the [shared key](#sign-in).
@@ -423,9 +532,8 @@ audit log even when the app has never been deployed. Invalid names have no app f
 **Which apps work under `/APP/`.** Use `/APP/` for APIs, relative links and apps configured for that
 prefix. Keep the trailing slash: `/APP` reaches the app too, with no redirect, and a browser then
 resolves relative links from the site's root. Root-relative assets, redirects and browser calls
-like `fetch("/todos")` leave the prefix. A reverse proxy can give one app its own hostname and
-prepend `/APP` on the way in. This works today but needs a rule per app. Rewriting HTML would miss
-JavaScript calls and redirects.
+like `fetch("/todos")` leave the prefix. They work at the app's
+[own hostname](#apps-at-their-own-hostnames).
 
 ### What a hosted app can do
 
@@ -545,9 +653,9 @@ was written after the copy is then gone, so keep the file you replace.
 
 Nothing limits the size of a database, and the work SQLite does is not counted in `fuel`.
 
-Public requests, deploys and `/control/more/` operations use the largest body Blood's HTTP
+Requests to an app, deploys and `/control/more/` operations use the largest body Blood's HTTP
 server can address, a little under 4 GiB. Other control routes, including rollback and login,
-accept at most 4,096 bytes of body. Both doors buffer the body before checking the key, so
+accept at most 4,096 bytes of body. Every door buffers the body before checking the key, so
 anyone who reaches an upload route can make the server use that much memory. There is no deadline either
 for a whole request to arrive or for a reply to leave, so a connection that says nothing stays
 open. A door holds at most 10,000 connections and gives a TLS handshake 10 s. A request head is
@@ -935,9 +1043,9 @@ Both are MIT licensed, Copyright (c) 2026 Anomaly.
 
 - [TodoBackend](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46/bench/everyday/todobackend).
   The unchanged app answered all eight API calls (list, create, read, update and delete) under
-  `/APP/todos`. Its JSON links still pointed at `http://127.0.0.1:3000`. Its page loads, but its
-  script asks for `/todos` without the app's name, so we expect it not to work. The page was not
-  tried in a browser this time.
+  `/APP/todos`. Under `/APP/` its page loads, but its script asks for `/todos` and gets 404. At
+  `https://todo.localhost/` the page works in Chrome: it lists the to-dos and adds one. Its JSON links
+  still point at `http://127.0.0.1:3000`, which is written into the app.
 - `examples/todobackend` is our adaptation of its paths and addresses. With `base-url.txt` set as
   [its notes](examples/todobackend/CHANGES.md) say, it answered the same eight calls, its JSON links
   carried that address, and the page and the HTML list answered 200. The page was not tried in a
@@ -953,7 +1061,7 @@ Both are MIT licensed, Copyright (c) 2026 Anomaly.
 | Folder | What it is |
 | --- | --- |
 | `pkg/` | One folder per package. `workspace.blood` takes them all. |
-| `pkg/vexxeld/` | The server: its two doors, sign-in, dashboard, telemetry, counters and scenarios. |
+| `pkg/vexxeld/` | The server: its three doors, sign-in, dashboard, telemetry, counters and scenarios. |
 | `pkg/vexxeldgen/` | Writes the scenario tests of `vexxeld`. |
 | `pkg/apps/` | Deployments, rollback, each app's limits and data, and the runner that executes a module. |
 | `pkg/wasm/` | The Wasm interpreter. |
@@ -1020,7 +1128,7 @@ both on the Blood version `workspace.blood` pins:
 | Pull request | Linux: type check, lint, audit, scenario tests' freshness, and the fake tests tagged `smoke` or reaching a changed `.blood` file. |
 | Push to `main`, `ci` | Linux: the same checks and every fake test, less what a pull request's run already passed on the same tree. |
 | Push to `main`, and a pull request changing `ci.yml`, `.github/scripts` or `.github/actions`, `cd` on Linux | Type check and scenario tests' freshness, then every program built and every test, in process and against the programs. That includes the tests tagged `native-compiler`, the server's native scenarios and the live way's, against the image's patched compiler, which the job builds or takes from the cache. |
-| The same, `cd` on macOS and Windows | Type check (of the server's packages too) and scenario tests' freshness. Then the `vexxel` command is built and [run on what needs no server](.github/scripts/cli-test.sh), and its package's tests run except those tagged `binary`: the in-process deploy scenarios, the fake control door, the warnings and the builder. Tests tagged `linux` are skipped, and on Windows `posix` too. The server is not built. No test of `pkg/apps` or `pkg/vexxeld`, the Linux server's packages, runs, in-process ones included; `pkg/wasm` and `pkg/packed` have no test files. |
+| The same, `cd` on macOS and Windows | Type check (of the server's packages too) and scenario tests' freshness. Then the `vexxel` command is built and [run on what needs no server](.github/scripts/cli-test.sh), and its package's tests run except those tagged `binary`: the in-process deploy and trust scenarios, the fake control door, the warnings and the builder. Tests tagged `linux` are skipped, and on Windows `posix` too. The server is not built. No test of `pkg/apps` or `pkg/vexxeld`, the Linux server's packages, runs, in-process ones included; `pkg/wasm` and `pkg/packed` have no test files. |
 | Push to `main`, `release`, after every other job passed | Linux: publishes the image the `image` job tested, tags the commit and writes the release ([Releases](#releases)). |
 
 A fake test starts no process. The pull request's `ci` job selects only fake tests. Its separate

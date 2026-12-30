@@ -6,7 +6,7 @@
 /// `.github/scripts/fetch-devour.sh` in `DEVOUR_BIN`.
 namespace vexxeld
 
-priv const USAGE: str = "usage: vexxeld serve --data DIR [options]\n       vexxeld key --data DIR\n\n  --data DIR           where apps, their storage, the key and the certificate are kept\n  --public HOST:PORT   the apps' door (127.0.0.1:8080)\n  --control HOST:PORT  deploys and the dashboard, HTTPS with the key (127.0.0.1:8081)\n  --host NAME          the name or address the made certificate is for (the --control\n                       address, or 127.0.0.1 when that is 0.0.0.0)\n  --tls-cert FILE      your certificate chain, PEM, in place of the made one\n  --tls-key FILE       its private key, PEM and not encrypted\n  --devour URL         send logs, traces and counters to the OTLP/HTTP collector there\n  --devour-api URL     where `devour web` answers, for the dashboard's numbers\n  --limits FILE        JSON with each app's limits and checks\n  --max-tries N        the most `try` requests taken at once, those waiting included;\n                       0 takes none (no limit when not given)\n  --native DIR         take native apps too, built with the compiler native/build.sh\n                       put in DIR; DIR and --data must be absolute\n\nkey writes a new shared key to DIR/key; the old one stops working at once. The key is\nnever printed: read it from that file.\n\nHOST is an IPv4 address. Port 0 takes a free one.\nExit codes: 0 done, 1 could not serve or write, 80 a bad command line.\n\nexample: vexxeld serve --data ./data --devour http://127.0.0.1:4318"
+priv const USAGE: str = "usage: vexxeld serve --data DIR [options]\n       vexxeld key --data DIR\n\n  --data DIR           where apps, their storage, the key and the certificate are kept\n  --public HOST:PORT   the apps' plain HTTP door, each under /APP/ (127.0.0.1:8080)\n  --https HOST:PORT    each app at the root of its own hostname, https://APP.localhost\n                       (--public's address, port 443); off serves no hostnames\n  --https-fallback PORT  tried when that port cannot be had, before any free one\n                       (8443)\n  --domain NAME        serve https://APP.NAME too\n  --certificate-days N  how long the hostnames' certificates are good for, from the\n                       day their authority is made (365)\n  --control HOST:PORT  deploys and the dashboard, HTTPS with the key (127.0.0.1:8081)\n  --host NAME          the name or address the made certificate is for (the --control\n                       address, or 127.0.0.1 when that is 0.0.0.0)\n  --tls-cert FILE      your certificate chain, PEM, in place of the made one\n  --tls-key FILE       its private key, PEM and not encrypted\n  --devour URL         send logs, traces and counters to the OTLP/HTTP collector there\n  --devour-api URL     where `devour web` answers, for the dashboard's numbers\n  --limits FILE        JSON with each app's limits and checks\n  --max-tries N        the most `try` requests taken at once, those waiting included;\n                       0 takes none (no limit when not given)\n  --native DIR         take native apps too, built with the compiler native/build.sh\n                       put in DIR; DIR and --data must be absolute\n\nkey writes a new shared key to DIR/key; the old one stops working at once. The key is\nnever printed: read it from that file.\n\nHOST is an IPv4 address. Port 0 takes a free one.\nExit codes: 0 done, 1 could not serve or write, 80 a bad command line.\n\nexample: vexxeld serve --data ./data --devour http://127.0.0.1:4318"
 
 @derive(Copy)
 pub struct Address { pub host: u32, pub port: u16 }
@@ -24,6 +24,15 @@ pub struct Options {
     pub tls_key: str,
     /// `--max-tries`; `.None` when not given.
     pub max_tries: Option<u64>,
+    /// The hostnames' door; `https` is false for `--https off`.
+    pub https: bool = true,
+    pub https_at: Address = Address { host: http.LOOPBACK, port: 443 },
+    /// Tried when `https_at` cannot be had, before any free port.
+    pub https_fallback: u64 = 8443,
+    /// Served beside `localhost`; empty for none.
+    pub domain: str = "",
+    /// How long the hostnames' authority and certificates are good for.
+    pub certificate_days: u64 = 365,
 }
 
 priv struct Bad { why: str }
@@ -57,6 +66,16 @@ priv fn whole_number(flag: str, text: str) -> u64 fails { Bad } {
     }
 }
 
+/// A domain for hostnames, in lower case. An address has no names under it.
+priv fn domain_name(text: str) -> str fails { Bad } {
+    try {
+        match tls.ServerName.parse(text)? {
+            .Dns(name) => name.clone(),
+            _ => { fail Bad { why: "--domain needs a name: $text" } },
+        }
+    } catch { _ => { fail Bad { why: "--domain needs a name: $text" } } }
+}
+
 priv fn options(args: Vec<str>) -> Options fails { Bad } {
     if args.is_empty() || args[0] != "serve" { fail Bad { why: "the command is serve" } }
     let o: Options = Options {
@@ -72,6 +91,7 @@ priv fn options(args: Vec<str>) -> Options fails { Bad } {
         tls_key: "",
         max_tries: .None,
     }
+    let https_given: bool = false
     let at: u64 = 1
     while at < args.len() {
         let flag: str = args[at].clone()
@@ -97,6 +117,17 @@ priv fn options(args: Vec<str>) -> Options fails { Bad } {
             o.tls_cert = value
         } else if flag == "--tls-key" {
             o.tls_key = value
+        } else if flag == "--https" {
+            o.https = value != "off"
+            if o.https { o.https_at = address(value)? }
+            https_given = true
+        } else if flag == "--https-fallback" {
+            o.https_fallback = whole_number(flag, value)?
+            if o.https_fallback > 65535 { fail Bad { why: "$flag needs a port: $value" } }
+        } else if flag == "--domain" {
+            o.domain = domain_name(value)?
+        } else if flag == "--certificate-days" {
+            o.certificate_days = whole_number(flag, value)?
         } else if flag == "--max-tries" {
             o.max_tries = .Some(whole_number(flag, value)?)
         } else {
@@ -104,6 +135,8 @@ priv fn options(args: Vec<str>) -> Options fails { Bad } {
         }
         at += 2
     }
+    // Whoever reaches the apps by path reaches them by name.
+    if !https_given { o.https_at.host = o.public_at.host }
     checked(move o)?
 }
 
@@ -179,7 +212,7 @@ priv fn serve_control(move server: http.BoundServer, move secured: tls.TlsServer
 /// them gets a worker for each. More tries than that wait, however many unless `--max-tries` is
 /// given: the pool has no value for "none" (0 refuses every request), so it is given the largest
 /// there is.
-priv fn run_control(o: Options, site: Site, ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>>, stop: std.sync.WaitFlag) needs { Source, apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+priv fn run_control(o: Options, site: Site, ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>>, stop: std.sync.WaitFlag) needs { Hostnames, Source, apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     try {
         let tries: u64 = Source.tries_at_once()
         // Made before the door is bound; with no tries to take it is never run.
@@ -241,7 +274,7 @@ priv fn listen(o: Options, control_port: u64, stop: std.sync.WaitFlag) needs { h
 }
 
 /// The public door with its lanes and the helpers that make apps' file syncs.
-priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.WaitFlag) needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Watch, Stats, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.WaitFlag, https: HttpsDoor) needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Watch, Stats, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     for lane in 0u64..apps.LANES {
         if !apps.NativeHost.open_lane(lane) { fail std.sys.io(std.sys.IoKind.Invalid, "a serving thread") }
     }
@@ -251,6 +284,16 @@ priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.Wai
     let stop_looking = std.sync.WaitFlag.new()
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Public(site.clone()) } {
         scope {
+            // First, as each lane and helper keeps a thread: one begun after them waits over a
+            // second for its own.
+            let named = fork { provide { Hosted(site.clone(), o.domain.clone()), Lanes(all) } { run_doors(https) } }
+            let shut = fork {
+                while !stop.wait_timeout(100000000) {}
+                shut_https(https)
+            }
+            defer std.tasks.Task.cancel(move shut)
+            // Also when the public door cannot open: that task ends only on this.
+            defer stop.notify_all()
             let first = fork { lane_loop(site.clone(), all, 0) }
             defer std.tasks.Task.join(move first)
             let second = fork { lane_loop(site.clone(), all, 1) }
@@ -276,12 +319,17 @@ priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.Wai
                 for lane in 0u64..apps.LANES { apps.NativeHost.wake(lane) }
                 apps.NativeHost.shutdown()
             }
+            // Before the lanes are closed: they answer what the hostnames have under way.
+            defer {
+                shut_https(https)
+                std.tasks.Task.join(move named)
+            }
             provide { Lanes(all) } { listen(o, control_port, stop)? }
         }
     }
 }
 
-priv fn serve(o: Options, site: Site) needs { apps.NativeHost, Source, apps.Runner, apps.Gate, apps.Meter, Watch, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+priv fn serve(o: Options, site: Site) needs { Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Runner, apps.Gate, apps.Meter, Watch, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     std.sys.Fs.make_dir_all("${site.data}/apps")?
     first_key(site.data)?
     // Before either door is open: no request is the first to read an app. One that cannot be read
@@ -291,8 +339,11 @@ priv fn serve(o: Options, site: Site) needs { apps.NativeHost, Source, apps.Runn
     let ready = std.sync.WaitFlag.new()
     let port = std.sync.Shared.new_mutex<u64>(0)
     defer std.sync.Shared.release_mutex(move port)
+    // Before the control door too, as a deploy opens its app's hostname.
+    let https: HttpsDoor = open_https(o, site.data)
+    defer released_https(move https)
     // A deploy or a rollback that opens an app again wakes the lanes holding requests for it.
-    provide { WokenGates } {
+    provide { WokenGates, HttpsHostnames(https.all, https.coming, o.domain.clone()) } {
         scope {
             let control = fork { run_control(o.clone(), site.clone(), ready, port, stop) }
             defer std.tasks.Task.join(move control)
@@ -300,13 +351,13 @@ priv fn serve(o: Options, site: Site) needs { apps.NativeHost, Source, apps.Runn
             while !ready.wait_timeout(100000000) {}
             let control_port: u64 = std.sync.Shared.with_mutex<u64, u64>(port, |mut p: u64| -> u64 { p })
             if control_port == 0 { fail std.sys.io(std.sys.IoKind.Invalid, "the control address") }
-            run_public(o, site, control_port, stop)?
+            run_public(o, site, control_port, stop, https)?
         }
     }
 }
 
 /// The dashboard's numbers, from `--devour-api` when one is given.
-priv fn read_and_serve(o: Options, site: Site) needs { apps.NativeHost, Source, apps.Runner, apps.Gate, apps.Meter, Watch, Stats, std.Log, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+priv fn read_and_serve(o: Options, site: Site) needs { Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Runner, apps.Gate, apps.Meter, Watch, Stats, std.Log, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     if o.devour_api.is_empty() {
         provide { NoReadings } { serve(o, site)? }
     } else {
@@ -315,7 +366,7 @@ priv fn read_and_serve(o: Options, site: Site) needs { apps.NativeHost, Source, 
 }
 
 /// With `--native`, apps may be native too.
-priv fn run_apps(o: Options, site: Site) needs { apps.NativeHost, Source, apps.Meter, apps.Gate, Watch, Stats, std.Log, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+priv fn run_apps(o: Options, site: Site) needs { Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Meter, apps.Gate, Watch, Stats, std.Log, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     if o.native.is_empty() {
         provide { apps.WasmRunner } { read_and_serve(o, site)? }
         return
@@ -333,7 +384,7 @@ priv fn run_apps(o: Options, site: Site) needs { apps.NativeHost, Source, apps.M
 }
 
 /// With a collector, `std.Log` goes into a ring that a forked task sends to it every 200 ms.
-priv fn observe(o: Options, site: Site) needs { apps.NativeHost, Source, apps.Meter, apps.Gate, Watch, Stats, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+priv fn observe(o: Options, site: Site) needs { Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Meter, apps.Gate, Watch, Stats, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     if o.devour.is_empty() {
         provide { std.Log.Null } {
             run_apps(o, site)?
@@ -383,7 +434,7 @@ priv fn replace_key(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Random, std.s
     }
 }
 
-pub fn start(args: Vec<str>) -> u8 needs { apps.NativeHost, Source, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } {
+pub fn start(args: Vec<str>) -> u8 needs { Hostnames, apps.Descriptors, apps.NativeHost, Source, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         std.sys.Stdio.eprintln(USAGE)
         return 0
@@ -432,6 +483,7 @@ pub fn main() -> u8 {
         http.DnsLookup,
         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
         NoSource,
+        NoHostnames,
         apps.Native,
-    } { provide { apps.LoadedHost } { start(args) } } }
+    } { provide { apps.LoadedHost, apps.LinuxDescriptors } { start(args) } } }
 }

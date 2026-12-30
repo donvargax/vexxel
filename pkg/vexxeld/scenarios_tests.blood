@@ -2097,6 +2097,875 @@ test "ID-DATA-07 A shape the database cannot take deploys nothing [binary]" {
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
+fn sc_id_host_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:5: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:6: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:7: the reply names the hostname of \"web\""
+    reply_names("web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:8: the hostname of \"web\" answers \"/ana\" with 200 \"hi ana\""
+    hostname_answers("web", "/ana", 200, "hi ana")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:9: the hostname of \"web\" answers \"/\" with 200 \"hi\""
+    hostname_answers("web", "/", 200, "hi")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:10: \"/web/ana\" answers 200 with \"hi ana\""
+    answers("/web/ana", 200, "hi ana")?
+}
+
+@tag("id-host-01", "smoke", "in-process")
+test "ID-HOST-01 An app answers at its hostname and still under its path [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, Watches, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_host_01(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-host-01", "smoke", "binary")
+test "ID-HOST-01 An app answers at its hostname and still under its path [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_01(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_02(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:14: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:15: \"hello\" is deployed to \"alpha\""
+    deployed_to("hello", "alpha")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:16: \"hog\" is deployed to \"beta\""
+    deployed_to("hog", "beta")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:17: the hostname of \"alpha\" answers \"/ana\" with 200 \"hi ana\""
+    hostname_answers("alpha", "/ana", 200, "hi ana")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:18: the hostname of \"beta\" answers \"/\" with 200 \"hog here\""
+    hostname_answers("beta", "/", 200, "hog here")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:19: nothing is served at the hostname of \"gamma\""
+    nothing_served("gamma")?
+}
+
+@tag("id-host-02", "smoke", "in-process")
+test "ID-HOST-02 Two apps answer at their own hostnames and an unknown name is not served [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, Watches, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_host_02(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-host-02", "smoke", "binary")
+test "ID-HOST-02 Two apps answer at their own hostnames and an unknown name is not served [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_02(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_03(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:23: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:24: a native app that says \"one\" is deployed to \"todo\""
+    native_deployed("one", "todo")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:25: \"/todo/todos\" answers 200 with \"one todos\""
+    answers("/todo/todos", 200, "one todos")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:26: \"/todos\" answers 404 with \"app.unknown\""
+    answers("/todos", 404, "app.unknown")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:27: the hostname of \"todo\" answers \"/todos\" with 200 \"one todos\""
+    hostname_answers("todo", "/todos", 200, "one todos")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:28: the hostname of \"todo\" answers \"/todo/x\" with 200 \"one todo/x\""
+    hostname_answers("todo", "/todo/x", 200, "one todo/x")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:29: the hostname of \"todo\" sends back a body of 3000000 bytes"
+    hostname_sends_back("todo", 3000000)?
+}
+
+@tag("id-host-03", "smoke", "only-in-process", "in-process")
+test "ID-HOST-03 A root-relative call reaches the app at its hostname, even one that begins with its name [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, Watches, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_host_03(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_04(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:33: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:34: a native app that says \"one\" is deployed to \"todo\""
+    native_deployed("one", "todo")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:35: \"/todo/todos\" answers 200 with \"one todos\""
+    answers("/todo/todos", 200, "one todos")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:36: \"/todos\" answers 404 with \"app.unknown\""
+    answers("/todos", 404, "app.unknown")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:37: the hostname of \"todo\" answers \"/todos\" with 200 \"one todos\""
+    hostname_answers("todo", "/todos", 200, "one todos")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:38: the hostname of \"todo\" answers \"/todo\" with 200 \"one todo\""
+    hostname_answers("todo", "/todo", 200, "one todo")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:39: the hostname of \"todo\" sends back a body of 3000000 bytes"
+    hostname_sends_back("todo", 3000000)?
+}
+
+@tag("id-host-04", "only-binary", "linux", "native-compiler", "binary")
+test "ID-HOST-04 A built native app answers root-relative calls at its hostname [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_04(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_05_r1(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:43: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:44: \"hello\" is deployed to \"web-\""
+    deployed_to("hello", "web-")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:45: the reply says \"web-\" has no hostname"
+    reply_names_none("web-")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:46: \"/web-/ana\" answers 200 with \"hi ana\""
+    answers("/web-/ana", 200, "hi ana")?
+}
+
+@tag("id-host-05", "id-host-05-r1", "in-process")
+test "ID-HOST-05-r1 A name that cannot be a hostname is deployed and served under its path [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, Watches, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_host_05_r1(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-host-05", "id-host-05-r1", "binary")
+test "ID-HOST-05-r1 A name that cannot be a hostname is deployed and served under its path [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_05_r1(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_05_r2(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:43: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:44: \"hello\" is deployed to \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""
+    deployed_to("hello", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:45: the reply says \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" has no hostname"
+    reply_names_none("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:46: \"/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ana\" answers 200 with \"hi ana\""
+    answers("/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ana", 200, "hi ana")?
+}
+
+@tag("id-host-05", "id-host-05-r2", "in-process")
+test "ID-HOST-05-r2 A name that cannot be a hostname is deployed and served under its path [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, Watches, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_host_05_r2(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-host-05", "id-host-05-r2", "binary")
+test "ID-HOST-05-r2 A name that cannot be a hostname is deployed and served under its path [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_05_r2(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_06(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:55: a running server for the domain \"apps.test\""
+    a_server_for("apps.test")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:56: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:57: \"https://web.apps.test/ana\" answers over HTTPS with 200 \"hi ana\""
+    https_answers("https://web.apps.test/ana", 200, "hi ana")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:58: \"https://web.localhost/ana\" answers over HTTPS with 200 \"hi ana\""
+    https_answers("https://web.localhost/ana", 200, "hi ana")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:59: the authority names \"localhost, apps.test\""
+    authority_names("localhost, apps.test")?
+}
+
+@tag("id-host-06", "only-binary", "binary")
+test "ID-HOST-06 A configured domain is served beside localhost [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_06(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_07(mut bdd_at: str) needs { Driver, std.sys.Net } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:63: a running server whose HTTPS port is taken"
+    a_server_without_its_port()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:64: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:65: the hostnames are at another port, which the server printed"
+    at_another_port()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:66: the hostname of \"web\" answers \"/ana\" with 200 \"hi ana\""
+    hostname_answers("web", "/ana", 200, "hi ana")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:67: \"/web/ana\" answers 200 with \"hi ana\""
+    answers("/web/ana", 200, "hi ana")?
+}
+
+@tag("id-host-07", "only-binary", "binary")
+test "ID-HOST-07 A taken HTTPS port moves the hostnames to another one [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_07(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_08(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:71: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:72: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:73: the server is restarted with the same authority"
+    same_authority()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:74: the hostname of \"web\" answers \"/ana\" with 200 \"hi ana\""
+    hostname_answers("web", "/ana", 200, "hi ana")?
+}
+
+@tag("id-host-08", "only-binary", "binary")
+test "ID-HOST-08 The authority outlives a restart [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_08(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_09(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:78: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:79: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:80: the server is restarted on the data folder an earlier version left"
+    restarted_from_before()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:81: the control door serves the certificate it had"
+    control_unchanged()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:82: the hostnames have an authority of their own"
+    separate_authority()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:83: the hostname of \"web\" answers \"/ana\" with 200 \"hi ana\""
+    hostname_answers("web", "/ana", 200, "hi ana")?
+}
+
+@tag("id-host-09", "only-binary", "binary")
+test "ID-HOST-09 A data folder from before hostnames keeps its certificate and gets a separate authority [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_09(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_10_r1(mut bdd_at: str) needs { Driver, std.sys.Net } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:87: a running server whose control door is at the port HTTPS would take"
+    a_door_at_the_https_port("control")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:88: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:89: the control door is at that port"
+    door_is_there("control")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:90: \"/web/ana\" answers 200 with \"hi ana\""
+    answers("/web/ana", 200, "hi ana")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:91: the hostnames are at another port, which the server printed"
+    at_another_port()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:92: the hostname of \"web\" answers \"/ana\" with 200 \"hi ana\""
+    hostname_answers("web", "/ana", 200, "hi ana")?
+}
+
+@tag("id-host-10", "only-binary", "id-host-10-r1", "binary")
+test "ID-HOST-10-r1 The hostnames leave the ports of the other doors to them [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_10_r1(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_10_r2(mut bdd_at: str) needs { Driver, std.sys.Net } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:87: a running server whose public door is at the port HTTPS would take"
+    a_door_at_the_https_port("public")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:88: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:89: the public door is at that port"
+    door_is_there("public")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:90: \"/web/ana\" answers 200 with \"hi ana\""
+    answers("/web/ana", 200, "hi ana")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:91: the hostnames are at another port, which the server printed"
+    at_another_port()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:92: the hostname of \"web\" answers \"/ana\" with 200 \"hi ana\""
+    hostname_answers("web", "/ana", 200, "hi ana")?
+}
+
+@tag("id-host-10", "only-binary", "id-host-10-r2", "binary")
+test "ID-HOST-10-r2 The hostnames leave the ports of the other doors to them [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_10_r2(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_11(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:101: a running server for the domain \"apps.test\""
+    a_server_for("apps.test")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:102: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:103: the server is restarted without its domain"
+    restarted_without_domain()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:104: the authority names \"localhost\""
+    authority_names("localhost")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:105: the server says to trust the new authority and which one to stop trusting"
+    says_trust_again()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:106: the hostname of \"web\" answers \"/ana\" with 200 \"hi ana\""
+    hostname_answers("web", "/ana", 200, "hi ana")?
+}
+
+@tag("id-host-11", "only-binary", "binary")
+test "ID-HOST-11 A domain taken out of the configuration is taken out of the authority [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_11(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_12(mut bdd_at: str) needs { Driver, std.sys.Net } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:110: the server is started with a public port that is taken"
+    started_without_its_public_port()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:111: its process has ended, saying it cannot use that port"
+    said_why_it_ended()?
+}
+
+@tag("id-host-12", "only-binary", "binary")
+test "ID-HOST-12 A server whose public port is taken still ends by itself [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_12(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_13(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:115: \"web\" has a \"readiness\" check at \"/ready\" every 200 ms"
+    is_checked("web", "readiness", "/ready", 200)
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:116: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:117: \"warming\" is deployed to \"web\""
+    deployed_to("warming", "web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:118: the hostname of \"web\" answers \"/ana\" with 503 '{\"error\":\"app.not-ready\",\"message\":\"web is not ready: its readiness check has not passed yet\"}'"
+    hostname_answers("web", "/ana", 503, "{\"error\":\"app.not-ready\",\"message\":\"web is not ready: its readiness check has not passed yet\"}")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:119: the server counts at least 1 \"vexxel_withheld_total\" for \"web\""
+    server_counts_at_least(1, "vexxel_withheld_total", "web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:120: \"/web/ana\" comes to answer 200 with \"warm, 0 early\""
+    comes_to_answer("/web/ana", 200, "warm, 0 early")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:121: the hostname of \"web\" answers \"/ana\" with 200 \"warm, 0 early\""
+    hostname_answers("web", "/ana", 200, "warm, 0 early")?
+}
+
+@tag("id-host-13", "smoke", "in-process")
+test "ID-HOST-13 An app that is not ready is held back at its hostname too [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, Watches, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_host_13(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+@tag("id-host-13", "smoke", "binary")
+test "ID-HOST-13 An app that is not ready is held back at its hostname too [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_13(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_14(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:125: \"web\" has a \"liveness\" check at \"/alive\" every 100 ms"
+    is_checked("web", "liveness", "/alive", 100)
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:126: the \"liveness\" check of \"web\" has \"restart_ms\" 1500"
+    check_has("liveness", "web", "restart_ms", 1500)
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:127: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:128: a native app to check is deployed to \"web\""
+    native_checked("web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:129: the hostname of \"web\" answers \"/starts\" with 200 \"started 1 times\""
+    hostname_answers("web", "/starts", 200, "started 1 times")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:130: the hostname of \"web\" answers \"/jam\" with 200 \"jammed\""
+    hostname_answers("web", "/jam", 200, "jammed")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:131: \"/web/starts\" comes to answer 503 with \"the app failed its liveness check\""
+    comes_to_answer("/web/starts", 503, "the app failed its liveness check")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:132: the hostname of \"web\" answers \"/starts\" with 503 \"the app failed its liveness check\""
+    hostname_answers("web", "/starts", 503, "the app failed its liveness check")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:133: \"/web/starts\" comes to answer 200 with \"started 2 times\""
+    comes_to_answer("/web/starts", 200, "started 2 times")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:134: the hostname of \"web\" answers \"/starts\" with 200 \"started 2 times\""
+    hostname_answers("web", "/starts", 200, "started 2 times")?
+}
+
+@tag("id-host-14", "only-binary", "linux", "native-compiler", "binary")
+test "ID-HOST-14 A native app restarted by its liveness check comes back at its hostname [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, devour, root, guests, run) } {
+                if false { let _ = main() }
+                let bdd_at: str = ""
+                try { sc_id_host_14(mut bdd_at)? } catch {
+                    bdd.Failed { msg } => {
+                        bdd_failure = "$bdd_at: $msg"
+                        let _ = dbg(bdd_failure.clone())
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
 fn sc_id_limit_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/vexxeld/features/limits.feature:4: the app \"beta\" may run 2000000 instructions a request and 200000 a second"
     may_run("beta", 2000000, 200000)

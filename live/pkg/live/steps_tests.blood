@@ -69,7 +69,7 @@ priv fn request(post: bool, path: str, body: str) -> http.TestReq {
 }
 
 priv fn at_control(site: vexxeld.Site, req: http.TestReq) -> Got needs { vexxeld.Source, apps.Runner, apps.Gate, vexxeld.Watch, vexxeld.Stats, vexxeld.Readings, std.Log, std.sys.Fs, std.sys.Clock } fails { std.Malformed } {
-    provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, vexxeld.Control(site) } {
+    provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, vexxeld.NoHostnames, vexxeld.Control(site) } {
         answer_of(http.call_exchange(req))?
     }
 }
