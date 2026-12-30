@@ -228,3 +228,10 @@ Feature: Native apps are built from their source and served by version
     Then "notes" takes the note "two" and lists "one,two"
     When the server is restarted
     Then "notes" takes the note "three" and lists "one,two,three"
+
+  @ID-NATIVE-22 @only-binary @linux @native-compiler
+  Scenario: Another app answers while a native app makes its two calls on one runtime thread
+    Given a running server whose runtime has one thread
+    When "hello" is deployed to "alpha"
+    And a native app that makes two calls at once is deployed to "twice"
+    Then "alpha" answers while "twice" is asked to call it twice at once

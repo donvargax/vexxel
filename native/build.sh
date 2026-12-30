@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds what `vexxeld serve --native OUT` needs from a compiler that makes state machines itself:
 # the `suspend` branch of github.com/donvargax/blood, at the commit the Dockerfile names. To the
-# compiler it adds `repo`, the standard library and Blood's packages with the patch in packages/ (an
+# compiler it adds `repo`, the standard library and Blood's packages with the patches in packages/ (an
 # app's `http.serve` takes its requests from the server), and `shim.so`, what a built app calls.
 # `v1` holds the AWS-LC archive an app that uses crypto.awslc or tls.awslc links, so that the server
 # builds it with no network: it copies it into the apps' Blood cache.

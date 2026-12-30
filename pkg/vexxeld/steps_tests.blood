@@ -3162,3 +3162,14 @@ pub fn note_then_listed(app: str, word: str, listed: str) needs { Driver } fails
     bdd.expect_eq("adding $word", told(true, "/$app/add/$word")?, "200 added")?
     bdd.expect_eq("the notes", told(false, "/$app/all")?, "200 $listed")?
 }
+
+/// @step {string} answers while {string} is asked to call it twice at once
+pub fn answers_beside_calling_twice(peer: str, app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    // ID-NATIVE-20 is what requires both calls. This asks only whether their wait holds up another app.
+    let busy: std.os.Fd = sent("/$app/go", "x-port: ${Driver.public_port()?}\r\n")?
+    std.sys.Clock.sleep(std.time.millis(1000))
+    // Caught, so that no path leaves the first request's socket open.
+    let got: str = try { replied(sent("/$peer/a", "")?) } catch { bdd.Failed { msg } => msg }
+    let two: str = replied(move busy)
+    bdd.expect_contains("$peer, asked a second after $app (which then answered: $two)", got, "hi a")?
+}
