@@ -3072,4 +3072,3 @@ pub fn answers_calling_twice(app: str, times: u64, peer: str) needs { Driver, st
     }
     bdd.expect_contains("$peer, asked alone", replied(sent("/$peer/a", "")?), "hi a")?
 }
-
