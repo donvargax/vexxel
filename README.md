@@ -1142,7 +1142,8 @@ both on the Blood version `workspace.blood` pins:
 | The same, `cd` on macOS and Windows | Type check (of the server's packages too) and scenario tests' freshness. Then the `vexxel` command is built and [run on what needs no server](.github/scripts/cli-test.sh), and its package's tests run except those tagged `binary`: the in-process deploy and trust scenarios, the fake control door, the warnings and the builder. Tests tagged `linux` are skipped, and on Windows `posix` too. The server is not built. No test of `pkg/apps` or `pkg/vexxeld`, the Linux server's packages, runs, in-process ones included; `pkg/wasm` and `pkg/packed` have no test files. |
 | Push to `main`, `release`, after every other job passed | Linux: when a commit calls for a release, publishes the image the `image` job tested, tags the commit and writes the release ([Releases](#releases)). |
 
-A fake test starts no process. The pull request's `ci` job selects only fake tests. Its separate
+A fake test is one tagged neither `binary` nor `native-compiler`: it starts no program of this
+repository. The pull request's `ci` job selects only fake tests. Its separate
 `image` job builds and runs programs. Tag a fake test `@tag("smoke")`
 or its scenario `@smoke` to run it on every pull request. With no fake tests tagged, or when
 manifests or the lock file change, a pull request runs every fake test.

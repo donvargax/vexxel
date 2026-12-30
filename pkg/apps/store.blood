@@ -62,7 +62,7 @@ priv fn keep(data: str, app: str, h: History) needs { std.sys.Fs } fails { std.s
     std.sys.Fs.rename("$path.new", path)?
 }
 
-priv fn audit(data: str, app: str, line: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+priv fn audit(data: str, app: str, line: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open("${app_dir(data, app)}/audit.log", std.sys.OpenHow.Append)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.write_all(fd, std.bytes.of_str("${std.sys.Clock.wall().ns / 1000000} $line\n"))?
@@ -70,7 +70,7 @@ priv fn audit(data: str, app: str, line: str) needs { std.sys.Fs, std.sys.Clock,
 
 /// A refusal can precede the app's first deployment. Only a valid app name has a folder.
 /// Keep the rule alone, as for a refused schema, without the compiler's message or the module.
-priv fn refused_early(data: str, app: str, act: str, move r: Refusal) -> Result<Switched, Refusal> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+priv fn refused_early(data: str, app: str, act: str, move r: Refusal) -> Result<Switched, Refusal> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     if valid_name(app) {
         std.sys.Fs.make_dir_all(app_dir(data, app))?
         audit(data, app, "$act refused=${r.rule}")?
@@ -234,7 +234,7 @@ priv fn told(data: str, app: str, want: Schema) -> Judged needs { std.sys.Fs, st
 
 priv fn unchecked() -> Judged { Judged { warning: "the server could not check that this code reads the current data", offered: "" } }
 
-priv fn record(data: str, app: str, act: str, s: Switched) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+priv fn record(data: str, app: str, act: str, s: Switched) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let line: str = "$act id=${s.id} previous=${s.previous}"
     if !s.changes.is_empty() { line = "$line changes=${s.changes.len()}" }
     if !s.copy.is_empty() { line = "$line copy=${s.copy}" }
