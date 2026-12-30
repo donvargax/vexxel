@@ -875,15 +875,19 @@ upgrade each one is built again when the server starts, one after another, and n
 they are done: allow some minutes for each. Wasm apps are not built again. The builds need no network
 for AWS-LC: the server copies the archive the image ships into its data folder's Blood cache.
 
-One that no longer compiles is not served until its source is changed and deployed again; the
-server's log says why. What we met in our own apps and probes, and what Blood's notes say:
+The rebuild is automatic, but it compiles the source you deployed, unchanged. A source that 0.0.28
+accepts needs nothing from you. One that no longer compiles is not served until its source is changed
+and deployed again; the server's log says why. What we met in our own apps and probes, and what Blood's notes say:
 
 - `sql.sqlite` also needs the `.Random` capability in its `Dep`.
 - A package the source names, such as `html`, must be listed in `deps`, even when another
   dependency already brings it in.
 - A grant in a package's `grants` needs a `source`, such as `source: .Blood`.
-- An HTTP client, or anything else that needs `tls.Tls`, has to provide a TLS layer itself: add the
-  `tls` package (capability `.Fs`) and provide `tls.Unaudited` once, in `main`.
+- An HTTP client, or anything else that needs `tls.Tls`, has to provide a TLS layer itself, also
+  when it only calls plain HTTP: add the `tls` package (capability `.Fs`) to `deps` and provide the
+  layer once, in `main`. `tls.Disabled` is enough for plain HTTP, and refuses every HTTPS call. An
+  app that calls HTTPS needs a real one, such as `tls.Unaudited`, which Blood has not had audited.
+  With `tls` in `deps`, remove a grant to `["http", "tls"]`.
 - **This one compiles and behaves differently.** In a struct or variant pattern (`match`, `is`,
   `let`, `catch`), `{ CONST }` now binds a new local called `CONST`, so it matches any value. Write
   `{ CONST: CONST }` to match the constant. `blood rewrite` did not change this in code we tried,
