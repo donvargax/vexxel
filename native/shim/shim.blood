@@ -74,6 +74,7 @@ fn wait_poll(fds: u64, nfds: u64, millis: i64) -> u8 { provide { std.Unsafe, Thr
             set_at(block + 32, fds)
             return 2u8
         }
+        // For ever is 2^42 ms here, 139 years. The app's own call, made next, has no such end.
         let wait: u64 = if millis < 0 { 0x40000000000 } else { millis.to_u64() }
         let _ = Thread.ppoll(PPOLL, fds, nfds, [wait / 1000, (wait % 1000) * 1000000], 0, 8)
         return 0u8

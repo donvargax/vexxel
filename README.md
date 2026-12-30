@@ -815,6 +815,11 @@ running version keeps answering.
   - It does not undo what the app wrote into memory before the fault, or free a lock it held: a
     lock shared by the whole process stays held. A fault outside the app's code, or on a thread
     the app started itself, still ends the server.
+- **An app that uses `fork`**, as one with a worker pool does, starts the compiler's own threads
+  inside the server at its first `fork`: one for each CPU, as many as `BLOOD_THREADS` when it is set.
+  They take two open files each and one more for the app. When the system refuses one of those files
+  or threads, the compiler's runtime ends the process with status 70, which is the whole server.
+  Requests do not run on these threads.
 - **No limit on time or memory.** Native code uses no `fuel` and has no `max_pages` limit.
   Admission still checks `fuel_per_sec` for the app name. A zero rate refuses every request
   with 429. After switching from Wasm to native, requests can still get 429 until the name's

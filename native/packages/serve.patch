@@ -428,18 +428,31 @@ index 3a19582..0b8121f 100644
                  } catch {
                      std.os.Errno { code } => std.os.interrupted(code),
 diff --git a/std/rt/smloop.blood b/std/rt/smloop.blood
-index 7bdb67d..3f3510a 100644
+index 0e5b283..a3967f4 100644
 --- a/std/rt/smloop.blood
 +++ b/std/rt/smloop.blood
-@@ -76,7 +76,6 @@ priv const T_BYTES: u64 = 256
+@@ -90,7 +90,6 @@ priv const T_BYTES: u64 = 264
  priv shareable extern service SmSys {
      fn create(mut tid: u64, attr: u64, start: u64, arg: u64) -> i32 = "pthread_create";
      fn eventfd(initval: u32, flags: i32) -> i32 = "eventfd";
 -    fn eventfd_write(fd: i32, value: u64) -> i32 = "eventfd_write"
+     fn epoll_create1(flags: i32) -> i32 = "epoll_create1"
      fn epoll_wait(fd: i32, events: u64, n: i32, ms: i32) -> i32 = "epoll_wait"
-     fn poll(fds: u64, n: u64, timeout_ms: i32) -> i32 = "poll"
-     fn ppoll(fds: u64, n: u64, timeout: Option<std.os.Timespec>, mask: u64) -> i32 = "ppoll"
-@@ -248,16 +247,16 @@ priv fn sm_enqueue(c: u64, t: u64, queue: u64) {
+     fn epoll_pwait2(nr: i64, ...fd: u64, events: u64, n: u64, timeout: Option<std.os.Timespec>, mask: u64, bytes: u64) -> i64 = "syscall"
+@@ -190,7 +189,11 @@ priv const SM_TIMER_CHILDREN: u64 = 4
+ priv const SM_TIMER_BYTES: u64 = 16
+ 
+ priv fn sm_due(task: u64) -> u64 { rt_load_u64(task, T_DUE) }
+-priv fn sm_timer_wake(t: u64) -> bool { rt_load_u64(rt_load_u64(t, T_CARRIER), C_EXPIRING) != 0 }
++/// Vexxel: its requests have no carrier. What waits for one then reads the clock.
++priv fn sm_timer_wake(t: u64) -> bool {
++    let c = rt_load_u64(t, T_CARRIER)
++    c != 0 && rt_load_u64(c, C_EXPIRING) != 0
++}
+ 
+ @overflow(wrap)
+ priv fn sm_timer_task(heap: u64, i: u64) -> u64 { rt_load_u64(heap, i * SM_TIMER_BYTES) }
+@@ -290,16 +293,16 @@ priv fn sm_enqueue(c: u64, t: u64, queue: u64) {
      mutex_unlock_raw(c + C_LOCK)
      // Only the original carrier may touch a suspended frame. Any idle
      // carrier may claim a newly submitted job, even if its owner is busy.
@@ -464,7 +477,7 @@ index 7bdb67d..3f3510a 100644
  
  /// Ready frames are local and can be detached together. Leave unstarted
  /// work in the inbox until its carrier or a thief is about to run it.
-@@ -292,7 +291,7 @@ priv fn sm_steal(state: u64, c: u64) -> u64 {
+@@ -334,7 +337,7 @@ priv fn sm_steal(state: u64, c: u64) -> u64 {
              return job
          }
      }
@@ -474,7 +487,7 @@ index 7bdb67d..3f3510a 100644
  }
  
 diff --git a/std/rt/smwait.blood b/std/rt/smwait.blood
-index 444f177..556fad4 100644
+index 7b87962..e190bec 100644
 --- a/std/rt/smwait.blood
 +++ b/std/rt/smwait.blood
 @@ -90,7 +90,7 @@ pub fn sm_notify(word: u64, how: SmWake) {
@@ -488,7 +501,7 @@ index 444f177..556fad4 100644
          }
 diff --git a/std/rt/vexxel.blood b/std/rt/vexxel.blood
 new file mode 100644
-index 0000000..73d503b
+index 0000000..0ab417c
 --- /dev/null
 +++ b/std/rt/vexxel.blood
 @@ -0,0 +1,184 @@
@@ -501,9 +514,7 @@ index 0000000..73d503b
 +/// the server's thread wakes.
 +namespace std.rt
 +
-+// Past a task's words, in a record.
-+/// How the last turn ended: 1 suspended, 2 the request is done, 3 it trapped.
-+priv const V_TURN: u64 = 256
++// Past a task's words, in a record: from `T_BYTES` on.
 +/// A file sync: 1 to be made, 2 made. Then its descriptor, whether it is of the data alone, and
 +/// its error, 0 for none.
 +priv const V_SYNC: u64 = 264
@@ -519,9 +530,11 @@ index 0000000..73d503b
 +/// there were ever more than there is room for, and an address and a count for each.
 +priv const V_HELD: u64 = 344
 +priv const V_HELD_OVER: u64 = 352
-+priv const V_HELD_AT: u64 = 360
++priv const V_HELD_AT: u64 = 368
 +/// As many as a record of 4096 bytes has room for.
 +priv const V_HELD_ROOM: u64 = 233
++/// How the last turn ended: 1 suspended, 2 the request is done, 3 it trapped.
++priv const V_TURN: u64 = 360
 +/// The descriptor that wakes the server's thread. (The shim keeps at 336 when a `poll` is over.)
 +priv const V_WAKE: u64 = 296
 +

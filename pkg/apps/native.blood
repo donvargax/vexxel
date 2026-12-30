@@ -115,7 +115,7 @@ pub shareable service NativeHost {
 /// What the server and a library agree on: the exports, the record of a request and the shim. The
 /// number is in a library's name, so one built for another is not loaded, but built again. Raise it
 /// when any of them changes.
-priv const INTERFACE: u64 = 2
+priv const INTERFACE: u64 = 3
 
 priv fn library_of(data: str, app: str, id: str) -> str { "${app_dir(data, app)}/native/$id.$INTERFACE.so" }
 

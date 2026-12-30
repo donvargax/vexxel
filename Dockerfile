@@ -23,7 +23,7 @@ RUN version=$(sed -n 's/^ *toolchain: *"\([^"]*\)".*/\1/p' workspace.blood) && m
 
 # The compiler that makes state machines and has the live way's commands: the `suspend` branch of
 # github.com/donvargax/blood, published by its commit. native/compiler.sh builds the same from source.
-FROM ghcr.io/donvargax/blood-suspend:187e239cc9a92124db4b95df0b37487341ad3094@sha256:c5cc1c20dc870988a398c5c0a5fc46a5bfa54d02ccc160e09255bc5c8fc848be AS suspend
+FROM ghcr.io/donvargax/blood-suspend:467d0cdbca0228ca41e3e22d305bea4a467859d2@sha256:571ef735a2532cb2de24c53adf0453a38bceed59b9aa3132b9014d07681fe1e9 AS suspend
 
 # What native apps need beside it: a few seconds, so any change to native/ may build it again.
 FROM toolchain AS compiler

@@ -23,5 +23,9 @@ the generator say: read CI's output, and run `mise run generate` when the scenar
 The native compiler is another: the fork's published image, named in the `Dockerfile` by its commit
 and digest. CI builds the same commit from source. To move it, change both there, then carry
 `native/packages/serve.patch` over to the fork's `std` and `pkg` at that commit; `native/build.sh`
-stops when the patch does not fit. Raise `INTERFACE` in `pkg/apps/native.blood` when the exports, a
-request's record or the shim changed: apps are then built again when the server starts.
+stops when the patch does not fit. A patch that fits can still be wrong, and nothing says so. A
+request's record starts with the words of the fork's own tasks, so look in the new
+`std/rt/smloop.blood`: `T_BYTES` must not have grown into the words that `std/rt/vexxel.blood` and
+`pkg/apps/host.blood` keep after it, and nothing may follow a task's `T_CARRIER` without a check, as it
+is 0 in a request. Raise `INTERFACE` in `pkg/apps/native.blood` when the exports, a request's record or
+the shim changed: apps are then built again when the server starts.

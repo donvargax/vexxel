@@ -99,8 +99,6 @@ priv const WORD: u64 = 88
 priv const LINK: u64 = 96
 priv const ARENA: u64 = 104
 priv const LOCKS: u64 = 200
-/// How its last turn ended: 1 suspended, 2 done, 3 trapped.
-priv const TURN: u64 = 256
 /// Its file sync: 1 to be made, 2 made. Then the descriptor, whether it is of the data alone, and
 /// the error.
 priv const SYNC: u64 = 264
@@ -117,8 +115,10 @@ priv const REQUEST_LEN: u64 = 328
 /// to keep.
 priv const HELD: u64 = 344
 priv const HELD_OVER: u64 = 352
+/// How its last turn ended: 1 suspended, 2 done, 3 trapped.
+priv const TURN: u64 = 360
 /// What is cleared for a new request.
-priv const HEAD_BYTES: u64 = 360
+priv const HEAD_BYTES: u64 = 368
 
 /// What a suspended call waits for.
 priv const WAIT_FDS: u64 = 1
