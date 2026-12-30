@@ -157,9 +157,9 @@ priv layer TestRoots(pem: Vec<u8>): std.sys.TlsRoots {
     }
 }
 
-priv fn fetch(url: str, post: bool, key: str, body: str) -> Got needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { http.InvalidHeader, http.ClientError } {
+priv fn fetch(url: str, post: bool, key: str, body: str) -> Got needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.awslc.Sys } fails { http.InvalidHeader, http.ClientError } {
     // A first build of an app for Wasm takes longer than the client would wait.
-    provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { tls.awslc.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let req: http.ClientRequest = if post { http.ClientRequest.post(url).with_bytes_body(std.bytes.of_str(body)) } else { http.ClientRequest.get(url) }
         // A native build takes minutes, and the request waits for it.
         req = req.with_timeout(http.ClientTimeout { headers_ms: 1800000, total_ms: 1800000, idle_ms: 1800000 })
@@ -171,14 +171,14 @@ priv fn fetch(url: str, post: bool, key: str, body: str) -> Got needs { std.sys.
 }
 
 /// `fetch` posting with the key, with one kind of failure, as a fork takes.
-priv fn fetched(url: str, key: str, body: str) -> Got needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { bdd.Failed } {
+priv fn fetched(url: str, key: str, body: str) -> Got needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { bdd.Failed } {
     try { fetch(url, true, key, body)? } catch {
         _ => { fail bdd.Failed { msg: "request $url failed" } },
     }
 }
 
 /// The requests sent while the first runs: the last answer, and whether it came before the first's.
-priv fn meanwhile(url: str, key: str, then: Vec<(str, str)>, record: str) -> (Got, bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } fails { bdd.Failed } {
+priv fn meanwhile(url: str, key: str, then: Vec<(str, str)>, record: str) -> (Got, bool) needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } fails { bdd.Failed } {
     // Long enough for the try to reach its runner, far shorter than it runs.
     let _ = try std.tasks.sleep(std.time.seconds(2))
     let got: Got = Got { status: 0, body: "", deployment: "" }
@@ -246,7 +246,7 @@ priv fn launch(bin: str, compiler: str, root: str, runners: str, native: bool, n
         }
 }
 
-pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>>): Driver needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Process, std.sys.Clock, http.HostLookup, std.tasks.Tasks } {
+pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>>): Driver needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Process, std.sys.Clock, http.HostLookup, std.tasks.Tasks, tls.awslc.Sys } {
     fn start(runners: str) fails { bdd.Failed } { launch(bin, compiler, root, runners, false, notes)? }
 
     fn start_native(runners: str) fails { bdd.Failed } { launch(bin, compiler, root, runners, true, notes)? }
@@ -311,7 +311,7 @@ pub layer Built(bin: str, compiler: str, example_dir: str, root: str, notes: std
 // @end
 
 // @driver binary
-// provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks }
+// provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys }
 // let bin: str = env_of("LIVE_BIN")?
 // let compiler: str = env_of("LIVE_COMPILER")?
 // let example: str = env_of("LIVE_EXAMPLE")?

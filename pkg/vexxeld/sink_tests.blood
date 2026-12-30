@@ -34,7 +34,7 @@ test "the fake readings give back what was pushed, and nothing from a Devour tha
 
 @tag("linux")
 test "devour web gives back what was pushed, and nothing when it is away" {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         try {
             let folder = std.r#test.TempDir.with_prefix("readings")?
             defer std.r#test.TempDir.close_quiet(move folder)
@@ -92,7 +92,7 @@ priv fn offered_until_taken(port: u64) -> (Delivery, Delivery) needs { http.Clie
 
 @tag("linux")
 test "the HTTP sink takes what it can reach and keeps the rest for later" {
-    provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         try {
             let folder = std.r#test.TempDir.with_prefix("sink")?
             defer std.r#test.TempDir.close_quiet(move folder)

@@ -256,7 +256,7 @@ pub fn built(variable: str) -> str needs { std.sys.Env } fails { bdd.Failed } {
 
 // @driver binary
 // provide { std.sys.Host, http.DnsLookup }
-// provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) }
+// provide { tls.awslc.Sys, tls.awslc.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) }
 // let bin: str = built("VEXXEL_BIN")?
 // let server_bin: str = built("VEXXELD_BIN")?
 // let dir: std.test.TempDir = temp_dir()?

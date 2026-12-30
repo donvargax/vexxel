@@ -770,8 +770,8 @@ priv layer TestRoots(pem: Vec<u8>): std.sys.TlsRoots {
     }
 }
 
-priv fn fetch(url: str, post: bool, name: str, value: str, move body: Vec<u8>) -> Answer needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { http.InvalidHeader, http.ClientError } {
-    provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+priv fn fetch(url: str, post: bool, name: str, value: str, move body: Vec<u8>) -> Answer needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.awslc.Sys } fails { http.InvalidHeader, http.ClientError } {
+    provide { tls.awslc.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let req: http.ClientRequest = if post { http.ClientRequest.post(url).with_bytes_body(move body) } else { http.ClientRequest.get(url) }
         if !name.is_empty() { req = req.with_header(name, value)? }
         // A native deploy builds before it answers: no deadline, as `vexxel deploy` has none.
@@ -802,7 +802,7 @@ pub fn https_port_in(said: str) -> str fails { bdd.Failed } {
     fail bdd.Failed { msg: "the server printed no address for hostnames: $said" }
 }
 
-pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run: std.sync.Shared<std.sync.Mutex<Running>>): Driver needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Process, std.sys.Clock } {
+pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run: std.sync.Shared<std.sync.Mutex<Running>>): Driver needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Process, std.sys.Clock, tls.awslc.Sys } {
     let limits: std.sync.Shared<std.sync.Mutex<Settings>> = new_limits()
     let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
 
@@ -921,7 +921,7 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
     fn call(method: http.Method, path: str, name: str, value: str, body: Vec<u8>, read: str) -> (Answer, str) fails { bdd.Failed } {
         let url: str = "${running(run).public_url}$path"
         try {
-            provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.awslc.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let req: http.ClientRequest = http.ClientRequest.new(method, url).with_bytes_body(body.clone())
                 if !name.is_empty() { req = req.with_header(name, value)? }
                 let res: http.ClientResponse = http.Client.execute(req)?
@@ -2501,7 +2501,7 @@ pub fn lists_deployments(app: str, count: u64) needs { Driver } fails { bdd.Fail
 // @end
 
 // @driver binary
-// provide { std.sys.Host, http.DnsLookup }
+// provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys }
 // let bin: str = env_of("VEXXELD_BIN")?
 // let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
 // let guests: Map<str, Vec<u8>> = all_guests()?

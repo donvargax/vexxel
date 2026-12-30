@@ -62,7 +62,7 @@ test "ID-CHECK-01 A starting app gets no traffic until its readiness check passe
 test "ID-CHECK-01 A starting app gets no traffic until its readiness check passes, and its caller is told so [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -136,7 +136,7 @@ test "ID-CHECK-02 An app with no checks is sent traffic at once [in-process]" {
 test "ID-CHECK-02 An app with no checks is sent traffic at once [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -216,7 +216,7 @@ test "ID-CHECK-03 A Wasm app that fails its liveness check is reported and goes 
 test "ID-CHECK-03 A Wasm app that fails its liveness check is reported and goes on answering [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -298,7 +298,7 @@ test "ID-CHECK-14 A check of a Wasm app goes by the status it answers [in-proces
 test "ID-CHECK-14 A check of a Wasm app goes by the status it answers [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -392,7 +392,7 @@ test "ID-CHECK-04 A native app that fails its liveness check is started again af
 test "ID-CHECK-04 A native app that fails its liveness check is started again after a wait, and its neighbour keeps answering [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -486,7 +486,7 @@ test "ID-CHECK-05 The dashboard and the telemetry say when a check fails [in-pro
 test "ID-CHECK-05 The dashboard and the telemetry say when a check fails [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -544,7 +544,7 @@ fn sc_id_check_06(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.F
 test "ID-CHECK-06 A native app whose liveness check stops answering is started again while its neighbour keeps answering [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -596,7 +596,7 @@ fn sc_id_check_07(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock } 
 test "ID-CHECK-07 A busy native app with every worker serving a long request is not restarted [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -646,7 +646,7 @@ fn sc_id_check_08(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock } 
 test "ID-CHECK-08 A native app that holds its thread or a lock for a long request is not restarted [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -694,7 +694,7 @@ fn sc_id_check_09(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock } 
 test "ID-CHECK-09 An operator who says how long a lock may keep the check out has the app restarted after that [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -740,7 +740,7 @@ fn sc_id_check_10(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.F
 test "ID-CHECK-10 A native app that is slow to start gets no traffic until its startup and readiness checks pass [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -788,7 +788,7 @@ fn sc_id_check_11(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.F
 test "ID-CHECK-11 A check that never ends does not hold up the next deploy [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -838,7 +838,7 @@ fn sc_id_check_12(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.F
 test "ID-CHECK-12 A ready native app that crashes gets no traffic until its next copy is ready [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -886,7 +886,7 @@ fn sc_id_check_13(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock } 
 test "ID-CHECK-13 An app whose worker pool stays full for longer than the operator allows is restarted [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -938,7 +938,7 @@ fn sc_id_check_15(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.F
 test "ID-CHECK-15 The checks of a native app with one worker do not keep each other out [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -998,7 +998,7 @@ fn sc_id_check_16(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.F
 test "ID-CHECK-16 A native app whose only worker hangs is started again [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -1086,7 +1086,7 @@ test "ID-DASH-01 Each app's requests and failures are on the page [in-process]" 
 test "ID-DASH-01 Each app's requests and failures are on the page [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -1162,7 +1162,7 @@ test "ID-DASH-02 Without Devour the apps are listed and their numbers are not [i
 test "ID-DASH-02 Without Devour the apps are listed and their numbers are not [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -1260,7 +1260,7 @@ test "ID-DASH-03 An app's page, the logs and the traces show what its requests d
 test "ID-DASH-03 An app's page, the logs and the traces show what its requests did [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -1338,7 +1338,7 @@ test "ID-DASH-04 Without Devour every page says it has nothing to show [in-proce
 test "ID-DASH-04 Without Devour every page says it has nothing to show [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -1414,7 +1414,7 @@ test "ID-DASH-05 The sign-in form fits a phone, and each theme is served as chos
 test "ID-DASH-05 The sign-in form fits a phone, and each theme is served as chosen [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -1500,7 +1500,7 @@ test "ID-DASH-06 The versions table keeps rolled-back modules and shows each ver
 test "ID-DASH-06 The versions table keeps rolled-back modules and shows each version once [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -1580,7 +1580,7 @@ test "ID-DATA-01 Two apps read and write only their own data [in-process]" {
 test "ID-DATA-01 Two apps read and write only their own data [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -1628,7 +1628,7 @@ fn sc_id_data_02(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-DATA-02 Data survives a restart [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -1712,7 +1712,7 @@ test "ID-DATA-03 A deploy that adds a table and a column copies the file first a
 test "ID-DATA-03 A deploy that adds a table and a column copies the file first and keeps the rows [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -1796,7 +1796,7 @@ test "ID-DATA-04 A rollback moves the code and leaves the data, and the earlier 
 test "ID-DATA-04 A rollback moves the code and leaves the data, and the earlier code still works [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -1886,7 +1886,7 @@ test "ID-DATA-05 A rollback to code that cannot read the data happens, and is to
 test "ID-DATA-05 A rollback to code that cannot read the data happens, and is told, recorded and offered a copy [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -1986,7 +1986,7 @@ test "ID-DATA-06 Older code promoted again after a rename, and rolled back from,
 test "ID-DATA-06 Older code promoted again after a rename, and rolled back from, is told both times [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2072,7 +2072,7 @@ test "ID-DATA-07 A shape the database cannot take deploys nothing [in-process]" 
 test "ID-DATA-07 A shape the database cannot take deploys nothing [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2150,7 +2150,7 @@ test "ID-HOST-01 An app answers at its hostname and still under its path [in-pro
 test "ID-HOST-01 An app answers at its hostname and still under its path [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2228,7 +2228,7 @@ test "ID-HOST-02 Two apps answer at their own hostnames and an unknown name is n
 test "ID-HOST-02 Two apps answer at their own hostnames and an unknown name is not served [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2325,7 +2325,7 @@ fn sc_id_host_04(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-HOST-04 A built native app answers root-relative calls at its hostname [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2399,7 +2399,7 @@ test "ID-HOST-05-r1 A name that cannot be a hostname is deployed and served unde
 test "ID-HOST-05-r1 A name that cannot be a hostname is deployed and served under its path [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2473,7 +2473,7 @@ test "ID-HOST-05-r2 A name that cannot be a hostname is deployed and served unde
 test "ID-HOST-05-r2 A name that cannot be a hostname is deployed and served under its path [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2515,7 +2515,7 @@ fn sc_id_host_06(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-HOST-06 A configured domain is served beside localhost [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2557,7 +2557,7 @@ fn sc_id_host_07(mut bdd_at: str) needs { Driver, std.sys.Net } fails { bdd.Fail
 test "ID-HOST-07 A taken HTTPS port moves the hostnames to another one [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2597,7 +2597,7 @@ fn sc_id_host_08(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-HOST-08 The authority outlives a restart [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2641,7 +2641,7 @@ fn sc_id_host_09(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-HOST-09 A data folder from before hostnames keeps its certificate and gets a separate authority [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2685,7 +2685,7 @@ fn sc_id_host_10_r1(mut bdd_at: str) needs { Driver, std.sys.Net } fails { bdd.F
 test "ID-HOST-10-r1 The hostnames leave the ports of the other doors to them [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2729,7 +2729,7 @@ fn sc_id_host_10_r2(mut bdd_at: str) needs { Driver, std.sys.Net } fails { bdd.F
 test "ID-HOST-10-r2 The hostnames leave the ports of the other doors to them [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2773,7 +2773,7 @@ fn sc_id_host_11(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-HOST-11 A domain taken out of the configuration is taken out of the authority [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2809,7 +2809,7 @@ fn sc_id_host_12(mut bdd_at: str) needs { Driver, std.sys.Net } fails { bdd.Fail
 test "ID-HOST-12 A server whose public port is taken still ends by itself [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2889,7 +2889,7 @@ test "ID-HOST-13 An app that is not ready is held back at its hostname too [in-p
 test "ID-HOST-13 An app that is not ready is held back at its hostname too [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2941,7 +2941,7 @@ fn sc_id_host_14(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Fa
 test "ID-HOST-14 A native app restarted by its liveness check comes back at its hostname [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3021,7 +3021,7 @@ test "ID-LIMIT-01 An app that never ends is stopped, then refused while it owes 
 test "ID-LIMIT-01 An app that never ends is stopped, then refused while it owes [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3099,7 +3099,7 @@ test "ID-LIMIT-02 An app that asks for too much memory fails alone [in-process]"
 test "ID-LIMIT-02 An app that asks for too much memory fails alone [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3256,7 +3256,7 @@ fn sc_id_native_02(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-NATIVE-02 The server builds a native app from its source and serves it [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3324,7 +3324,7 @@ fn sc_id_native_03(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.
 test "ID-NATIVE-03 A native app that segfaults is started again after a wait, and nothing else stops [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3378,7 +3378,7 @@ fn sc_id_native_04(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-NATIVE-04 A native app that listens itself in a supported way is served, and several loops are not [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3499,7 +3499,7 @@ fn sc_id_native_08(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-NATIVE-08 The native compiler builds a wait through a function value and warns of it [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3571,7 +3571,7 @@ fn sc_id_native_09(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock }
 test "ID-NATIVE-09 A worker route answers another request while one waits [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3613,7 +3613,7 @@ fn sc_id_native_10(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock }
 test "ID-NATIVE-10 Two requests for one key of a single flight both answer [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3651,7 +3651,7 @@ fn sc_id_native_11(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-NATIVE-11 A wait through a call that an ordinary route shares with a worker route still warns [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3701,7 +3701,7 @@ fn sc_id_native_12(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-NATIVE-12 A helper that starts the server needs no more than it does in Blood [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3741,7 +3741,7 @@ fn sc_id_native_14(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock }
 test "ID-NATIVE-14 A request that begins while another is in a task scope is not cancelled with it [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3779,7 +3779,7 @@ fn sc_id_native_13(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock }
 test "ID-NATIVE-13 A worker that takes a mutex after resuming holds back both old and new requests [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3817,7 +3817,7 @@ fn sc_id_native_16(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock }
 test "ID-NATIVE-16 Requests queued on a busy native lane start in arrival order [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3855,7 +3855,7 @@ fn sc_id_native_15(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock }
 test "ID-NATIVE-15 A quick request reaches the same app while many workers sleep [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3893,7 +3893,7 @@ fn sc_id_native_17(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-NATIVE-17 A one-line main that fails during setup deploys and fails on the first request [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3933,7 +3933,7 @@ fn sc_id_native_18(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock }
 test "ID-NATIVE-18 Requests that wait for another request's signal go on when it is given [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -3973,7 +3973,7 @@ fn sc_id_native_19(mut bdd_at: str) needs { Driver, std.sys.Net, std.sys.Clock }
 test "ID-NATIVE-19 A native app that makes two calls at once goes on answering [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -4051,7 +4051,7 @@ test "ID-SERVE-01 Two apps in one server are told apart [in-process]" {
 test "ID-SERVE-01 Two apps in one server are told apart [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -4125,7 +4125,7 @@ test "ID-SERVE-02 A browser shows the text of an app that names no type [in-proc
 test "ID-SERVE-02 A browser shows the text of an app that names no type [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -4199,7 +4199,7 @@ test "ID-SERVE-03-r1 An app names what it returns [in-process]" {
 test "ID-SERVE-03-r1 An app names what it returns [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -4273,7 +4273,7 @@ test "ID-SERVE-03-r2 An app names what it returns [in-process]" {
 test "ID-SERVE-03-r2 An app names what it returns [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -4347,7 +4347,7 @@ test "ID-SERVE-03-r3 An app names what it returns [in-process]" {
 test "ID-SERVE-03-r3 An app names what it returns [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -4421,7 +4421,7 @@ test "ID-SERVE-04 Bytes that are not text are sent as they are [in-process]" {
 test "ID-SERVE-04 Bytes that are not text are sent as they are [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -4509,7 +4509,7 @@ test "ID-REQUEST-01 An app reads the whole request and writes the whole reply [i
 test "ID-REQUEST-01 An app reads the whole request and writes the whole reply [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -4581,7 +4581,7 @@ test "ID-REQUEST-02-r1 An app is given every method the public door forwards [in
 test "ID-REQUEST-02-r1 An app is given every method the public door forwards [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -4653,7 +4653,7 @@ test "ID-REQUEST-02-r2 An app is given every method the public door forwards [in
 test "ID-REQUEST-02-r2 An app is given every method the public door forwards [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -4725,7 +4725,7 @@ test "ID-REQUEST-02-r3 An app is given every method the public door forwards [in
 test "ID-REQUEST-02-r3 An app is given every method the public door forwards [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -4797,7 +4797,7 @@ test "ID-REQUEST-02-r4 An app is given every method the public door forwards [in
 test "ID-REQUEST-02-r4 An app is given every method the public door forwards [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -4869,7 +4869,7 @@ test "ID-REQUEST-02-r5 An app is given every method the public door forwards [in
 test "ID-REQUEST-02-r5 An app is given every method the public door forwards [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -4941,7 +4941,7 @@ test "ID-REQUEST-02-r6 An app is given every method the public door forwards [in
 test "ID-REQUEST-02-r6 An app is given every method the public door forwards [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -5013,7 +5013,7 @@ test "ID-REQUEST-02-r7 An app is given every method the public door forwards [in
 test "ID-REQUEST-02-r7 An app is given every method the public door forwards [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -5087,7 +5087,7 @@ test "ID-REQUEST-03 An app that reads only the path still answers, whatever the 
 test "ID-REQUEST-03 An app that reads only the path still answers, whatever the method [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -5165,7 +5165,7 @@ test "ID-REQUEST-04 A Wasm request's span is named after its method [in-process]
 test "ID-REQUEST-04 A Wasm request's span is named after its method [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -5203,7 +5203,7 @@ fn sc_id_request_05(mut bdd_at: str) needs { Driver, std.sys.Net } fails { bdd.F
 test "ID-REQUEST-05 A HEAD reaches the app and its reply has no body [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -5332,7 +5332,7 @@ test "ID-DEPLOY-01 A rollback serves what was served before [in-process]" {
 test "ID-DEPLOY-01 A rollback serves what was served before [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -5406,7 +5406,7 @@ test "ID-DEPLOY-02-r1 An act the server will not do says why [in-process]" {
 test "ID-DEPLOY-02-r1 An act the server will not do says why [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -5480,7 +5480,7 @@ test "ID-DEPLOY-02-r2 An act the server will not do says why [in-process]" {
 test "ID-DEPLOY-02-r2 An act the server will not do says why [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -5554,7 +5554,7 @@ test "ID-DEPLOY-02-r3 An act the server will not do says why [in-process]" {
 test "ID-DEPLOY-02-r3 An act the server will not do says why [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -5628,7 +5628,7 @@ test "ID-DEPLOY-02-r4 An act the server will not do says why [in-process]" {
 test "ID-DEPLOY-02-r4 An act the server will not do says why [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -5706,7 +5706,7 @@ test "ID-DEPLOY-03-r1 The audit log records a refusal even before the first depl
 test "ID-DEPLOY-03-r1 The audit log records a refusal even before the first deployment [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -5784,7 +5784,7 @@ test "ID-DEPLOY-03-r2 The audit log records a refusal even before the first depl
 test "ID-DEPLOY-03-r2 The audit log records a refusal even before the first deployment [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -5862,7 +5862,7 @@ test "ID-DEPLOY-03-r3 The audit log records a refusal even before the first depl
 test "ID-DEPLOY-03-r3 The audit log records a refusal even before the first deployment [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -5942,7 +5942,7 @@ test "ID-SIGNIN-01 Without the key, or with a wrong one, the control door gives 
 test "ID-SIGNIN-01 Without the key, or with a wrong one, the control door gives nothing [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -6022,7 +6022,7 @@ test "ID-SIGNIN-02 A browser signs in, and its cookie only opens reading pages [
 test "ID-SIGNIN-02 A browser signs in, and its cookie only opens reading pages [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -6104,7 +6104,7 @@ test "ID-SIGNIN-03 Replacing the key cuts off the old key and the open browser s
 test "ID-SIGNIN-03 Replacing the key cuts off the old key and the open browser session [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -6140,7 +6140,7 @@ fn sc_id_signin_04(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-SIGNIN-04 Plain HTTP to the control door gets nothing [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -6182,7 +6182,7 @@ fn sc_id_signin_05(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-SIGNIN-05 The server makes its certificate once and prints its fingerprint [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -6222,7 +6222,7 @@ fn sc_id_signin_06(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "ID-SIGNIN-06 The operator's certificate is served in place of a made one [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -6314,7 +6314,7 @@ test "ID-TEL-01 Logs and traces [in-process]" {
 test "ID-TEL-01 Logs and traces [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
@@ -6400,7 +6400,7 @@ test "ID-TEL-02 Counters [in-process]" {
 test "ID-TEL-02 Counters [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup } {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
             let bin: str = env_of("VEXXELD_BIN")?
             let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
             let guests: Map<str, Vec<u8>> = all_guests()?
