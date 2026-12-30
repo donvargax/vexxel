@@ -415,7 +415,7 @@ index 464f77b..666a840 100644
 +    provide { VexxelBytes } { VexxelBytes.dup(fd) }
 +}
 diff --git a/std/rt/smloop.blood b/std/rt/smloop.blood
-index aceaa10..a5cf19d 100644
+index aceaa10..fcc145c 100644
 --- a/std/rt/smloop.blood
 +++ b/std/rt/smloop.blood
 @@ -90,7 +90,6 @@ priv const T_BYTES: u64 = 264
@@ -439,7 +439,7 @@ index aceaa10..a5cf19d 100644
  
  @overflow(wrap)
  priv fn sm_timer_task(heap: u64, i: u64) -> u64 { rt_load_u64(heap, i * SM_TIMER_BYTES) }
-@@ -290,16 +293,16 @@ priv fn sm_enqueue(c: u64, t: u64, queue: u64) {
+@@ -290,16 +293,25 @@ priv fn sm_enqueue(c: u64, t: u64, queue: u64) {
      mutex_unlock_raw(c + C_LOCK)
      // Only the original carrier may touch a suspended frame. Any idle
      // carrier may claim a newly submitted job, even if its owner is busy.
@@ -453,18 +453,26 @@ index aceaa10..a5cf19d 100644
 -    while provide { SmSys } { SmSys.eventfd_write(fd, 1) } != 0 {
 -        if rt_posix_errno(0) != std.os.EINTR { break }
 -    }
--}
 +/// Rings the eventfd whose number is the word at `at`.
 +///
 +/// Vexxel: the write is [[std.sys.UringWake.signal]]'s, whose one field is that word. A foreign call
 +/// of this file's own here is in reach of every [[std.sync.Mutex]], and the compiler then refuses
 +/// each layer that has one in a package without `ffi`.
-+priv fn sm_ring(at: u64) { std.sys.UringWake.signal(sm_bell_at(at)) }
++///
++/// Vexxel: a task hands its own `write` to a blocking thread and parks until it is made. [[sm_notify]]
++/// rings under a wait line's lock, and that wait takes such a lock too, so the carriers would stop
++/// for good. The hook is off for the write, which then stays on this thread.
++priv fn sm_ring(at: u64) {
++    let io = tls_get(TLS_SM_IO)
++    tls_set(TLS_SM_IO, 0)
++    std.sys.UringWake.signal(sm_bell_at(at))
++    tls_set(TLS_SM_IO, io)
+ }
 +priv fn sm_bell_at(at: u64) -> view std.sys.UringWake = @intrinsic("cell_load_at")
  
  /// Ready frames are local and can be detached together. Leave unstarted
  /// work in the inbox until its carrier or a thief is about to run it.
-@@ -334,7 +337,7 @@ priv fn sm_steal(state: u64, c: u64) -> u64 {
+@@ -334,7 +346,7 @@ priv fn sm_steal(state: u64, c: u64) -> u64 {
              return job
          }
      }

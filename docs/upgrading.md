@@ -29,4 +29,5 @@ request's record starts with the words of the fork's own tasks, so look in the n
 `std/rt/smloop.blood`: `T_BYTES` must not have grown into the words that `std/rt/vexxel.blood` and
 `pkg/apps/host.blood` keep after it, and nothing may follow a task's `T_CARRIER` without a check, as it
 is 0 in a request. Raise `INTERFACE` in `pkg/apps/native.blood` when the exports, a request's record or
-the shim changed: apps are then built again when the server starts.
+the shim changed, and when a fix to the patched runtime has to reach apps already built, which each have
+the runtime inside: apps are then built again when the server starts.

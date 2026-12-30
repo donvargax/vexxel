@@ -3011,3 +3011,65 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Host, std.sys.Fs } fails { st
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
 }
+
+/// A native app whose one ordinary route makes two calls at once to the port its request names,
+/// and answers with both bodies. The two run on the runtime's own threads, and each wakes the other.
+priv const NATIVE_TWICE: str = r###"namespace demo.web
+
+priv fn get(url: str) -> str needs { http.Client } {
+    let batch: Vec<http.ClientRequest> = [http.ClientRequest.get(url)]
+    let got: Vec<Result<http.ClientResponse, http.ClientError>> = http.Client.execute_all(batch.view_of(), 0u64)
+    let first = got.pop() catch { _ => return "no answer" }
+    match first {
+        .Ok(r) => std.text.from_utf8_lossy(r.body.view_of()),
+        .Err(_) => "failed",
+    }
+}
+
+pub layer Web: http.App needs { http.Client, std.tasks.Tasks } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_endpoint(http.get_route("/{name}"), 0u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let port: str = (req.header("x-port") ?? "").clone()
+        let a: str = "http://127.0.0.1:$port/alpha/a"
+        let b: str = "http://127.0.0.1:$port/alpha/b"
+        let (x, y) = all { get(a), get(b) }
+        http.Response.text(200u16, "$x, $y")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { tls.Unaudited, http.LiteralLookup, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }), std.tasks.PoolTasks } {
+            provide { Web } {
+                try {
+                    http.serve(3000)?
+                    0u8
+                } catch { _ => 1u8 }
+            }
+        }
+    }
+}
+"###
+
+/// @step a native app that makes two calls at once is deployed to {string}
+pub fn native_calling_twice(app: str) needs { Driver } fails { bdd.Failed } {
+    // The client takes a TLS layer, so the app depends on `tls` itself and grants `http` none.
+    let package: str = NATIVE_PACKAGE
+        .replace("deps: [", "deps: [\n        Dep { name: \"tls\", source: .Blood, caps: [.Fs] }")
+        .replace("        Grant { source: .Blood, via: [\"http\", \"tls\"], caps: [.Fs] }\n", "")
+    deploys(app, native_module(package, NATIVE_TWICE))?
+}
+
+/// @step {string} answers {int} requests, each calling {string} twice at once
+pub fn answers_calling_twice(app: str, times: u64, peer: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let header: str = "x-port: ${Driver.public_port()?}\r\n"
+    for i in 0u64..times {
+        let got: str = replied(sent("/$app/go", header)?)
+        bdd.expect_eq("request $i of $times", got, "HTTP/1.1 200 OK | hi a, hi b")?
+    }
+    bdd.expect_contains("$peer, asked alone", replied(sent("/$peer/a", "")?), "hi a")?
+}
+

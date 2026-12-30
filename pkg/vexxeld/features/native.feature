@@ -204,3 +204,10 @@ Feature: Native apps are built from their source and served by version
     When a native app whose worker routes wait is deployed to "waits"
     Then "waits" answers requests that wait for a channel, a latch and a flag once another request gives them
     And "waits" was started once for all of these
+
+  @ID-NATIVE-19 @only-binary @linux @native-compiler
+  Scenario: A native app that makes two calls at once goes on answering
+    Given a running server
+    When "hello" is deployed to "alpha"
+    And a native app that makes two calls at once is deployed to "twice"
+    Then "twice" answers 1000 requests, each calling "alpha" twice at once
