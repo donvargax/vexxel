@@ -368,8 +368,13 @@ This is an internal build, and much of what the platform is meant to be is not t
 - **One key for everyone.** No accounts, roles or keys per person or agent, so nothing says who did
   what, and replacing the key cuts everyone off. Whoever holds it controls the server.
 - **No limit on guesses** at the key (it is 32 random bytes).
-- **The TLS is Blood's own, pre-alpha and unaudited**, and anyone who reaches the control port
-  talks to it before the key is checked. Blood itself is pre-alpha.
+- **The TLS is unaudited.** The server's HTTPS doors and `vexxel` use AWS-LC through Blood's
+  `tls.awslc`, and nobody has audited those bindings or Blood's TLS package around them: Blood's
+  documentation says not to use its TLS in production. Anyone who reaches the control port talks to
+  it before the key is checked. Blood itself is pre-alpha.
+- **No new traffic keys on a long connection.** `tls.awslc` leaves renewing them to the program, and
+  neither Blood's HTTP library nor Vexxel does. A connection that carries millions of TLS records
+  keeps its first keys.
 - **A self-made certificate protects only a client that checks it** (by `ca.pem` or the
   fingerprint): one that does not can be fooled by someone who alters the traffic.
 - **No certificate renewal**, and no Let's Encrypt yet. A made certificate lasts a year. To renew the
@@ -414,6 +419,9 @@ blood pkg fetch
 blood build vexxeld.main -o vexxeld
 blood build vexxel.main -o vexxel
 ```
+
+Both link AWS-LC, so the build needs `clang`, and `blood pkg fetch` downloads a pinned, checksummed
+archive of it once.
 
 Start a server with a data folder outside the repository, and leave it running:
 
@@ -474,8 +482,8 @@ above, where `hello` answers `hi` again and `$second` still holds the other vers
 ## Set up
 
 You need [mise](https://mise.jdx.dev) and [Blood](https://github.com/anomalyco/blood);
-`workspace.blood` pins the compiler. Building apps to Wasm also needs LLVM's `wasm-ld` (the
-`lld` package). Then:
+`workspace.blood` pins the compiler. Building the server and the command needs `clang`, for
+AWS-LC's C shim, and building apps to Wasm also needs LLVM's `wasm-ld` (the `lld` package). Then:
 
 ```sh
 mise trust && mise install
@@ -788,7 +796,7 @@ folder ready-built, and takes the place of `../blood-suspend` below. `--data` an
 absolute paths, and LLVM must stay first on the server's `PATH`:
 
 ```sh
-sh native/llvm.sh "$PWD/../vexxel-llvm"   # LLVM 23.1.4: a 2 GB download
+sh native/llvm.sh "$PWD/../vexxel-llvm"   # LLVM 23.1.8: a 2 GB download
 export PATH="$PWD/../vexxel-llvm/bin:$PATH"
 BLOOD_SRC=/path/to/fork STOCK=$HOME/.blood/toolchains/v0.0.27 sh native/compiler.sh "$PWD/../blood-suspend"
 COMPILER=$PWD/../blood-suspend sh native/build.sh "$PWD/../vexxel-native"
@@ -884,10 +892,18 @@ and deployed again; the server's log says why. What we met in our own apps and p
   dependency already brings it in.
 - A grant in a package's `grants` needs a `source`, such as `source: .Blood`.
 - An HTTP client, or anything else that needs `tls.Tls`, has to provide a TLS layer itself, also
-  when it only calls plain HTTP: add the `tls` package (capability `.Fs`) to `deps` and provide the
-  layer once, in `main`. `tls.Disabled` is enough for plain HTTP, and refuses every HTTPS call. An
-  app that calls HTTPS needs a real one, such as `tls.Unaudited`, which Blood has not had audited.
-  With `tls` in `deps`, remove a grant to `["http", "tls"]`.
+  when it only calls plain HTTP: add the `tls` package (capability `.Fs`) to `deps` and provide one
+  layer, once, in `main`. With `tls` in `deps`, remove a grant to `["http", "tls"]`.
+  - Plain HTTP only: `tls.Disabled`, which refuses every HTTPS call.
+  - HTTPS: `tls.awslc.Live` with `tls.awslc.Sys`, over AWS-LC, as the server itself now uses, or
+    `tls.Unaudited`, written in Blood. The first also needs `Dep { name: "tls.awslc", source:
+    .Blood, allow_ffi: true, caps: [.Fs, .Random] }`, and it does not renew traffic keys by itself:
+    a very long connection has to call `update_keys`. The image carries its archive for x86-64
+    Linux, the one system that runs native apps, with AWS-LC's licences beside it in
+    `/opt/vexxel/compiler/v1`.
+  - **Neither is audited.** Blood's TLS documentation says not to use it in production, and its
+    0.0.28 notes say the same of its crypto and TLS packages and their bindings, the AWS-LC ones
+    included.
 - **This one compiles and behaves differently.** In a struct or variant pattern (`match`, `is`,
   `let`, `catch`), `{ CONST }` now binds a new local called `CONST`, so it matches any value. Write
   `{ CONST: CONST }` to match the constant. `blood rewrite` did not change this in code we tried,
