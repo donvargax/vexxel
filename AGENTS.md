@@ -17,6 +17,8 @@
   `.github/workflows/ci.yml` says what CI runs when.
 - Write tests as [docs/engineering.md](docs/engineering.md#tests) says: scenarios first, run both
   ways, and stateful property tests for the domain.
+- Every bug fix must land with a regression test that would catch the bug if it returned. Fixes to
+  CI configuration are exempt.
 - A change to a feature file or a step needs `mise run generate`; commit the generated test.
 - Commit messages are Conventional Commits. A push to `main` that passes CI is released when a
   commit's type calls for it, and the types choose the version number
