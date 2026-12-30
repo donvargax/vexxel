@@ -90,7 +90,7 @@ test "the public door answers every request, however many are waiting" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe } {
         provide { std.sys.MemFs, NoHostnames } {
             let stop = std.sync.WaitFlag.new()
-            provide { Answers, Held, apps.Meters, Counters, apps.LoadedHost, apps.LinuxDescriptors } {
+            provide { Answers, Held, apps.Meters, Counters, Watches, apps.LoadedHost, apps.LinuxDescriptors } {
                 try {
                     // The app's own slots are not what is tested here.
                     let site: Site = Site { data: "/data", limits: apps.parse_limits("{\"default\":{\"slots\":1000}}")? }
@@ -212,7 +212,7 @@ test "a native app's requests reach its owning lane with no other lane between, 
             let seen = std.sync.Shared.new_mutex<Vec<Seen>>(Vec.new<Seen>())
             defer std.sync.Shared.release_mutex(move owners)
             defer std.sync.Shared.release_mutex(move seen)
-            provide { Owned(owners, seen), apps.Gates, apps.Meters, Counters, apps.LoadedHost, apps.LinuxDescriptors } {
+            provide { Owned(owners, seen), apps.Gates, apps.Meters, Counters, Watches, apps.LoadedHost, apps.LinuxDescriptors } {
                 try {
                     let site: Site = Site { data: "/data", limits: apps.parse_limits("{\"default\":{\"slots\":1000}}")? }
                     std.sys.Fs.make_dir_all("/data/apps")?
@@ -314,7 +314,7 @@ test "deploys of new names leave a request under way at a hostname alone, and ar
                 let https: HttpsDoor = open_https(o, "/data")
                 defer released_https(move https)
                 let at: u64 = std.sync.Shared.with_mutex<Doors, u64>(https.all, |mut d: Doors| -> u64 { d.port })
-                provide { Answers, HeldSlow, apps.Meters, Counters, apps.LoadedHost, HttpsHostnames(https.all, https.coming, "") } {
+                provide { Answers, HeldSlow, apps.Meters, Counters, Watches, apps.LoadedHost, HttpsHostnames(https.all, https.coming, "") } {
                     scope {
                         let server = fork {
                             try { run_public(o, site, 0, stop, https)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }

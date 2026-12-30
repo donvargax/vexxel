@@ -40,7 +40,7 @@ priv fn noted(all: std.sync.Shared<std.sync.Mutex<Vec<u64>>>, status: u64) -> u6
 /// 200 and how many 503.
 priv fn three_tries(runners: u64, flags: Vec<str>, refusals: u64) -> (u64, u64) needs { Hostnames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, std.Log, http.HostLookup, std.test.Asserts } {
     let answered: (u64, u64) = (0, 0)
-    provide { SlowTries(runners), NoReadings, Answers, apps.Gates, Counters } {
+    provide { SlowTries(runners), NoReadings, Answers, apps.Gates, Counters, Watches } {
         try {
             let site: Site = Site { data: "/data", limits: apps.parse_limits("{}")? }
             std.sys.Fs.make_dir_all("/data/apps")?

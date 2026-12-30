@@ -53,6 +53,8 @@ The aim is one server where:
   `https://APP.DOMAIN/` with a domain of yours ([hostnames](#apps-at-their-own-hostnames)). It also
   stays at `/APP/` over plain HTTP. A browser shows no warning once you have run `vexxel trust`.
 - A Wasm app can keep [its own data](#an-apps-data) in SQLite. A native app opens its own database.
+- Opt-in [liveness, readiness and startup checks](#checks) for each app. A stuck native app is
+  restarted and an app that is not ready gets no traffic; a busy one is left alone.
 - One container image holds the server, Devour and the compiler.
 
 A link pass turns waiting handlers into state machines, which is how they pause.
@@ -82,7 +84,6 @@ The same technique, for plain Blood programs, is published as an experiment at [
 ## Next
 
 - CPU and memory requests per app.
-- Liveness and readiness checks.
 - Certificates from Let's Encrypt for apps on a public domain.
 
 The full list is in the [roadmap](ROADMAP.md), including the waits that can hang a worker route,
@@ -281,7 +282,7 @@ refuses a deploy.
 - Browsers take every name under `localhost` to be their own computer. Other programs may not: with
   `curl` it works, or use `--resolve`. From another computer use `--domain`.
 - An app with a database, and a waiting request, behave as they do at `/APP/`: both doors share the
-  app's limits.
+  app's limits and its [checks](#checks). An app that is not ready answers 503 at its hostname too.
 - A deploy of a new name closes idle browser connections to the hostnames, which reconnect. Requests
   under way finish.
 
@@ -514,7 +515,7 @@ version to go back to. [The command's example](#try-it) deploys two versions and
 
 - **Public** (`127.0.0.1:8080`): a request for `/APP` or `/APP/PATH` runs the app. The reply carries
   `x-deployment`, the id of what served it. It is 500 when the app exits with an error, 503 when
-  the server stops it (instructions, a fault), 429 when the app is over its limits and 404 when
+  the server stops it (instructions, a fault) or its [checks](#checks) say it is not ready, 429 when the app is over its limits and 404 when
   no app has the name.
 - **Hostnames** (`127.0.0.1:443`, HTTPS): `https://APP.localhost/PATH` runs the app as `/APP/PATH` does
   ([more](#apps-at-their-own-hostnames)).
@@ -670,6 +671,94 @@ runner busy waits too, with no limit on the number unless you start the server w
 `--max-tries N`. N counts the tries running and waiting together, a try over it is answered 503, and
 0 takes none. With `--runners 0` there is no such queue and the setting does nothing.
 
+### Checks
+
+An app can have checks: requests the server makes itself, to tell when the app can take traffic and
+when it is stuck. An app without them is sent traffic as soon as it is deployed and is never
+restarted for its health. They go in the `--limits` file, for each app by name:
+
+```json
+{"checks": {"web": {
+  "liveness":  {"path": "/alive", "interval_ms": 5000},
+  "readiness": {"path": "/ready", "interval_ms": 1000}
+}}}
+```
+
+- **`liveness`**: a native app that fails it is restarted. A Wasm app starts afresh for each request,
+  so there is no copy to restart: the failure is only reported, and the app goes on answering.
+- **`readiness`**: until it passes, and again after it fails, the app gets no ordinary requests.
+- **`startup`**: until it passes, the other two wait and the app gets no ordinary requests. A native
+  app that fails it is restarted.
+
+A check is a `GET` of `path`, without `/APP`, with `Host: vexxel` and `User-Agent: vexxel-check`.
+It passes with a status from 200 to 399, and a Wasm app must also exit with 0. A check starts a
+native app that is not running. A misspelt setting stops the server from starting, with a message
+that names it. The file is read when the server starts.
+
+**While an app is not ready its callers get a 503**, with `Retry-After` in seconds:
+
+```
+{"error":"app.not-ready","message":"web is not ready: its readiness check has not passed yet"}
+```
+
+The message can also say that the app is starting, that its check is failing, or that it is
+restarting and why. Requests that were already in the app go on. An app runs as one copy, so a
+deploy, a rollback to another version, a restart or a crash closes it until the next copy passes.
+
+**How a busy app is told from a stuck one:**
+
+- A check goes ahead of the app's queue, and past its `slots` and its `fuel_per_sec`.
+- Its clock starts when the app's code gets it, and counts only while the app could work on it.
+  When something else had the thread, the app's own long request or a neighbour's, that whole time
+  counts as one look (`look_ms`) at most.
+- A check that cannot begin, or go on, because a request of the app holds the thread, or waits
+  with a lock, is busy. So is one that a full worker pool turned away while the app had requests in
+  progress. Busy is neither a pass nor a failure.
+- An app gets one check at a time. The next waits for it, for at most its `timeout_ms` of the app's
+  time, so checks do not keep each other out.
+- Only `failures` in a row count.
+
+So an app with every worker in a long request is not restarted. A check that needs what those
+requests have used up, such as a connection from the app's own pool, does fail: give it a path that
+needs nothing of the kind. A check on a [worker route](#requests-that-wait) takes a worker as any
+request does: in an app with one worker and no room to queue, a caller of a worker route who comes
+during a check gets the pool's 503. A check on an ordinary route takes none.
+
+From outside, a long request and one that never ends look the same. `stuck_after_ms` says how long
+is too long: the app is restarted once its own requests have kept the liveness check out for that
+long, by a lock or a full pool, and none has ended. Without it the app is shown as busy for as long as
+it lasts. A request that never gives its thread back, such as an endless loop, cannot be interrupted
+at all: that app is shown as busy and is not restarted, whatever its checks say.
+
+**A restart** ends the copy as a [crash](#native-apps) does. Requests in progress are answered 503 with
+the reason, such as `the app failed its liveness check`, the app's own cleanup does not run, and what
+the copy held stays in memory until the server restarts, as does any thread it started. The next
+copy starts after a wait that doubles each time.
+
+| Key | Default | What it sets |
+| --- | --- | --- |
+| `path` | needed | What is asked for. It starts with `/`. |
+| `interval_ms` | 10,000 | From the start of one check to the start of the next. |
+| `timeout_ms` | 1,000 | How long the app may work on a check. |
+| `failures` | 3 | Failures in a row that restart the app or close it. As many unanswered checks of a kind may be in the app at once. |
+| `passes` | 1 | Passes in a row that open the app. Not for `liveness`. |
+| `look_ms` | 100 | How often the server looks at the check, so also how late it can begin or be failed. The shortest of the file sets the pace for all. |
+| `restart_ms`, `restart_most_ms` | 10,000 and 300,000 | The first wait before a restart, and the longest. Not for `readiness`. |
+| `steady_ms` | 600,000 | An app that ran this long starts the waits over. Not for `readiness`. |
+| `stuck_after_ms` | none | See above. Only for `liveness`. |
+
+The defaults are this project's own choices: the first four are Kubernetes' and the waits are those
+after a crash. With them, a native app whose liveness check began to fail was closed 21.5 s later.
+It answered again 20 s after that: the wait of 10 s, and one more interval because it is not ready in
+its first second. A server with checks for two apps used about 0.5% more of one
+core while idle than the same server without, and requests were no slower (one run on a shared
+4-core virtual machine).
+
+A Wasm check runs on one of the 4 request threads until the guest ends or its `fuel` is spent, about
+0.07 s for a loop with the default `fuel` on that machine. A deploy waits for a check that is in the app, but not
+beyond its `timeout_ms`: when only checks that had no answer in time are left, the server ends that
+copy, also if the deploy is then refused.
+
 ### Native apps
 
 **For a real app, use a native app.** The public door forwards `GET`, `HEAD`, `POST`, `PUT`,
@@ -713,7 +802,8 @@ running version keeps answering.
   503, and the server and the other apps carry on. The instance that crashed is never entered
   again. The app answers 503 while it waits 10, 20, 40, 80, 160 and then 300 seconds; after the
   wait the next request starts a fresh copy of the same version. An instance that ran for 10
-  minutes starts the waits over. A deploy or a rollback waits for nothing.
+  minutes starts the waits over. A deploy or a rollback waits for nothing. An app with
+  [checks](#checks) needs no request to start it again, and can be restarted for failing one.
   - What the crashed copy held stays until the server restarts: in a small app with a database,
     12 to 19 MB of memory and 3 open files each time. Restarting interrupts every app.
   - It does not undo what the app wrote into memory before the fault, or free a lock it held: a
@@ -841,6 +931,15 @@ name as the service, and every second the counters that are on `/metrics` (reque
 refusals, instructions, time, peak memory, each labelled `app`). They are pushed rather than
 scraped, so the collector needs no key.
 
+An app with [checks](#checks) has more of them: `vexxel_liveness_failures_total`,
+`vexxel_readiness_failures_total` and `vexxel_startup_failures_total`; `vexxel_checks_busy_total`,
+the checks that were kept waiting; `vexxel_restarts_total`; `vexxel_withheld_total`, the requests
+answered 503 because it was not ready; and `vexxel_ready`, 1 while it takes traffic and 0
+while it is not ready or waits to restart. Its log says when a
+check first fails (`readiness check failed: exit code 1`), when it has failed as often as it may,
+when the app stops or starts taking traffic (`ready for traffic`), and why it was restarted. The
+checks themselves are in no trace and in no count of requests.
+
 ### The dashboard
 
 It reads what was sent back from `devour web`: give its address as
@@ -850,13 +949,18 @@ that the header switches between and a cookie remembers. It fits a phone.
 - **Apps** (`/`): request rate, failures, latency and memory; a row for each app; and the deploys,
   rollbacks and errors of the last 24 hours. It reloads every 3 seconds.
 - **One app** (`/apps/APP`): its version and limits, charts of requests, failures and latency over
-  15 minutes, 1 hour or 24 hours with its deploys marked, its guest memory, and the versions kept.
+  15 minutes, 1 hour or 24 hours with its deploys marked, its guest memory, and the versions kept. An app with [checks](#checks) has a table of them with
+  what came of each last.
 - **Logs** (`/logs`): the last 24 hours, newest first, by app, text and level.
 - **Traces** (`/traces`): the newest requests of the last hour and the spans of the one picked.
 
 `no data` means the dashboard has no measurement to show for that time range. If Devour is
 unreachable, the page warns you and can show `no data` even when Devour has stored measurements.
 A count of 0 is a measured zero. A small positive rate can round to 0.0. Times are UTC.
+
+An app whose checks have something to say shows that as its state, also without Devour: `Starting`,
+`Not ready`, `Restarting`, `Failing` or `Busy`. `/api/apps` has it as `health`, which is `ok` when all
+is well and `null` for an app without checks.
 
 `/api/apps` covers the last minute. It reports fuel and request time per second and the most
 memory a guest has used in a request.
@@ -868,8 +972,8 @@ server: the fonts are the reader's own, and the one script is the theme buttons'
 Devour gives up a search after 3 seconds and leaves results out of an answer that grows too large.
 When it says it did, the page says its data is partial.
 
-The dashboard does not show CPU, the size of an app's data, or a state for an app that stopped
-after a fault: the server does not record them. It has no deploy or rollback button, since the
+The dashboard does not show CPU, the size of an app's data, or, for an app without checks, that it
+stopped after a fault: the server does not record them. It has no deploy or rollback button, since the
 browser's session can only read.
 
 ### Known limits

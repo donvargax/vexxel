@@ -51,6 +51,15 @@ pub shareable service Runner {
     fn claim(_app: str, lane: u64) -> u64 { lane }
     /// Whether a native app can take no request now (`NativeHost.locked`).
     fn locked(_app: str, _lane: u64) -> bool { false }
+    /// The request that `locked` is about, by its ticket; 0 when there is none.
+    fn holder(_app: str, _lane: u64) -> u64 { 0 }
+    /// Which running copy of a native app this is: another number after it stopped or crashed and
+    /// was started again; 0 while none runs.
+    fn copy(_app: str) -> u64 { 0 }
+    /// How long until a native app that crashed or was retired may start again, in nanoseconds.
+    fn resting(_app: str) -> u64 { 0 }
+    /// Ends a native app's copy for `why`, on its lane (`NativeHost.retire`).
+    fn retire(_app: str, _lane: u64, _why: str, _wait: Option<Backoff>) {}
     /// As `answer`, on a lane: the call may be left suspended, to be ended by `NativeHost.wait`.
     fn begin(_lane: u64, _ticket: u64, _id: str, _request: [u8], _bounds: Bounds) -> Turn { Turn.Done(no_reply("this server takes no native apps")) }
 }

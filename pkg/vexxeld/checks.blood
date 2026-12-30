@@ -1,0 +1,541 @@
+/// Runs the checks an operator gave an app (`pkg/apps/checks.blood`) and does what they ask for:
+/// keeps ordinary requests out of an app that is not ready, and restarts a native app that is
+/// stuck. A server whose limits file has no `checks` does none of this.
+///
+/// How a busy app is told from a stuck one:
+/// - A check goes ahead of the app's queue, and past its slots and its budget.
+/// - Its clock counts only while the app's lane was free to run it. A lane looks at its checks once
+///   in each of its turns, and one look adds no more than `look_ms`, however long the turn was.
+/// - A check that cannot begin or go on, because the app holds the lane's thread or holds a lock
+///   that keeps every other request of it waiting, is busy: it does not fail.
+/// - Nor does one that a full worker pool turned away while the app had requests in progress.
+/// - An app gets one check at a time, so that its checks do not keep each other out.
+/// From here, one long request and one that never ends look the same. How long is too long is the
+/// operator's to say, with `stuck_after_ms`.
+namespace vexxeld
+
+/// What the server knows of a checked app. The arrays go by the check's place in `apps.KINDS`.
+pub struct Watched {
+    /// The version, and the running copy of a native app, that the rest is about.
+    id: str,
+    copy: u64,
+    health: apps.Health,
+    /// It has been open to requests.
+    opened: bool,
+    due_ns: [u64; 3],
+    running: [bool; 3],
+    /// When a check that could not begin was last counted as busy.
+    counted_ns: [u64; 3],
+    /// What came of each check last.
+    last: Vec<str>,
+    busy: bool,
+    /// The app's worker pool was full when it was last checked.
+    crowded: bool,
+    /// How long its own requests have kept its liveness check out, none of them ending.
+    kept_out_ns: u64,
+    /// Until when it rests before a restart, and why.
+    rests_until_ns: u64,
+    why: str,
+}
+
+pub shareable service Watch {
+    /// How many looks have been asked for.
+    fn looks() -> u64
+    fn look_again()
+    fn of(app: str) -> Option<Watched>
+    fn change(app: str, edit: |mut Option<Watched>| -> ())
+}
+
+pub layer Watches: Watch {
+    let all: std.sync.Shared<std.sync.Mutex<Map<str, Watched>>> = std.sync.Shared.new_mutex<Map<str, Watched>>(Map.new<str, Watched>())
+    let asked: std.sync.Atomic<u64> = std.sync.Atomic.new(1u64)
+
+    fn looks() -> u64 { asked.load(.Acquire) }
+    fn look_again() { let _ = asked.fetch_add(1u64, .Release) }
+    fn of(app: str) -> Option<Watched> {
+        std.sync.Shared.with_mutex<Map<str, Watched>, Option<Watched>>(all, |mut m: Map<str, Watched>| -> Option<Watched> { m.lookup(app) })
+    }
+    fn change(app: str, edit: |mut Option<Watched>| -> ()) {
+        std.sync.Shared.with_mutex<Map<str, Watched>, ()>(all, |mut m: Map<str, Watched>| -> () {
+            let one: Option<Watched> = m.remove(app)
+            edit(mut one)
+            if move one is .Some(w) { m.insert(app.clone(), move w) }
+        })
+    }
+}
+
+priv fn place(kind: apps.Kind) -> u64 { match kind { .Liveness => 0, .Readiness => 1, .Startup => 2 } }
+
+priv fn new_watched(id: str, c: apps.Checks, now: u64) -> Watched {
+    Watched { id: id.clone(), copy: 0, health: apps.new_health(c), opened: false, due_ns: [0; 3], running: [false; 3], counted_ns: [now; 3], last: ["not run yet", "not run yet", "not run yet"], busy: false, crowded: false, kept_out_ns: 0, rests_until_ns: 0, why: "" }
+}
+
+/// What is known of the version `id` of the app.
+priv fn watched(app: str, id: str, c: apps.Checks) -> Watched needs { Watch, std.sys.Clock } {
+    if Watch.of(app) is .Some(w) { if w.id == id { return w.clone() } }
+    new_watched(id, c, std.sys.Clock.now())
+}
+
+priv fn edit_watched(app: str, id: str, c: apps.Checks, edit: |mut Watched| -> ()) needs { Watch, std.sys.Clock } {
+    let now: u64 = std.sys.Clock.now()
+    Watch.change(app, |mut one: Option<Watched>| -> () {
+        let w: Watched = match std.mem.replace<Option<Watched>>(mut one, .None) {
+            .Some(had) => if had.id == id { had.clone() } else { new_watched(id, c, now) },
+            .None => new_watched(id, c, now),
+        }
+        edit(mut w)
+        one = .Some(move w)
+    })
+}
+
+/// Has `vexxel_ready` say whether ordinary requests get to the app: not while its checks withhold
+/// them, nor while it rests before a restart.
+priv fn tell_ready(app: str, id: str, c: apps.Checks) needs { Watch, Stats, std.sys.Clock } {
+    let w: Watched = watched(app, id, c)
+    let open: bool = apps.takes_traffic(w.health) && w.rests_until_ns <= std.sys.Clock.now()
+    Stats.checked(app, if open { .Ready } else { .NotReady })
+}
+
+/// The same for every app with checks, as time alone ends a rest and a deploy starts over.
+pub fn tell_all_ready(site: Site) needs { apps.Gate, Watch, Stats, std.sys.Clock } {
+    let .Some(all) = site.limits.checks else { return }
+    for (app, c) in all.entries() {
+        let id: str = apps.Gate.kept_id(app)
+        if !id.is_empty() { tell_ready(app, id, c) }
+    }
+}
+
+/// A new copy of the same version: nothing is known of it but what came of the checks before.
+priv fn renewed(w: Watched, c: apps.Checks, copy: u64, now: u64) -> Watched {
+    let to: Watched = new_watched(w.id, c, now)
+    to.copy = copy
+    to.last = w.last.clone()
+    to
+}
+
+/// Notes which copy of a native app runs, and until when it rests after a crash: another copy than
+/// before has yet to pass its checks. Asked on the app's lane.
+priv fn note_copy(app: str, id: str, c: apps.Checks) needs { apps.Runner, Watch, std.sys.Clock } {
+    let copy: u64 = apps.Runner.copy(app)
+    let rest: u64 = apps.Runner.resting(app)
+    let now: u64 = std.sys.Clock.now()
+    let until: u64 = std.u64.saturating_add(now, rest)
+    edit_watched(app, id, c, |mut w: Watched| -> () {
+        if w.copy != 0 && w.copy != copy { w = renewed(w, c, copy, now) }
+        w.copy = copy
+        if rest == 0 { return }
+        if w.why.is_empty() { w.why = "the app crashed" }
+        w.rests_until_ns = until
+        w.due_ns = [until; 3]
+    })
+}
+
+priv fn seconds(ms: u64) -> u64 { ms / 1000 + (if ms % 1000 == 0 { 0 } else { 1 }) }
+
+priv fn milliseconds(ns: u64) -> u64 { ns / 1000000 + 1 }
+
+/// The answer for a request of an app that takes none yet; `.None` when it does, as every app
+/// without checks.
+pub fn not_ready(site: Site, app: str) -> Option<http.Response> needs { apps.Gate, Watch, Stats, std.sys.Clock } {
+    let .Some(c) = apps.checks_of(site.limits, app) else { return .None }
+    let id: str = apps.Gate.kept_id(app)
+    if id.is_empty() { return .None }
+    let w: Watched = watched(app, id, c)
+    if apps.takes_traffic(w.health) { return .None }
+    Stats.checked(app, .Withheld)
+    let now: u64 = std.sys.Clock.now()
+    let kind: apps.Kind = if w.health.started { .Readiness } else { .Startup }
+    let wait: u64 = match apps.check_of(c, kind) { .Some(check) => check.interval_ms, .None => 0 }
+    let why: str = if !w.health.started { "$app is starting: its startup check has not passed yet" } else if w.opened { "$app is not ready: its readiness check is failing" } else { "$app is not ready: its readiness check has not passed yet" }
+    if w.rests_until_ns > now {
+        wait = milliseconds(w.rests_until_ns - now)
+        why = "$app is restarting: ${w.why}"
+    }
+    .Some(problem(503, "app.not-ready", why).with_header("retry-after", "${std.num.max<u64>(seconds(wait), 1)}"))
+}
+
+/// The same for a native app on its lane, which knows whether the copy that was ready still runs.
+pub fn not_ready_here(site: Site, app: str) -> Option<http.Response> needs { apps.Runner, apps.Gate, Watch, Stats, std.sys.Clock } {
+    let .Some(c) = apps.checks_of(site.limits, app) else { return .None }
+    let id: str = apps.Gate.kept_id(app)
+    if id.is_empty() || !(apps.Gate.kept_native(app) ?? false) { return .None }
+    note_copy(app, id, c)
+    not_ready(site, app)
+}
+
+/// An ordinary request that was suspended in the app has ended: those that keep a check out are
+/// getting somewhere. One answered at once says nothing of them: a full pool answers so too.
+pub fn progressed(site: Site, app: str) needs { Watch } {
+    if apps.checks_of(site.limits, app) is .None { return }
+    Watch.change(app, |mut one: Option<Watched>| -> () {
+        if one is .Some(had) {
+            let w: Watched = had.clone()
+            w.crowded = false
+            w.kept_out_ns = 0
+            one = .Some(move w)
+        }
+    })
+}
+
+/// A check whose call is suspended on its app's lane.
+priv struct Asked {
+    app: str,
+    id: str,
+    kind: apps.Kind,
+    /// How long the app has had for it.
+    spent_ns: u64,
+    /// Its time is over and it has failed; its call is still there.
+    late: bool,
+}
+
+/// What a lane keeps of the checks it runs: the calls by their tickets, and when it last looked.
+pub struct Looks { asked: Map<u64, Asked>, at_ns: u64 }
+
+pub fn no_looks() -> Looks needs { std.sys.Clock } { Looks { asked: Map.new<u64, Asked>(), at_ns: std.sys.Clock.now() } }
+
+/// Whether the check is to begin now. The other two wait for the startup check.
+priv fn is_due(w: Watched, kind: apps.Kind, now: u64) -> bool {
+    let at: u64 = place(kind)
+    (kind == .Startup) != w.health.started && !w.running[at] && w.due_ns[at] <= now
+}
+
+/// The checks in the order they fell due, so that none is always behind another.
+priv fn by_turn(w: Watched) -> Vec<apps.Kind> {
+    let due: Vec<(u64, u64)> = []
+    for kind in apps.KINDS { due.push((w.due_ns[place(kind)], place(kind))) }
+    due.sort()
+    let turn: Vec<apps.Kind> = []
+    for (_ns, at) in due { turn.push(apps.KINDS[at]) }
+    turn
+}
+
+/// Whether a check of the app is in progress and still has time.
+priv fn has_a_check(l: Looks, app: str) -> bool {
+    for (_ticket, a) in l.asked.entries() { if a.app == app && !a.late { return true } }
+    false
+}
+
+/// Marks a due check as begun; false when another lane was first.
+priv fn begun(app: str, id: str, c: apps.Checks, kind: apps.Kind, check: apps.Check, now: u64) -> bool needs { Watch, std.sys.Clock } {
+    let mine: bool = false
+    edit_watched(app, id, c, |mut w: Watched| -> () {
+        if !is_due(w, kind, now) { return }
+        w.due_ns[place(kind)] = std.u64.saturating_add(now, apps.ns_of_ms(check.interval_ms))
+        w.running[place(kind)] = true
+        mine = true
+    })
+    mine
+}
+
+/// Records what came of a check, counts it, and logs what changed.
+priv fn check_result(app: str, id: str, c: apps.Checks, kind: apps.Kind, passed: bool, said: str) -> apps.Health needs { Watch, Stats, std.Log, std.sys.Clock } {
+    let before: apps.Health = apps.new_health(c)
+    let now: apps.Health = before
+    edit_watched(app, id, c, |mut w: Watched| -> () {
+        before = w.health
+        now = apps.after(c, w.health, kind, passed)
+        w.health = now
+        w.running[place(kind)] = false
+        w.last[place(kind)] = if passed { "passed: $said" } else { "failed: $said" }
+        w.busy = false
+        w.crowded = false
+        w.kept_out_ns = 0
+        if apps.takes_traffic(now) { w.opened = true }
+    })
+    if !passed { Stats.checked(app, .Failed(kind)) }
+    let open: bool = apps.takes_traffic(now)
+    tell_ready(app, id, c)
+    let name: str = apps.name_of(kind)
+    let fails: u64 = match kind { .Liveness => now.live_fails, .Readiness => now.ready_fails, .Startup => now.start_fails }
+    let most: u64 = match apps.check_of(c, kind) { .Some(check) => check.failures, .None => 0 }
+    if !passed && fails == most && kind != .Readiness {
+        std.Log.log(.Error, app, "$name check failed $fails times in a row: $said", [])
+    } else if !passed && fails == 1 {
+        std.Log.log(.Warn, app, "$name check failed: $said", [])
+    }
+    if open && !apps.takes_traffic(before) { std.Log.log(.Info, app, "ready for traffic", []) }
+    if !open && apps.takes_traffic(before) { std.Log.log(.Warn, app, "not ready: $name check failed $fails times in a row: $said", []) }
+    now
+}
+
+/// The check could not be answered because the app was busy: it neither passed nor failed.
+priv fn was_busy(app: str, id: str, c: apps.Checks, kind: apps.Kind, now: u64) needs { Watch, Stats, std.sys.Clock } {
+    Stats.checked(app, .Busy)
+    edit_watched(app, id, c, |mut w: Watched| -> () {
+        w.busy = true
+        w.counted_ns[place(kind)] = now
+        w.last[place(kind)] = "busy: the app's own requests keep it waiting"
+    })
+}
+
+/// Counts the checks that should have begun an interval ago and could not.
+priv fn count_waiting(site: Site) needs { apps.Gate, Watch, Stats, std.sys.Clock } {
+    let .Some(all) = site.limits.checks else { return }
+    let now: u64 = std.sys.Clock.now()
+    for (app, c) in all.entries() {
+        let id: str = apps.Gate.kept_id(app)
+        if id.is_empty() { continue }
+        // Kept from here on, so that how long it has been due is known.
+        edit_watched(app, id, c, |mut _w: Watched| -> () {})
+        for kind in apps.KINDS {
+            let .Some(check) = apps.check_of(c, kind) else { continue }
+            let w: Watched = watched(app, id, c)
+            // It waits for another check, not for the app's requests.
+            if w.running[0] || w.running[1] || w.running[2] { continue }
+            let from: u64 = std.num.max<u64>(w.due_ns[place(kind)], w.counted_ns[place(kind)])
+            if is_due(w, kind, now) && std.u64.saturating_add(from, apps.ns_of_ms(check.interval_ms)) <= now { was_busy(app, id, c, kind, now) }
+        }
+    }
+}
+
+/// Has the lanes look at the checks until `stop`: every shortest `look_ms` of the file.
+pub fn keep_looking(site: Site, stop: std.sync.WaitFlag) needs { apps.Gate, apps.NativeHost, Watch, Stats, std.sys.Clock } {
+    let .Some(all) = site.limits.checks else { return }
+    let every: u64 = std.u64.MAX
+    for (_app, c) in all.entries() {
+        for kind in apps.KINDS { if apps.check_of(c, kind) is .Some(check) { every = std.num.min<u64>(every, check.look_ms) } }
+    }
+    if every == std.u64.MAX { return }
+    while !stop.wait_timeout(apps.ns_of_ms(every)) {
+        count_waiting(site)
+        tell_all_ready(site)
+        Watch.look_again()
+        for lane in 0u64..apps.LANES { apps.NativeHost.wake(lane) }
+    }
+}
+
+/// Whether a check with this answer passes.
+priv fn good_status(status: u16) -> bool { status >= 200 && status < 400 }
+
+/// A check as the app gets it.
+priv fn check_request(check: apps.Check) -> str {
+    "GET ${check.path} HTTP/1.1\r\nHost: vexxel\r\nUser-Agent: vexxel-check\r\nContent-Length: 0\r\n\r\n"
+}
+
+/// Runs a Wasm app's due checks. Any lane does, and is taken for as long as the guest runs: its
+/// fuel ends it.
+priv fn look_at_wasm(site: Site, app: str, id: str, c: apps.Checks, now: u64) needs { apps.Runner, apps.Gate, Watch, Stats, std.Log, std.sys.Clock } {
+    for kind in apps.KINDS {
+        let .Some(check) = apps.check_of(c, kind) else { continue }
+        if !is_due(watched(app, id, c), kind, now) || !apps.Gate.try_enter(app) { continue }
+        defer apps.Gate.leave(app)
+        let .Some(version) = apps.Gate.kept(app) else { continue }
+        if version.id != id || version.native || !begun(app, id, c, kind, check, now) { continue }
+        let started: u64 = std.sys.Clock.now()
+        // A guest is given its path as a request's is: without the first `/` and the query.
+        let end: u64 = std.bytes.find_byte(std.bytes.of_str(check.path).view_of(), 0, check.path.len(), 63u8)
+        let path: str = check.path[1..end].clone()
+        let request: Vec<u8> = std.bytes.of_str(check_request(check))
+        let ran: apps.Ran = apps.Runner.run(version.module.view_of(), path, request.view_of(), bounds_of(site, app, id))
+        let took: u64 = std.sys.Clock.now() - started
+        // Without a status of its own a guest answers 200.
+        let status: u16 = if ran.status == 0 { 200 } else { ran.status }
+        let in_time: bool = took < apps.ns_of_ms(check.timeout_ms)
+        let passed: bool = ran.fault.is_empty() && ran.code == 0 && good_status(status) && in_time
+        let said: str = if !ran.fault.is_empty() { ran.fault.clone() } else if ran.code != 0 { "exit code ${ran.code}" } else if !in_time { "no answer in ${check.timeout_ms} ms" } else { "status $status" }
+        let _ = check_result(app, id, c, kind, passed, said)
+    }
+}
+
+/// The answer of Blood's worker pool when it is full, which the app's code never saw.
+priv fn pool_is_full(got: apps.Reply) -> bool {
+    got.fault.is_empty() && got.status == 503 && got.head.lower().contains("retry-after:") && got.body.view_of() == b"Service Unavailable"
+}
+
+/// How many of the app's checks have had no answer in time and are still there; of one kind, when
+/// it is given.
+priv fn unanswered_checks(l: Looks, app: str, kind: Option<apps.Kind>) -> u64 {
+    let n: u64 = 0
+    for (_ticket, a) in l.asked.entries() {
+        let wanted: bool = match kind { .Some(k) => a.kind == k, .None => true }
+        if a.app == app && a.late && wanted { n += 1 }
+    }
+    n
+}
+
+/// Ends the app's copy. Its checks' calls answer at the lane's next wait, and count no more.
+priv fn end_copy(app: str, id: str, c: apps.Checks, lane: u64, mut l: Looks, why: str, wait: Option<apps.Backoff>) needs { apps.Runner, Watch, std.sys.Clock } {
+    apps.Runner.retire(app, lane, why, wait)
+    for ticket in l.asked.keys() {
+        let .Some(a) = l.asked.lookup(ticket) else { continue }
+        if a.app != app { continue }
+        a.late = true
+        l.asked.insert(ticket, move a)
+    }
+    let now: u64 = std.sys.Clock.now()
+    let rest: u64 = apps.Runner.resting(app)
+    edit_watched(app, id, c, |mut w: Watched| -> () {
+        w = renewed(w, c, 0, now)
+        w.why = why.clone()
+        w.rests_until_ns = std.u64.saturating_add(now, rest)
+    })
+}
+
+priv fn restart(app: str, id: str, c: apps.Checks, lane: u64, mut l: Looks, why: str, check: apps.Check) needs { apps.Runner, Watch, Stats, std.Log, std.sys.Clock } {
+    end_copy(app, id, c, lane, mut l, why, .Some(apps.backoff_of(check)))
+    Stats.checked(app, .Restarted)
+    tell_ready(app, id, c)
+    std.Log.log(.Error, app, "restarted: $why", [])
+}
+
+/// Restarts a native app that has failed as often as it may; whether it had.
+priv fn restart_failed(app: str, id: str, c: apps.Checks, lane: u64, mut l: Looks, h: apps.Health) -> bool needs { apps.Runner, Watch, Stats, std.Log, std.sys.Clock } {
+    if !apps.has_failed(c, h) { return false }
+    let kind: apps.Kind = if h.started { .Liveness } else { .Startup }
+    let .Some(check) = apps.check_of(c, kind) else { return false }
+    restart(app, id, c, lane, mut l, "the app failed its ${apps.name_of(kind)} check", check)
+    true
+}
+
+/// What a native app's check was answered. `others` is how many ordinary requests of the app are
+/// in progress.
+priv fn answered_check(app: str, id: str, c: apps.Checks, kind: apps.Kind, l: Looks, others: u64, got: apps.Reply) -> apps.Health needs { Watch, Stats, std.Log, std.sys.Clock } {
+    // Checks that hang fill the pool too: then it is not the app's requests that do.
+    if pool_is_full(got) && others > 0 && unanswered_checks(l, app, .None) == 0 {
+        was_busy(app, id, c, kind, std.sys.Clock.now())
+        edit_watched(app, id, c, |mut w: Watched| -> () {
+            w.running[place(kind)] = false
+            w.crowded = true
+        })
+        return watched(app, id, c).health
+    }
+    let passed: bool = got.fault.is_empty() && good_status(got.status)
+    check_result(app, id, c, kind, passed, if got.fault.is_empty() { "status ${got.status}" } else { got.fault })
+}
+
+/// The answer that came for `ticket`, when that was a check's; whether it was.
+pub fn check_ended(site: Site, lane: u64, mut l: Looks, held: Map<str, u64>, ticket: u64, got: apps.Reply) -> bool needs { apps.Runner, apps.Gate, Watch, Stats, std.Log, std.sys.Clock } {
+    let .Some(a) = l.asked.remove(ticket) else { return false }
+    apps.Gate.leave(a.app)
+    let .Some(c) = apps.checks_of(site.limits, a.app) else { return true }
+    if a.late { return true }
+    let h: apps.Health = answered_check(a.app, a.id, c, a.kind, l, held.lookup(a.app) ?? 0, got)
+    let _ = restart_failed(a.app, a.id, c, lane, mut l, h)
+    true
+}
+
+/// Adds this look to the checks the app is working on, and fails those whose time is over; whether
+/// the app was restarted for it. `holder` is the request that keeps the others waiting.
+priv fn spend(app: str, id: str, c: apps.Checks, lane: u64, mut l: Looks, passed_ns: u64, holder: u64) -> bool needs { apps.Runner, Watch, Stats, std.Log, std.sys.Clock } {
+    for ticket in l.asked.keys() {
+        let .Some(a) = l.asked.lookup(ticket) else { continue }
+        if a.app != app || a.late || (holder != 0 && holder != ticket) { continue }
+        let .Some(check) = apps.check_of(c, a.kind) else { continue }
+        a.spent_ns += std.num.min<u64>(passed_ns, apps.ns_of_ms(check.look_ms))
+        a.late = a.spent_ns >= apps.ns_of_ms(check.timeout_ms)
+        let kind: apps.Kind = a.kind
+        let late: bool = a.late
+        l.asked.insert(ticket, move a)
+        if late && restart_failed(app, id, c, lane, mut l, check_result(app, id, c, kind, false, "no answer in ${check.timeout_ms} ms")) { return true }
+    }
+    false
+}
+
+/// Restarts an app whose own requests have kept its liveness check out for as long as the operator
+/// allows; whether they had.
+priv fn stuck(app: str, id: str, c: apps.Checks, lane: u64, mut l: Looks, passed_ns: u64, now: u64, locked: bool, others: u64) -> bool needs { apps.Runner, Watch, Stats, std.Log, std.sys.Clock } {
+    let .Some(check) = c.liveness else { return false }
+    let .Some(most) = check.stuck_after_ms else { return false }
+    let w: Watched = watched(app, id, c)
+    let crowded: bool = w.crowded && others > 0
+    let kept_out: bool = crowded || (locked && (is_due(w, .Liveness, now) || w.running[place(.Liveness)]))
+    let total: u64 = if kept_out { w.kept_out_ns + std.num.min<u64>(passed_ns, apps.ns_of_ms(check.look_ms)) } else { 0 }
+    if total != w.kept_out_ns { edit_watched(app, id, c, |mut to: Watched| -> () { to.kept_out_ns = total }) }
+    if total < apps.ns_of_ms(most) { return false }
+    restart(app, id, c, lane, mut l, if crowded { "the app's workers stayed full while its liveness check waited" } else { "the app held a lock its liveness check waited for" }, check)
+    true
+}
+
+priv fn look_at_native(site: Site, app: str, id: str, c: apps.Checks, lane: u64, mut ticket: u64, mut l: Looks, others: u64, passed_ns: u64, now: u64) needs { apps.Runner, apps.Gate, Watch, Stats, std.Log, std.sys.Clock } {
+    note_copy(app, id, c)
+    let holder: u64 = apps.Runner.holder(app, lane)
+    if spend(app, id, c, lane, mut l, passed_ns, holder) { return }
+    if stuck(app, id, c, lane, mut l, passed_ns, now, holder != 0 && !l.asked.contains(holder), others) { return }
+    // A deploy waits for every request in progress. When only checks without an answer are left,
+    // nothing is lost with the copy that has them.
+    if others == 0 && unanswered_checks(l, app, .None) > 0 {
+        if !apps.Gate.try_enter(app) {
+            end_copy(app, id, c, lane, mut l, "a deploy waited for a check without an answer", .None)
+            std.Log.log(.Warn, app, "stopped for a deploy: a check had no answer", [])
+            return
+        }
+        apps.Gate.leave(app)
+    }
+    for kind in by_turn(watched(app, id, c)) {
+        // One at a time: a check may hold the only worker the next one needs. That one stays due.
+        if has_a_check(l, app) { return }
+        let .Some(check) = apps.check_of(c, kind) else { continue }
+        if !is_due(watched(app, id, c), kind, now) { continue }
+        let by: u64 = apps.Runner.holder(app, lane)
+        let by_check: bool = match l.asked.lookup(by) { .Some(a) => a.late, .None => false }
+        // Every call of the app waits for the one with the lock. The check stays due.
+        if by != 0 && !by_check { continue }
+        // One more call would only be one more without an answer.
+        if by_check || unanswered_checks(l, app, .Some(kind)) >= check.failures {
+            if !begun(app, id, c, kind, check, now) { continue }
+            if restart_failed(app, id, c, lane, mut l, check_result(app, id, c, kind, false, "earlier checks still have no answer")) { return }
+            continue
+        }
+        if !apps.Gate.try_enter(app) { continue }
+        if !begun(app, id, c, kind, check, now) {
+            apps.Gate.leave(app)
+            continue
+        }
+        ticket += 1
+        let request: str = check_request(check)
+        let turn: apps.Turn = apps.Runner.begin(lane, ticket, id, std.bytes.of_str(request).view_of(), bounds_of(site, app, id))
+        match move turn {
+            .Parked => l.asked.insert(ticket, Asked { app: app.clone(), id: id.clone(), kind, spent_ns: 0, late: false }),
+            .Done(got) => {
+                apps.Gate.leave(app)
+                if restart_failed(app, id, c, lane, mut l, answered_check(app, id, c, kind, l, others, got)) { return }
+            },
+        }
+    }
+}
+
+/// One look of a lane at the checks: of the native apps it has, and of any Wasm app. `held` is how
+/// many ordinary requests of each app are suspended on it, and `ticket` the last number it gave.
+pub fn look(site: Site, lane: u64, mut ticket: u64, mut l: Looks, held: Map<str, u64>) needs { apps.Runner, apps.Gate, Watch, Stats, std.Log, std.sys.Clock } {
+    let .Some(all) = site.limits.checks else { return }
+    let now: u64 = std.sys.Clock.now()
+    let passed_ns: u64 = now - l.at_ns
+    l.at_ns = now
+    let at: u64 = 0
+    for (app, c) in all.entries() {
+        // A native app that no request has given a lane yet goes to the next one in turn.
+        let home: u64 = at % apps.LANES
+        at += 1
+        let id: str = apps.Gate.kept_id(app)
+        if id.is_empty() { continue }
+        if !(apps.Gate.kept_native(app) ?? false) {
+            look_at_wasm(site, app, id, c, now)
+        } else if apps.Runner.claim(app, home) == lane {
+            look_at_native(site, app, id, c, lane, mut ticket, mut l, held.lookup(app) ?? 0, passed_ns, now)
+        }
+    }
+}
+
+/// How an app is by its checks: `starting`, `not ready`, `restarting`, `failing`, `busy` or `ok`;
+/// `.None` for one that has none or serves nothing.
+pub fn health_of(site: Site, app: str) -> Option<str> needs { apps.Gate, Watch, std.sys.Clock } {
+    let .Some(c) = apps.checks_of(site.limits, app) else { return .None }
+    let id: str = apps.Gate.kept_id(app)
+    if id.is_empty() { return .None }
+    let w: Watched = watched(app, id, c)
+    .Some(if w.rests_until_ns > std.sys.Clock.now() { "restarting" } else if apps.has_failed(c, w.health) { "failing" } else if !w.health.started { "starting" } else if !w.health.ready { "not ready" } else if w.busy { "busy" } else { "ok" })
+}
+
+/// A check as the app's page shows it.
+pub struct CheckLine { kind: str, path: str, every_ms: u64, timeout_ms: u64, failures: u64, last: str }
+
+pub fn check_lines(site: Site, app: str) -> Vec<CheckLine> needs { apps.Gate, Watch, std.sys.Clock } {
+    let lines: Vec<CheckLine> = []
+    let .Some(c) = apps.checks_of(site.limits, app) else { return lines }
+    let w: Watched = watched(app, apps.Gate.kept_id(app), c)
+    for kind in apps.KINDS {
+        let .Some(check) = apps.check_of(c, kind) else { continue }
+        lines.push(CheckLine { kind: apps.name_of(kind), path: check.path.clone(), every_ms: check.interval_ms, timeout_ms: check.timeout_ms, failures: check.failures, last: w.last[place(kind)].clone() })
+    }
+    lines
+}

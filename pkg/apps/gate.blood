@@ -28,6 +28,8 @@ pub shareable service Gate {
     fn kept(app: str) -> Option<Version>
     /// Whether the kept version is a native app's, without copying it; `.None` when none is kept.
     fn kept_native(app: str) -> Option<bool>
+    /// Its name, without copying it; "" when none is kept.
+    fn kept_id(_app: str) -> str { "" }
     /// Keeps `version` for the app, or with `.None` forgets the one kept.
     fn keep(app: str, move version: Option<Version>)
 }
@@ -81,6 +83,13 @@ pub layer Gates: Gate {
         std.sync.Shared.with_mutex<Map<str, Version>, Option<bool>>(versions, |mut m: Map<str, Version>| -> Option<bool> {
             let .Some(v) = m.get_view(app) else { return .None }
             .Some(v.native)
+        })
+    }
+
+    fn kept_id(app: str) -> str {
+        std.sync.Shared.with_mutex<Map<str, Version>, str>(versions, |mut m: Map<str, Version>| -> str {
+            let .Some(v) = m.get_view(app) else { return "" }
+            v.id.clone()
         })
     }
 

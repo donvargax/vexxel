@@ -32,7 +32,7 @@ test "id-live-01 one definition changed through the server is served [in-process
             let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
             let root: str = folder.path()
             defer std.r#test.TempDir.close_quiet(move folder)
-            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters } {
+            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters, vexxeld.Watches } {
                 provide { InProcess(root, compiler, example) } {
                     let bdd_at: str = ""
                     try { sc_id_live_01(mut bdd_at)? } catch {
@@ -110,7 +110,7 @@ test "id-live-02 a refused edit leaves the store and what is served alone [in-pr
             let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
             let root: str = folder.path()
             defer std.r#test.TempDir.close_quiet(move folder)
-            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters } {
+            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters, vexxeld.Watches } {
                 provide { InProcess(root, compiler, example) } {
                     let bdd_at: str = ""
                     try { sc_id_live_02(mut bdd_at)? } catch {
@@ -188,7 +188,7 @@ test "id-live-03 a private try publishes nothing, and its body publishes unchang
             let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
             let root: str = folder.path()
             defer std.r#test.TempDir.close_quiet(move folder)
-            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters } {
+            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters, vexxeld.Watches } {
                 provide { InProcess(root, compiler, example) } {
                     let bdd_at: str = ""
                     try { sc_id_live_03(mut bdd_at)? } catch {
@@ -260,7 +260,7 @@ test "id-live-04 a publish is rolled back [in-process]" {
             let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
             let root: str = folder.path()
             defer std.r#test.TempDir.close_quiet(move folder)
-            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters } {
+            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters, vexxeld.Watches } {
                 provide { InProcess(root, compiler, example) } {
                     let bdd_at: str = ""
                     try { sc_id_live_04(mut bdd_at)? } catch {
@@ -324,7 +324,7 @@ test "id-live-05 the live acts need the shared key [in-process]" {
             let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
             let root: str = folder.path()
             defer std.r#test.TempDir.close_quiet(move folder)
-            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters } {
+            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters, vexxeld.Watches } {
                 provide { InProcess(root, compiler, example) } {
                     let bdd_at: str = ""
                     try { sc_id_live_05(mut bdd_at)? } catch {
@@ -600,7 +600,7 @@ test "id-live-06 a try on a runner has every accepted write and names the revisi
             let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
             let root: str = folder.path()
             defer std.r#test.TempDir.close_quiet(move folder)
-            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters } {
+            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters, vexxeld.Watches } {
                 provide { InProcess(root, compiler, example) } {
                     let bdd_at: str = ""
                     try { sc_id_live_06(mut bdd_at)? } catch {
@@ -670,7 +670,7 @@ test "id-live-07 a try over an older revision is refused, or tried on the head i
             let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
             let root: str = folder.path()
             defer std.r#test.TempDir.close_quiet(move folder)
-            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters } {
+            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters, vexxeld.Watches } {
                 provide { InProcess(root, compiler, example) } {
                     let bdd_at: str = ""
                     try { sc_id_live_07(mut bdd_at)? } catch {
@@ -742,7 +742,7 @@ test "id-live-08 with no runners the writing compiler tries [in-process]" {
             let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
             let root: str = folder.path()
             defer std.r#test.TempDir.close_quiet(move folder)
-            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters } {
+            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters, vexxeld.Watches } {
                 provide { InProcess(root, compiler, example) } {
                     let bdd_at: str = ""
                     try { sc_id_live_08(mut bdd_at)? } catch {
@@ -896,7 +896,7 @@ test "id-live-11 an import starts a runner over [in-process]" {
             let folder = std.r#test.TempDir.with_prefix("vexxel-live")?
             let root: str = folder.path()
             defer std.r#test.TempDir.close_quiet(move folder)
-            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters } {
+            provide { Pipe, apps.Meters, apps.Gates, vexxeld.Counters, vexxeld.Watches } {
                 provide { InProcess(root, compiler, example) } {
                     let bdd_at: str = ""
                     try { sc_id_live_11(mut bdd_at)? } catch {

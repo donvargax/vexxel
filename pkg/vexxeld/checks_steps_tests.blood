@@ -1,0 +1,249 @@
+/// The steps of `features/checks.feature` that no other feature uses. `steps_tests.blood` has the
+/// drivers, and `FakeHost` there answers for the app below as that app does.
+namespace vexxeld
+
+/// The checks a scenario gives its apps, as the text of the limits file's `checks`. A step names a
+/// field as the file does, so a wrong name reaches the server.
+priv struct Given { app: str, kind: str, field: str, value: str }
+
+priv fn checks_text(all: [Given]) -> str {
+    let names: Vec<str> = []
+    for g in all { if !names.contains(g.app) { names.push(g.app.clone()) } }
+    let apps: Vec<str> = []
+    for app in names {
+        let kinds: Vec<str> = []
+        for kind in ["liveness", "readiness", "startup"] {
+            let fields: Vec<str> = []
+            for g in all { if g.app == app && g.kind == kind { fields.push("\"${g.field}\":${g.value}") } }
+            if !fields.is_empty() { kinds.push("\"$kind\":{${std.text.join(fields, ",")}}") }
+        }
+        apps.push("\"$app\":{${std.text.join(kinds, ",")}}")
+    }
+    "{${std.text.join(apps, ",")}}"
+}
+
+/// An app with something to check, on a worker pool of two that takes no third request. `/alive`
+/// and `/ready` are ordinary routes; `/pulse` is a worker one, and `/breath` one that takes a while;
+/// `/seen` says whether five of each have ended.
+priv const NATIVE_CHECKED: str = r###"namespace demo.web
+
+// checked
+
+pub layer Api(starts: u64, born: u64): http.Exchange needs { std.sys.Clock } {
+    let jammed: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let early: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/alive", 0)?
+        b.add(.Get, "/ready", 1)?
+        b.add(.Get, "/jam", 2)?
+        b.add(.Get, "/starts", 3)?
+        b.add(.Get, "/early", 4)?
+        b.add(.Get, "/spin", 5)?
+        b.add(.Get, "/crash", 10)?
+        b.add_with_plan(.Get, "/pulse", 6, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/breath", 11, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/seen", 12, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/hang", 7, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/long", 8, .Worker { max_bytes: .None })?
+        b.add_with_plan(.Get, "/hold", 9, .Worker { max_bytes: .None })?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let ready: bool = std.sys.Clock.now() - born > 1000000000
+        if meta.route_id == 0u32 {
+            return http.Outcome.Reply(if jammed.load(.SeqCst) == 0u64 { http.Response.text(200u16, "alive") } else { http.Response.text(500u16, "jammed") })
+        }
+        if meta.route_id == 1u32 {
+            return http.Outcome.Reply(if ready { http.Response.text(200u16, "ready") } else { http.Response.text(503u16, "warming up") })
+        }
+        if !ready { let _ = early.fetch_add(1u64, .SeqCst) }
+        let said: str = if meta.route_id == 2u32 {
+            jammed.store(1u64, .SeqCst)
+            "jammed"
+        } else if meta.route_id == 3u32 {
+            "started $starts times"
+        } else if meta.route_id == 4u32 {
+            "${early.load(.SeqCst)} early"
+        } else if meta.route_id == 10u32 {
+            "${deep(0, [7u8])}"
+        } else {
+            // Holds the serving thread, as a long calculation would.
+            std.sys.Clock.sleep(std.time.millis(1500))
+            "spun"
+        }
+        http.Outcome.Reply(http.Response.text(200u16, said))
+    }
+}
+
+/// Runs out of stack.
+priv fn deep(n: u64, seed: [u8]) -> u64 {
+    let pad: [u8; 512] = [0u8; 512]
+    pad[n % 512] = seed[n % seed.len()]
+    let below: u64 = deep(n + 1, pad[0..512])
+    below + pad[(n + 1) % 512].to_u64()
+}
+
+pub layer Worker: http.WorkerHandler needs { std.tasks.Tasks } {
+    let hung: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let held: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    let pulses: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let breaths: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let said: str = "alive"
+        if meta.route_id == 7u32 {
+            hung.store(1u64, .SeqCst)
+            said = "hung"
+        } else if meta.route_id == 8u32 {
+            nap(1500)
+            said = "long done"
+        } else if meta.route_id == 9u32 {
+            held.with { mut n =>
+                nap(1500)
+                n += 1u64
+            }
+            said = "held"
+        } else if meta.route_id == 11u32 {
+            nap(150)
+            let _ = breaths.fetch_add(1u64, .SeqCst)
+        } else if meta.route_id == 12u32 {
+            said = if breaths.load(.SeqCst) >= 5u64 && pulses.load(.SeqCst) >= 5u64 { "both ended often" } else { "not yet" }
+        } else if hung.load(.SeqCst) == 1u64 {
+            nap(3600000)
+        } else {
+            let _ = pulses.fetch_add(1u64, .SeqCst)
+        }
+        http.Outcome.Reply(http.Response.text(200u16, said))
+    }
+}
+
+priv fn nap(millis: i64) needs { std.tasks.Tasks } {
+    try { std.tasks.sleep(std.time.millis(millis))? } catch { std.tasks.Cancelled => {} }
+}
+
+/// How many times `main` was entered, this one included, from a file in the app's folder.
+priv fn noted_starts() -> u64 needs { std.sys.Fs } {
+    let had: str = try { std.sys.Fs.read_text("starts")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+    try { std.sys.Fs.write("starts", std.bytes.of_str("${had}x"))? } catch { std.sys.IoError { .. } => { return 0u64 } }
+    had.len() + 1u64
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let starts: u64 = noted_starts()
+        let born: u64 = std.sys.Clock.now()
+        provide { std.tasks.PoolTasks, Worker } {
+            try {
+                let pool: http.WorkerPool = http.WorkerPool.new(http.WorkerConfig { workers: 2, offload: http.OffloadOptions { max_in_flight: 2u64 } })?
+                defer pool.release()
+                let (server, door) = http.BoundServer.bind(http.ServerConfig { port: 18191 })?
+                defer door.release()
+                provide { http.SseHub.None } {
+                    scope {
+                        let workers = fork { pool.run() }
+                        defer pool.close()
+                        provide { http.WorkerLane.FromPool(pool), Api(starts, born), http.Ticker.None, http.PipeLane.None } {
+                            try { server.run()? } catch { _ => std.sys.Stdio.eprintln("serving failed") }
+                        }
+                        pool.close()
+                        std.tasks.Task.join_ok<()>(move workers)
+                    }
+                }
+                0u8
+            } catch { _ => 1u8 }
+        }
+    }
+}
+"###
+
+/// @step {string} has a {string} check at {string} every {int} ms
+pub fn is_checked(app: str, kind: str, path: str, interval: u64) needs { Driver } {
+    Driver.check(app, kind, "path", "\"$path\"")
+    Driver.check(app, kind, "interval_ms", "$interval")
+}
+
+/// @step the {string} check of {string} has {string} {int}
+pub fn check_has(kind: str, app: str, field: str, value: u64) needs { Driver } { Driver.check(app, kind, field, "$value") }
+
+/// @step a native app to check is deployed to {string}
+pub fn native_checked(app: str) needs { Driver } fails { bdd.Failed } { deploys(app, native_module(NATIVE_PACKAGE, NATIVE_CHECKED))? }
+
+/// @step a native app to check with one worker is deployed to {string}
+pub fn native_one_worker(app: str) needs { Driver } fails { bdd.Failed } {
+    deploys(app, native_module(NATIVE_PACKAGE, NATIVE_CHECKED.replace("workers: 2, offload: http.OffloadOptions { max_in_flight: 2u64 }", "workers: 1, offload: http.OffloadOptions { max_in_flight: 1u64 }")))?
+}
+
+/// @step {string} answers {int} with {string} for {int} ms
+pub fn answers_for(path: str, status: u64, text: str, millis: u64) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    for _ in 0..millis / 50 {
+        let _ = checked_answer(path, status, text)?
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+/// @step the caller is told to come back in {int} second
+pub fn told_to_come_back(seconds: u64) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("Retry-After", Driver.kept("retry"), "$seconds")?
+}
+
+/// Asks again until the answer is the one wanted, for up to 20 s. A `beside` path, when there is
+/// one, must answer 200 with `says` between the tries.
+priv fn comes_to(path: str, status: u64, text: str, beside: str, says: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    let got: Answer = Driver.send(false, false, path, Vec.new<u8>())?
+    for _ in 0..400 {
+        if !beside.is_empty() { let _ = checked_answer(beside, 200, says)? }
+        if got.status == status && got.body.contains(text) { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+        got = Driver.send(false, false, path, Vec.new<u8>())?
+    }
+    bdd.expect_eq("$path at last (${got.body})", got.status, status)?
+    bdd.expect_contains("body of $path at last", got.body, text)?
+}
+
+/// @step {string} comes to answer {int} with {string}
+pub fn comes_to_answer(path: str, status: u64, text: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    comes_to(path, status, text, "", "")?
+}
+
+/// @step {string} keeps answering {string} until {string} answers {int} with {string}
+pub fn keeps_answering(neighbour: str, says: str, path: str, status: u64, text: str) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
+    comes_to(path, status, text, neighbour, says)?
+}
+
+/// @step {int} requests at once for {string} are all answered {string}
+pub fn all_answered(count: u64, path: str, text: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let port: u64 = Driver.public_port()?
+    let asked: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+    for _ in 0..count {
+        try { asked.push_linear(begun_get(port, path, "")?) } catch { std.sys.IoError { .. } => break }
+    }
+    let replies: Vec<str> = []
+    for fd in move asked { replies.push(replied(move fd)) }
+    bdd.expect_eq("requests sent for $path", replies.len(), count)?
+    for one in replies { bdd.expect_contains("reply of $path", one, text)? }
+}
+
+/// @step the page {string} does not say {string}
+pub fn page_does_not_say(path: str, text: str) needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(true, false, path, Vec.new<u8>())?
+    bdd.expect_eq("status of $path", got.status, 200)?
+    bdd.expect_eq("$path says $text", got.body.contains(text), false)?
+}
+
+priv fn counted_now(name: str, app: str) -> u64 needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(true, false, "/metrics", Vec.new<u8>())?
+    bdd.expect_contains("/metrics", got.body, "$name{app=\"$app\"} ")?
+    counter_in(got.body, app, name)
+}
+
+/// @step the server counts {int} {string} for {string}
+pub fn server_counts(want: u64, name: str, app: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("$name of $app", counted_now(name, app)?, want)?
+}
+
+/// @step the server counts at least {int} {string} for {string}
+pub fn server_counts_at_least(least: u64, name: str, app: str) needs { Driver } fails { bdd.Failed } {
+    let seen: u64 = counted_now(name, app)?
+    bdd.expect_eq("$name of $app, $seen, is at least $least", seen >= least, true)?
+}

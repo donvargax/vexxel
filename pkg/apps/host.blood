@@ -137,13 +137,14 @@ struct Hosted {
     record: u64,
     stack: u64,
     stack_bytes: u64,
-    /// This version's instance crashed and is retired.
+    /// This version's instance is retired: it crashed, or failed its check. `why` says which.
     dead: bool,
+    why: str,
     /// Crashes in a row, when the next instance may start, and when this one did.
     crashes: u64,
     wake_ns: u64,
     since_ns: u64,
-    /// The libraries whose instance crashed.
+    /// The libraries that had an instance retired.
     crashed: Vec<str>,
     /// Records of ended requests, each with its arena.
     spare: Vec<u64>,
@@ -207,7 +208,7 @@ priv fn put_at(at: u64, value: u64) needs { Native } {
 /// between this and `give_back`.
 priv fn take(all: std.sync.Shared<std.sync.Mutex<Map<str, Hosted>>>, folder: str) -> Hosted {
     std.sync.Shared.with_mutex<Map<str, Hosted>, Hosted>(all, |mut apps: Map<str, Hosted>| -> Hosted {
-        apps.remove(folder) ?? Hosted { folder: folder.clone(), library: "", block: 0, start: 0, trap: 0, running: false, record: 0, stack: 0, stack_bytes: 0, dead: false, crashes: 0, wake_ns: 0, since_ns: 0, crashed: Vec.new<str>(), spare: Vec.new<u64>() }
+        apps.remove(folder) ?? Hosted { folder: folder.clone(), library: "", block: 0, start: 0, trap: 0, running: false, record: 0, stack: 0, stack_bytes: 0, dead: false, why: "", crashes: 0, wake_ns: 0, since_ns: 0, crashed: Vec.new<str>(), spare: Vec.new<u64>() }
     })
 }
 
@@ -291,6 +292,7 @@ priv fn run(mut app: Hosted) -> bool needs { Native, std.sys.Clock } {
     app.crashes = standing(app.crashes, now - app.since_ns)
     app.wake_ns = now + wait_after(app.crashes) * 1000000000
     app.crashes += 1
+    app.why = "the app crashed"
     app.dead = true
     app.running = false
     app.crashed.push(app.library.clone())
@@ -412,7 +414,7 @@ priv fn ready(mut app: Hosted, library: str) -> Option<str> needs { Native, std.
     if app.library == library && !app.dead && app.start != 0 { return .None }
     if app.library == library && app.dead {
         let now: u64 = std.sys.Clock.now()
-        if now < app.wake_ns { return .Some("the app crashed; it restarts in ${(app.wake_ns - now + 999999999) / 1000000000} s") }
+        if now < app.wake_ns { return .Some("${app.why}; it restarts in ${(app.wake_ns - now + 999999999) / 1000000000} s") }
     } else {
         if app.running { stop(mut app) }
         if !equip(mut app) { return .Some("the server has no memory for the app") }
@@ -527,6 +529,24 @@ priv fn fail_parked(mut lane: Lane, folder: str, why: str) {
             lane.parked[i].call = 0
         }
     }
+}
+
+/// Ends the running instance from outside. Its suspended calls stay as they are for good, as after
+/// a crash, and so do the records and the stack they and its `main` point into.
+priv fn retired(mut app: Hosted, why: str, wait: Option<Backoff>) needs { std.sys.Clock } {
+    let now: u64 = std.sys.Clock.now()
+    app.wake_ns = now
+    if wait is .Some(b) {
+        if now - app.since_ns >= ns_of_ms(b.steady_ms) { app.crashes = 0 }
+        app.wake_ns = std.u64.saturating_add(now, ns_of_ms(backoff_ms(b, app.crashes)))
+        app.crashes += 1
+    }
+    app.why = why.clone()
+    app.dead = true
+    app.running = false
+    if !app.crashed.contains(app.library) { app.crashed.push(app.library.clone()) }
+    app.spare.clear()
+    app.stack = 0
 }
 
 /// One request for the app, on its lane: started if it is not running, and run to its first wait.
@@ -791,6 +811,39 @@ pub layer LoadedHost: NativeHost needs { Native, std.sys.Clock, std.sys.Fs } {
             let .Some(state) = m.get_view(lane) else { return false }
             state.holders.contains(folder)
         })
+    }
+
+    fn holder(lane: u64, folder: str) -> u64 {
+        std.sync.Shared.with_mutex<Map<u64, Lane>, u64>(lanes, |mut m: Map<u64, Lane>| -> u64 {
+            let .Some(state) = m.get_view(lane) else { return 0 }
+            let .Some(call) = state.holders.lookup(folder) else { return 0 }
+            for p in state.parked { if p.call == call { return p.ticket } }
+            0
+        })
+    }
+
+    fn copy(folder: str) -> u64 {
+        std.sync.Shared.with_mutex<Map<str, Hosted>, u64>(all, |mut m: Map<str, Hosted>| -> u64 {
+            let .Some(app) = m.get_view(folder) else { return 0 }
+            if app.running { app.since_ns } else { 0 }
+        })
+    }
+
+    fn resting(folder: str) -> u64 {
+        let now: u64 = std.sys.Clock.now()
+        std.sync.Shared.with_mutex<Map<str, Hosted>, u64>(all, |mut m: Map<str, Hosted>| -> u64 {
+            let .Some(app) = m.get_view(folder) else { return 0 }
+            if app.dead && app.wake_ns > now { app.wake_ns - now } else { 0 }
+        })
+    }
+
+    fn retire(lane: u64, folder: str, why: str, wait: Option<Backoff>) {
+        let state: Lane = lane_out(lanes, lane)
+        let app: Hosted = take(all, folder)
+        retired(mut app, why, wait)
+        fail_parked(mut state, folder, why)
+        give_back(all, move app)
+        lane_in(lanes, lane, state)
     }
 
     fn start(lane: u64, ticket: u64, library: str, folder: str, request: [u8]) -> Turn {

@@ -109,3 +109,26 @@ Feature: Each app has the root of its own hostname over HTTPS
   Scenario: A server whose public port is taken still ends by itself
     When the server is started with a public port that is taken
     Then its process has ended, saying it cannot use that port
+
+  @ID-HOST-13 @smoke
+  Scenario: An app that is not ready is held back at its hostname too
+    Given "web" has a "readiness" check at "/ready" every 200 ms
+    And a running server
+    When "warming" is deployed to "web"
+    Then the hostname of "web" answers "/ana" with 503 '{"error":"app.not-ready","message":"web is not ready: its readiness check has not passed yet"}'
+    And the server counts at least 1 "vexxel_withheld_total" for "web"
+    And "/web/ana" comes to answer 200 with "warm, 0 early"
+    And the hostname of "web" answers "/ana" with 200 "warm, 0 early"
+
+  @ID-HOST-14 @only-binary @linux @native-compiler
+  Scenario: A native app restarted by its liveness check comes back at its hostname
+    Given "web" has a "liveness" check at "/alive" every 100 ms
+    And the "liveness" check of "web" has "restart_ms" 1500
+    And a running server
+    When a native app to check is deployed to "web"
+    Then the hostname of "web" answers "/starts" with 200 "started 1 times"
+    And the hostname of "web" answers "/jam" with 200 "jammed"
+    And "/web/starts" comes to answer 503 with "the app failed its liveness check"
+    And the hostname of "web" answers "/starts" with 503 "the app failed its liveness check"
+    And "/web/starts" comes to answer 200 with "started 2 times"
+    And the hostname of "web" answers "/starts" with 200 "started 2 times"
