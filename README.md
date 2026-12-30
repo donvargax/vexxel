@@ -923,7 +923,9 @@ What we met in our own apps and probes, and what Blood's notes say:
   their place.
 
 A version built before the upgrade is built from its source again when it is rolled back to, so the
-same applies to it.
+same applies to it. **`vexxel rollback` can say `rolled back` and exit 0 while the app is down**: it
+warns `blood build failed` and the app answers 503. After a rollback or a redeploy, read the warning
+and send the app a real request. A new version id does not show that the app is healthy.
 
 #### Requests that wait
 
