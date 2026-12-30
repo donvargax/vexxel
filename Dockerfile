@@ -14,25 +14,23 @@ FROM base AS llvm
 COPY --from=llvm-download /opt/llvm /opt/llvm
 ENV PATH=/opt/llvm/bin:$PATH
 
-# The stock compiler workspace.blood pins, so a new pin needs no change here.
+# The compiler that builds the server and the apps: it makes state machines and has the live way's
+# commands. It is the `suspend` branch of github.com/donvargax/blood, published by its commit, and
+# workspace.blood pins the Blood version it forks. native/compiler.sh builds the same from source.
+FROM ghcr.io/donvargax/blood-suspend:7daf80c3897c79ad907d72e6d2a44a896dd4eb20@sha256:286fdc4accdc3c2abc78578fab8a9c4d376678be9dcf50443a5f83ad47ecf959 AS suspend
+
+# The fork, with what a build needs beside LLVM.
 FROM llvm AS toolchain
 RUN apt-get update && apt-get install -y --no-install-recommends curl git
-COPY workspace.blood ./
-RUN version=$(sed -n 's/^ *toolchain: *"\([^"]*\)".*/\1/p' workspace.blood) && mkdir /opt/blood && \
-    curl -sSfL "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz" | tar -xz -C /opt/blood
-
-# The compiler that makes state machines and has the live way's commands: the `suspend` branch of
-# github.com/donvargax/blood, published by its commit. native/compiler.sh builds the same from source.
-FROM ghcr.io/donvargax/blood-suspend:212d56b04508102f13c3a7e5cdb4b2c17475a89a@sha256:40ebdb8bde16a082b13b6c386e5103f3ed9a09c8cbeaa62d7acd79d35ab3876e AS suspend
+COPY --from=suspend /opt/blood-suspend /opt/blood-suspend
 
 # What native apps need beside it: a few seconds, so any change to native/ may build it again.
 FROM toolchain AS compiler
-COPY --from=suspend /opt/blood-suspend /opt/blood-suspend
 COPY native /src/native
 RUN COMPILER=/opt/blood-suspend sh /src/native/build.sh /opt/vexxel/compiler
 
 FROM toolchain AS build
-ENV PATH=/opt/blood:$PATH
+ENV PATH=/opt/blood-suspend:$PATH
 WORKDIR /src
 COPY . .
 RUN mkdir /out && blood pkg fetch && \

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs fake tests: those tagged neither binary nor native-compiler, which are the tags of the tests
-# that start a program. Blood 0.0.27's listing no longer says which tests start a process. No
+# that start a program. Since Blood 0.0.27 the listing does not say which tests start a process. No
 # program of this repository is built to run; the in-process server scenarios take their Wasm apps
 # from GUESTS_DIR and read telemetry back with DEVOUR_BIN, and both are made here when unset.
 #

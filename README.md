@@ -792,6 +792,7 @@ sh native/llvm.sh "$PWD/../vexxel-llvm"   # LLVM 23.1.4: a 2 GB download
 export PATH="$PWD/../vexxel-llvm/bin:$PATH"
 BLOOD_SRC=/path/to/fork STOCK=$HOME/.blood/toolchains/v0.0.27 sh native/compiler.sh "$PWD/../blood-suspend"
 COMPILER=$PWD/../blood-suspend sh native/build.sh "$PWD/../vexxel-native"
+../blood-suspend/blood build vexxeld.main --release -o vexxeld   # the server, by the same compiler
 ./vexxeld serve --data "${TMPDIR:-/tmp}/vexxel-native-try" --native "$(cd ../vexxel-native && pwd)"
 ./vexxel deploy path/to/app --native --app todo
 ```
@@ -867,11 +868,15 @@ running version keeps answering.
 
 What may improve these is in the [roadmap](ROADMAP.md).
 
-#### From Blood 0.0.25 to 0.0.27
+#### From Blood 0.0.25 to 0.0.28
 
-Native apps are compiled from source by the server, so after the upgrade each one is built again
-when the server starts. One that no longer compiles is not served until its source is changed and
-deployed again; the server's log says why. What we met in our own apps and probes:
+This is the step from Vexxel 0.5.0. Native apps are compiled from source by the server, so after the
+upgrade each one is built again when the server starts, one after another, and no door opens until
+they are done: allow some minutes for each. Wasm apps are not built again. The builds need no network
+for AWS-LC: the server copies the archive the image ships into its data folder's Blood cache.
+
+One that no longer compiles is not served until its source is changed and deployed again; the
+server's log says why. What we met in our own apps and probes, and what Blood's notes say:
 
 - `sql.sqlite` also needs the `.Random` capability in its `Dep`.
 - A package the source names, such as `html`, must be listed in `deps`, even when another
@@ -883,6 +888,8 @@ deployed again; the server's log says why. What we met in our own apps and probe
   `let`, `catch`), `{ CONST }` now binds a new local called `CONST`, so it matches any value. Write
   `{ CONST: CONST }` to match the constant. `blood rewrite` did not change this in code we tried,
   so search your patterns by hand. This is about patterns only, not about building a value.
+- `crypto.openssl` and `tls.openssl` are gone. Use `crypto.awslc` and `tls.awslc` (Blood's 0.0.28
+  notes; `blood guide upgrading`).
 - `log.otlp` and `log.internal` are gone. The `otel` package and `log.SpanTracker.IdGenerator` take
   their place.
 

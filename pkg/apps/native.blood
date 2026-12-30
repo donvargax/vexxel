@@ -115,7 +115,7 @@ pub shareable service NativeHost {
 /// What the server and a library agree on: the exports, the record of a request and the shim. The
 /// number is in a library's name, so one built for another is not loaded, but built again. Raise it
 /// when any of them changes.
-priv const INTERFACE: u64 = 4
+priv const INTERFACE: u64 = 6
 
 priv fn library_of(data: str, app: str, id: str) -> str { "${app_dir(data, app)}/native/$id.$INTERFACE.so" }
 
@@ -193,6 +193,7 @@ pub layer PatchedCompiler(toolchain: str, data: str, env: Vec<str>): NativeCompi
             clear(work)
             defer clear(work)
             std.sys.Fs.make_dir_all("$work/app")?
+            if seed_cache(toolchain, "$data/native/cache", work)? is .Some(why) { return .Some(why) }
             // Copies, not links: the compiler takes no linked package.
             let copy: std.sys.Command = std.sys.command("cp")
             for arg in ["-R", "$toolchain/repo/std", "$toolchain/repo/pkg", "$work"] { copy.args.push(arg.clone()) }
@@ -229,6 +230,23 @@ pub layer PatchedCompiler(toolchain: str, data: str, env: Vec<str>): NativeCompi
             std.Malformed { .. } => .Some("the server could not build: a file is not text"),
         }
     }
+}
+
+/// Gives the apps' Blood cache at `cache` each AWS-LC archive `toolchain` ships that it lacks, so
+/// that an app that links one builds with no network: a cache new or from an earlier version. Each is
+/// copied under `work` first and moved into place whole.
+priv fn seed_cache(toolchain: str, cache: str, work: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let into: str = "$cache/v1/pkgs/native"
+    std.sys.Fs.make_dir_all(into)?
+    for entry in std.sys.Fs.list("$toolchain/v1/pkgs/native")? {
+        if std.sys.Fs.exists("$into/${entry.name}")? { continue }
+        let copy: std.sys.Command = std.sys.command("cp")
+        for arg in ["-R", "$toolchain/v1/pkgs/native/${entry.name}", "$work/seed"] { copy.args.push(arg.clone()) }
+        let copied: std.sys.Output = std.sys.Process.run_status(copy)?
+        if copied.status != .Code(0) { return .Some("the server could not build: ${copied.stderr}") }
+        std.sys.Fs.rename("$work/seed", "$into/${entry.name}")?
+    }
+    .None
 }
 
 /// What to tell the deployer of the waits in the library just built (`waits.blood`). The compiler is

@@ -2,7 +2,7 @@ Package {
     name: "waits"
     src: "."
     entry: "perf.waits.main"
-    toolchain: "0.0.27"
+    toolchain: "0.0.28"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
