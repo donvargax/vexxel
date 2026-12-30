@@ -5,8 +5,10 @@ is built, and its limits, are in the [README](README.md#what-works-today).
 
 - **First after release: test the other waits for another request's signal** (sending to a full channel, barriers, `wait_any`, `pkg.cache`'s loading). One that blocks its thread can hang a worker route. Channels' `recv`, latches and flags pause.
 - **CPU and memory requests per app, next.** Kubernetes-style: a CPU request as a floor and a
-  scheduling weight, no CPU ceiling, and a memory request equal to its limit. How to do this inside
-  one server is open. Known so far:
+  scheduling weight, and a memory request equal to its limit. An app over its memory limit has that
+  request fail and is loaded again fresh. There is no CPU limit unless one is set, and it only pauses
+  work; ending a call is a separate timeout, off by default, which also loads the app again fresh.
+  How to do this inside one server is open. Known so far:
   - A watchdog raising the compiler's loop-check flag would measure elapsed time, waits included,
     can end a call but not pause it, and misses some runtime paths and C code such as SQLite.
   - Stopping a call can leave a lock held. In a test rig with one worker, two calls to the app and

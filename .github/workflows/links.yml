@@ -1,0 +1,48 @@
+name: links
+
+# Fails when README.md or a design decision record links to a local file or heading that is not
+# there, using lychee. External URLs are not checked. It runs on every pull request and every push
+# to main, without path filters, because a link also breaks when only its destination changes.
+#
+# A manual run's `break` input breaks a destination in the runner's checkout, to show the check
+# failing.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      break:
+        description: Destination to break on purpose
+        type: choice
+        default: none
+        options: [none, file, heading]
+
+permissions:
+  contents: read
+
+jobs:
+  links:
+    name: local links
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get lychee 0.25.0
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/lycheeverse/lychee/releases/download/lychee-v0.25.0/lychee-x86_64-unknown-linux-gnu.tar.gz
+          echo "740b9737c542a8fb3f78e1c56542b72963b510c7183c2af15730d6f050d6481f  lychee-x86_64-unknown-linux-gnu.tar.gz" | sha256sum -c
+          tar -xzf lychee-x86_64-unknown-linux-gnu.tar.gz
+      - name: Break a file link
+        if: inputs.break == 'file'
+        run: rm pkg/vexxeld/features/native.feature
+      - name: Break a heading link
+        if: inputs.break == 'heading'
+        run: sed -i 's/^#### Requests that wait$/#### Renamed on purpose/' README.md
+      - name: Check links
+        run: >-
+          "$RUNNER_TEMP/lychee-x86_64-unknown-linux-gnu/lychee" --offline --include-fragments=anchor-only
+          --no-progress README.md docs/decisions/*.md
