@@ -97,14 +97,35 @@ check 'the notes list the fix' 1 "$(grep -c '^- fix: one' "$FAKE/releases/v0.1.1
 check 'the notes leave out what 0.1.0 had' 0 "$(grep -c 'the start' "$FAKE/releases/v0.1.1" || true)"
 rule=$(sed -n '/^Versions:/,$p' "$FAKE/releases/v0.1.1" | paste -sd' ')
 check 'the notes say how versions are numbered' \
-  'Versions: before 1.0.0, a feature or a breaking change raises the minor number and any other change the patch number. From 1.0.0, a breaking change raises the major number, a feature the minor number and any other change the patch number.' \
+  'Versions: before 1.0.0, a feature or a breaking change raises the minor number. From 1.0.0, a breaking change raises the major number and a feature the minor number. A fix, a performance change, a refactor or a revert raises the patch number. Other changes make no release.' \
   "$rule"
+# What calls for no release, after a release.
+quiet() { # MESSAGE
+  commit "$1"
+  check "${1%%$'\n'*}: passes" ok "$(release)"
+  check "${1%%$'\n'*}: publishes nothing" 'v0.1.1|v0.1.1|0.1.1 latest' "$(tags)|$(releases)|$(images)"
+  check "${1%%$'\n'*}: says so" 1 "$(grep -c '^No commit since v0.1.1 calls for a release' "$work/log")"
+}
+quiet 'docs: a page'
+quiet 'ci: a job'
+quiet 'chore: a tidy'
+quiet 'build: a pin'
+quiet 'test: a case'
+quiet 'Let a route pause'
+check 'latest stays on the fix' "$fix" "$(holds latest)"
 commit 'feat(host): two'
 release >/dev/null
 check 'a feature raises the minor' 'v0.1.1 v0.2.0' "$(tags)"
-commit 'docs: three'
+check 'the notes cover what had no release' 1 "$(grep -c '^- docs: a page' "$FAKE/releases/v0.2.0")"
+commit 'perf: three'
 release >/dev/null
-check 'anything else raises the patch' 'v0.1.1 v0.2.0 v0.2.1' "$(tags)"
+check 'a performance change raises the patch' v0.2.1 "$(git describe --tags)"
+commit 'refactor: three'
+release >/dev/null
+check 'so does a refactor' v0.2.2 "$(git describe --tags)"
+commit 'revert: three'
+release >/dev/null
+check 'so does a revert' v0.2.3 "$(git describe --tags)"
 commit 'refactor!: four'
 release >/dev/null
 check 'a breaking change raises the minor before 1.0' v0.3.0 "$(git describe --tags)"
@@ -112,17 +133,33 @@ commit $'chore: five\n\nBREAKING CHANGE: the flag is gone'
 release >/dev/null
 check 'so does a breaking footer' v0.4.0 "$(git describe --tags)"
 check 'which the notes list as breaking' 1 "$(grep -c '^## Breaking changes' "$FAKE/releases/v0.4.0")"
-commit 'Let a route pause'
-release >/dev/null
-check 'a subject of no convention raises the patch' v0.4.1 "$(git describe --tags)"
 commit 'feat: six'
 commit 'docs: seven'
 release >/dev/null
 check 'a feature under later commits counts' v0.5.0 "$(git describe --tags)"
+commit 'docs: eight'
+commit 'fix: nine'
+commit 'ci: ten'
+release >/dev/null
+check 'a fix among quiet commits raises the patch' v0.5.1 "$(git describe --tags)"
+commit 'fix: eleven'
+commit 'feat: twelve'
+commit 'fix: thirteen'
+release >/dev/null
+check 'the largest change decides' v0.6.0 "$(git describe --tags)"
 git tag v1.0.0 && git push -q origin v1.0.0
-commit 'feat!: eight'
+commit 'ci: after 1.0'
+release >/dev/null
+check 'from 1.0.0 too, ci releases nothing' 1 "$(grep -c '^No commit since v1.0.0 calls for a release' "$work/log")"
+commit 'feat!: fourteen'
 release >/dev/null
 check 'from 1.0.0 a breaking change raises the major' v2.0.0 "$(git describe --tags)"
+
+# Nothing but quiet commits since the untagged 0.1.0.
+start
+commit 'ci: one'
+check 'quiet commits after 0.1.0 pass' ok "$(release)"
+check 'and publish and tag nothing' '||' "$(tags)|$(releases)|$(images)"
 
 # A failed push or release, run again.
 start
@@ -171,6 +208,17 @@ check 'its number is not taken again' 'v0.2.0 v0.2.1' "$(tags)"
 check 'the next notes cover it' 1 "$(grep -c '^- feat: unfinished' "$FAKE/releases/v0.2.1")"
 check 'its late rerun passes' ok "$(release "$unfinished")"
 check 'and publishes nothing' v0.2.1 "$(releases)"
+
+# A release left unfinished when a quiet commit comes.
+start
+commit 'feat: unfinished'
+unfinished=$(git rev-parse HEAD)
+FAIL_PUSH=0.2.0 release >/dev/null
+commit 'ci: quiet'
+check 'a quiet commit does not finish it' ok "$(release)"
+check 'nor publish anything' '|' "$(releases)|$(images)"
+check 'its own rerun does' ok "$(release "$unfinished")"
+check 'with its number' v0.2.0 "$(releases)"
 
 # ci.yml: the release job waits for every other job, and runs on a push to main only.
 ci=$here/../workflows/ci.yml

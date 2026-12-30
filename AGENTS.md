@@ -18,8 +18,9 @@
 - Write tests as [docs/engineering.md](docs/engineering.md#tests) says: scenarios first, run both
   ways, and stateful property tests for the domain.
 - A change to a feature file or a step needs `mise run generate`; commit the generated test.
-- Commit messages are Conventional Commits. Every push to `main` that passes CI is released, and the
-  commits' types choose the version number ([Releases](README.md#releases)).
+- Commit messages are Conventional Commits. A push to `main` that passes CI is released when a
+  commit's type calls for it, and the types choose the version number
+  ([Releases](README.md#releases)).
 - Changes reach `main` through a pull request with green CI.
 
 ## Before public release

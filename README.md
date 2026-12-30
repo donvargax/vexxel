@@ -1092,7 +1092,8 @@ CI and `mise run ci` find what they need by convention:
 
 ## Releases
 
-A push to `main` whose CI jobs all pass is released, with nothing to start by hand. A release is:
+A push to `main` whose CI jobs all pass is released, with nothing to start by hand, when a commit
+since the last tag calls for a release. A release is:
 
 - the container image in GitHub's registry, under the name the [quick start](#quick-start) pulls,
   tagged with its version and `latest`. It is the very image the run's `image` job built and ran the
@@ -1100,14 +1101,18 @@ A push to `main` whose CI jobs all pass is released, with nothing to start by ha
 - a git tag `vX.Y.Z` on the commit that was tested;
 - a GitHub release with the image's digest and the commits since the last release.
 
-The version comes from the [Conventional Commits](https://www.conventionalcommits.org) subjects
-since the last tag:
+[git-cliff](https://git-cliff.org) reads the [Conventional Commits](https://www.conventionalcommits.org)
+subjects since the last tag and chooses the version, by `cliff.toml`:
 
 | Commits since the last tag | Before 1.0.0 | From 1.0.0 |
 | --- | --- | --- |
 | A breaking change (`!` or a `BREAKING CHANGE:` footer) | minor | major |
 | A feature (`feat`) | minor | minor |
-| Anything else, documentation included | patch | patch |
+| A `fix`, `perf`, `refactor` or `revert` | patch | patch |
+| Anything else, such as `docs`, `ci`, `chore`, `build` or `test` | no release | no release |
+
+The largest change among them decides. When none calls for a release, nothing is published and the
+run's summary says so.
 
 Version 0.1.0 has no tag: it was published by hand from commit `05cce6d`, and numbering starts from
 it. Nothing reaches 1.0.0 by itself; a `v1.0.0` tag pushed by hand does that. The number is the
@@ -1135,7 +1140,7 @@ both on the Blood version `workspace.blood` pins:
 | Push to `main`, `ci` | Linux: the same checks and every fake test, less what a pull request's run already passed on the same tree. |
 | Push to `main`, and a pull request changing `ci.yml`, `.github/scripts` or `.github/actions`, `cd` on Linux | Type check and scenario tests' freshness, then every program built and every test, in process and against the programs. That includes the tests tagged `native-compiler`, the server's native scenarios and the live way's, against the native compiler the image ships, which the job builds from its source or takes from the cache. |
 | The same, `cd` on macOS and Windows | Type check (of the server's packages too) and scenario tests' freshness. Then the `vexxel` command is built and [run on what needs no server](.github/scripts/cli-test.sh), and its package's tests run except those tagged `binary`: the in-process deploy and trust scenarios, the fake control door, the warnings and the builder. Tests tagged `linux` are skipped, and on Windows `posix` too. The server is not built. No test of `pkg/apps` or `pkg/vexxeld`, the Linux server's packages, runs, in-process ones included; `pkg/wasm` and `pkg/packed` have no test files. |
-| Push to `main`, `release`, after every other job passed | Linux: publishes the image the `image` job tested, tags the commit and writes the release ([Releases](#releases)). |
+| Push to `main`, `release`, after every other job passed | Linux: when a commit calls for a release, publishes the image the `image` job tested, tags the commit and writes the release ([Releases](#releases)). |
 
 A fake test starts no process. The pull request's `ci` job selects only fake tests. Its separate
 `image` job builds and runs programs. Tag a fake test `@tag("smoke")`

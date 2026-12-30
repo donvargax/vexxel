@@ -12,7 +12,7 @@
 #   Both (the image job): the container image builds, running the live way's scenarios, and serves
 #     the README's quick start.
 #   Push to main (the release job): after every job above has passed, release.yml publishes the
-#     image that the image job tested.
+#     image that the image job tested, when a commit since the last tag calls for a release.
 # The ci and cd jobs run on the Blood version workspace.blood pins. A fake test is one that starts no
 # process (.github/scripts/fake-tests.sh); everything else waits for cd.
 name: CI
@@ -94,7 +94,10 @@ jobs:
           fi
       # The release script against fake docker and gh: nothing leaves the job.
       - name: Release script
-        run: bash .github/scripts/release-test.sh
+        run: |
+          mise trust
+          mise install git-cliff
+          PATH="$(dirname "$(mise which git-cliff)"):$PATH" bash .github/scripts/release-test.sh
       - name: Packages
         run: blood pkg fetch
       - name: Tools
