@@ -879,6 +879,10 @@ deployed again; the server's log says why. What we met in our own apps and probe
 - A grant in a package's `grants` needs a `source`, such as `source: .Blood`.
 - An HTTP client, or anything else that needs `tls.Tls`, has to provide a TLS layer itself: add the
   `tls` package (capability `.Fs`) and provide `tls.Unaudited` once, in `main`.
+- **This one compiles and behaves differently.** In a struct or variant pattern (`match`, `is`,
+  `let`, `catch`), `{ CONST }` now binds a new local called `CONST`, so it matches any value. Write
+  `{ CONST: CONST }` to match the constant. `blood rewrite` did not change this in code we tried,
+  so search your patterns by hand. This is about patterns only, not about building a value.
 - `log.otlp` and `log.internal` are gone. The `otel` package and `log.SpanTracker.IdGenerator` take
   their place.
 
