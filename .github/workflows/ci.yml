@@ -6,7 +6,8 @@
 #     again.
 #   Push to main (the cd job), and a pull request that changes this file, .github/scripts or
 #     .github/actions: on Linux, every test against the built programs and in process, those tagged
-#     native-compiler against the image's compiler, which the job builds or takes from the cache.
+#     native-compiler against the compiler for apps inside the server (--native), which the job builds or
+#     takes from the cache.
 #     On macOS and Windows, where the server does not build, the vexxel command and its tests that
 #     need no server.
 #   Both (the image job): the container image builds, running the live way's scenarios, and serves

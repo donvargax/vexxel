@@ -27,9 +27,9 @@ is built, and its limits, are in the [README](README.md#what-works-today).
 
 ## The server
 
-- **Child processes (`--procs`): what is missing.** Hostnames and HTTPS, keep-alive, Wasm apps,
+- **Native apps as processes: what is missing.** Hostnames and HTTPS, keep-alive on the plain door,
   checks and per-app limits, figures on the dashboard, and a delay between restarts of an app that
-  keeps ending ([what works](README.md#apps-as-child-processes)). Measure before choosing a launch
+  keeps ending ([what works](README.md#native-apps)). Measure before choosing a launch
   or request timeout, or a cap on requests under way: there is none. Measure the door's one thread,
   and whether the 210 MB an app's compiler database takes can be shared or trimmed.
 - **A native server on macOS and Windows.** The server does not link on either: `pkg/apps` calls C

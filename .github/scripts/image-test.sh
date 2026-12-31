@@ -143,17 +143,8 @@ is "rolled back" "$(web)" 'hello, ana'
 # The reply names the whole version, as it does from the server's process.
 id=$(header_of x-deployment)
 [ "${#id}" = 64 ] || { echo "x-deployment is not the whole id: $id" >&2; exit 1; }
-# Without --procs on the same data: built for the server's process, and no child. Then back.
-start() {
-    docker rm -f vexxel >/dev/null
-    docker run -d --name vexxel -p 127.0.0.1:$port:8080 -p "127.0.0.1:${control##*:}:8081" -v vexxel-procs-data:/data vexxel:local "$@" >/dev/null
-    control_api --retry 120 --retry-delay 1 --retry-all-errors -o /dev/null "https://$control/control/apps"
-}
-port=${VEXXEL_PORT:-8080}
-start
-is "in the server's process" "$(web)" 'hello, ana'
-is "its child's number" "$(header_of x-child-pid)" ''
+# A restart on the same data: the built programs are served again, by new processes.
+docker restart vexxel >/dev/null
+control_api --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null "https://$control/control/apps"
+is "after a restart" "$(web)" 'hello, ana'
 is "the same version's id" "$(header_of x-deployment)" "$id"
-start --procs /opt/vexxel/procs
-is "in a process again" "$(web)" 'hello, ana'
-[ -n "$(header_of x-child-pid)" ]

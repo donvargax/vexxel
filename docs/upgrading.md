@@ -20,14 +20,17 @@ Commit `package.lock` and push. A compiler you do not have yet is installed with
 To move a pin yourself, edit it and do the same. A new compiler can change what `blood lint` and
 the generator say: read CI's output, and run `mise run generate` when the scenario tests are stale.
 
-A new compiler also changes what `--procs` builds apps with: `native/procs.sh` takes that release's
-source, and stops when `native/packages-procs/listen.patch` does not fit. Look that every way
-`pkg/http` opens a listener is still patched. Raise `PROGRAM` in `pkg/apps/procs.blood` when what the
+The image has one compiler: it builds the server, checks live edits and builds each native app. The
+`Dockerfile` takes it from the image `LIVE_COMPILER` names, so it has to be a fork of the version
+`workspace.blood` pins. `native/procs.sh` patches its packages, and stops when
+`native/packages-procs/listen.patch` does not fit. Look that every way `pkg/http` opens a listener
+is still patched. Each program's name holds the toolchain's stamp, so a server with another builds
+its apps again at start. Raise the number in `program_name` (`pkg/apps/procs.blood`) when what the
 server expects of a built program changed.
 
-The native compiler is another: the fork's published image, named in the `Dockerfile` by its commit
-and digest. It builds the image's server as well as the apps, so it has to be a fork of the version
-`workspace.blood` pins. CI builds the same commit from source. To move it, change both there, then
+The compiler for apps run inside the server (`--native`) is another, which the image does not have:
+the fork's published image, named in `native/suspend.pin` by its commit and digest, and a fork of the
+version `workspace.blood` pins. CI builds that commit from source. To move it, change both there, then
 carry the patches in `native/packages/` over to the fork's `std` and `pkg` at that commit;
 `native/build.sh` stops when one does not fit. `sqlite-paths.patch` keeps a database that an app
 opens by a relative name in the app's folder; scenario `ID-NATIVE-21` fails without it. A patch that

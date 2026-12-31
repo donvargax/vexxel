@@ -1,4 +1,4 @@
-# Native apps run inside the server's process
+# Native apps run as child processes of the server
 
 ## Problem
 
@@ -9,32 +9,35 @@ packages, a database and the network. A Wasm guest on Vexxel
 
 ## Decision
 
-The server builds a native app from its source into a library and loads it into its own process.
-The app's `main` sets itself up and calls `http.serve` as usual, but no port is opened: the server
-hands the app its requests. [Native apps](../../README.md#native-apps) lists what runs this way.
+The server builds a native app from its source into an ordinary program and runs it as a process of
+its own. `pkg/http` listens on a free loopback port whatever address the app names; the server keeps
+the public address and passes each request's bytes to the process and back. Every other request goes
+to the server's own door. [Native apps](../../README.md#native-apps) lists what works.
 
 ## Not chosen
 
+- **Inside the server's process**, as a library, which the image did before and `--native` still
+  does. It shares threads across apps and has checks and crash containment there, but it needs a
+  compiler that makes state machines, a patched `http.serve`, and it serves only some ways of serving
+  ([what it does](../../README.md#apps-inside-the-servers-process)).
 - **A container for each app,** under a platform that starts and limits it. It is the simplest way
   to keep apps apart: Dokku, for one, [runs each app's processes in
   containers](https://dokku.com/docs/processes/process-management/) and can
   [limit them](https://dokku.com/docs/advanced-usage/resource-management/). Vexxel is trying the
-  opposite, one server that takes source, without an image or a manifest for each app. Many apps in
-  one server against the same apps in containers or processes under operating system limits: **not
-  measured**. One app on Vexxel
-  [can be slower](../../README.md#what-doesnt-yet) than the same app as its own Blood process,
-  which is a different comparison.
+  opposite, one server that takes source, without an image or a manifest for each app.
 - **Wasm for every app.** It remains what `vexxel deploy` does by default, but it cannot run an
   existing Blood web program unchanged.
 
 ## Tradeoff
 
-The operating system no longer separates the apps. The compiler's checks are all that keeps one app
-out of another and out of the server, and nobody has tested them against attacks. Native code can
-reach the shared key and every app's data, a fault can
-[reach past its app](crash-containment.md), and there is no [CPU or memory limit](../designs/app-limits.md).
+A process is not isolation: each runs as the server's user and can reach the shared key and every
+app's data, and there is no [CPU or memory limit](../designs/app-limits.md). A native app has no
+hostname, checks or per-app limits, and the plain door closes each connection.
 
 ## Held by
 
-The [native app scenarios](../../pkg/vexxeld/features/native.feature) `ID-NATIVE-01`, `02` and
-`04`. Nothing tests the separation between apps.
+The fake tests of `pkg/apps` (`procs_tests.blood`) and the image's
+[native app sample](../../README.md#native-apps): a crash, a stream, a new version and a rollback.
+For apps inside the server's process, the
+[native app scenarios](../../pkg/vexxeld/features/native.feature) `ID-NATIVE-01`, `02` and `04`.
+Nothing tests the separation between apps.

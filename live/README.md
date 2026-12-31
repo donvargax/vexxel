@@ -81,8 +81,9 @@ a row copied the file first and kept the row. No scenario covers it.
 ## Native apps
 
 A [native app](../README.md#native-apps) is an ordinary Blood web program that the server builds
-from source and runs in its own process, or, with `--procs`, as
-[a process of the app's own](../README.md#apps-as-child-processes). Say so once, on the app's first `deploy`:
+from source and runs as a process of its own, or, with `--native`,
+[inside its own process](../README.md#apps-inside-the-servers-process). Say so once, on the app's
+first `deploy`:
 
 ```sh
 live deploy '{"app":"notes","file":"","label":"","dir":"","native":true}'
@@ -99,8 +100,9 @@ apps have deploys both. Packages from Blood come with the server; others, from G
 fetched, as for a pushed native app.
 
 `import`, `try`, `publish`, `deploy` and `vexxel rollback` work as for any app. The server needs
-`--native DIR` (the image has it) and, as `--compiler`, the compiler in that same folder. Without
-`--native`, a publish or deploy that would build a native app is refused and nothing is changed.
+`--procs DIR` (the image has it) or `--native DIR` and, as `--compiler`, the compiler in that same
+folder. Without either, a publish or deploy that would build a native app is refused and nothing is
+changed.
 
 A `publish` saves the edit, then deploys each app it touches. The answer has a line for the save,
 then one for each app: the `revision` saved, the source's `id`, the `previous` and `current`
@@ -138,7 +140,7 @@ wait for them. In the container, add it to the image's arguments: `docker run ..
 
 **The shared key now also runs code on the server itself.** A pushed app runs inside the Wasm
 sandbox, unless it is a [native app](../README.md#native-apps): one deployed with
-`vexxel deploy --native` runs inside the server's process. Here, `try` builds and runs the named
+`vexxel deploy --native` runs as the server's user. Here, `try` builds and runs the named
 tests as ordinary native programs on the server, and `import` reads any folder the server can read.
 Whoever holds the key can do anything the server's user can.
 
@@ -149,8 +151,9 @@ sh live/test.sh DIR ~/live-compiler/blood              # the scenarios, both way
 sh live/test.sh DIR ~/live-compiler/blood --generate   # after a change to the feature or steps
 ```
 
-The image build runs them, with the compiler the image ships, and fails when one fails. CI's other
-jobs do not: building the compiler takes more memory than their runners have.
+The image build runs them, with the compiler the image ships, and fails when one fails; the ones
+that need a native app are skipped there, as they want the folder of `native/build.sh`. CI's `cd`
+job runs those, with that folder.
 
 ## Known limits
 
