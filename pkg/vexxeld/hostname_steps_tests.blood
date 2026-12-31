@@ -45,6 +45,13 @@ pub fn reply_names_none(app: str) needs { Driver } fails { bdd.Failed } {
     bdd.expect_contains("reply", Driver.kept("reply"), "$app cannot be a hostname")?
 }
 
+/// @step the reply says {string} is served at its path only
+pub fn reply_names_path(app: str) needs { Driver } fails { bdd.Failed } {
+    let reply: str = Driver.kept("reply")
+    bdd.expect_contains("reply", reply, "\"addresses\":[]")?
+    bdd.expect_contains("reply", reply, "served at /$app/ on the plain door only")?
+}
+
 /// @step a running server for the domain {string}
 pub fn a_server_for(domain: str) needs { Driver } fails { bdd.Failed } { Driver.start_with(["--domain", domain.clone()])? }
 

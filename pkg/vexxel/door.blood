@@ -54,7 +54,7 @@ priv layer FileRoots(pem: Vec<u8>): std.sys.TlsRoots {
     }
 }
 
-pub layer HttpDoor: Door needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Fs } {
+pub layer HttpDoor: Door needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Fs } {
     fn deploy(to: Target, app: str, artifact: Vec<u8>) -> Moved fails { Refused } {
         let request: http.ClientRequest = http.ClientRequest.post("${to.server}/control/apps/$app/deploy")
         // The server builds a native app before it answers, which can take minutes the first time,
@@ -105,7 +105,7 @@ priv fn not_sent(server: str, error: http.ClientError) -> Refused {
     unreachable(server, why)
 }
 
-priv fn exchange(server: str, move request: http.ClientRequest) -> http.ClientResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { Refused } {
+priv fn exchange(server: str, move request: http.ClientRequest) -> http.ClientResponse needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { Refused } {
     // The door is often on the loopback or a private network.
     provide { http.ClientFetch(http.ClientFetchConfig { allow_private_ips: true }) } {
         try { http.Client.execute(request)? } catch { e => { fail not_sent(server, e) } }
@@ -113,7 +113,7 @@ priv fn exchange(server: str, move request: http.ClientRequest) -> http.ClientRe
 }
 
 /// Sends one request and returns the body of a 2xx answer.
-priv fn send(to: Target, move request: http.ClientRequest) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Fs } fails { Refused } {
+priv fn send(to: Target, move request: http.ClientRequest) -> str needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Fs } fails { Refused } {
     let server: str = to.server.clone()
     if !to.key.is_empty() {
         request = try { request.with_bearer(to.key)? } catch {

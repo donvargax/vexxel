@@ -225,7 +225,7 @@ priv fn declared(data: str, app: str, module: [u8], id: str, limits: Limits) -> 
 
 /// What the code now served cannot read. A check that fails is itself the warning: the switch has
 /// happened and is not undone.
-priv fn told(data: str, app: str, want: Schema) -> Judged needs { std.sys.Fs, std.sys.Clock } {
+priv fn told(data: str, app: str, want: Schema) -> Judged needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     try { judge(data, app, want)? } catch {
         std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => unchecked(),
         sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch { .. } | sql.Error.Usage | sql.Error.Internal => unchecked(),
@@ -244,7 +244,7 @@ priv fn record(data: str, app: str, act: str, s: Switched) needs { std.sys.Fs, s
 }
 
 /// Changes the app's database as `want` declares, then points the name at `id`.
-priv fn point(data: str, app: str, id: str, want: Option<Schema>, built: str) -> Result<Switched, Refusal> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+priv fn point(data: str, app: str, id: str, want: Option<Schema>, built: str) -> Result<Switched, Refusal> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let s: Switched = Switched { id: id.clone(), previous: "", changes: [], copy: "", warning: built.clone(), offered: "" }
     let differs: Vec<str> = []
     if want is .Some(shape) {
@@ -278,7 +278,7 @@ priv fn point(data: str, app: str, id: str, want: Option<Schema>, built: str) ->
 }
 
 /// Keeps `module`, brings the app's database to the shape it declares and points the name at it.
-pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switched, Refusal> needs { Runner, Gate, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switched, Refusal> needs { Runner, Gate, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     if !valid_name(app) { return .Err(refusal("app.name-invalid", 400, "a name is 1 to 64 of a-z, 0-9 and -, not starting with -")) }
     let (most, what) = if is_native(module) { (limits.max_native_source, "max_native_source") } else { (limits.max_wasm, "max_wasm") }
     if most is .Some(most) {
@@ -330,7 +330,7 @@ pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switc
 
 /// Moves the app's name back and leaves its database as it is. Code that cannot read all of it is
 /// told, recorded and offered a copy; the rollback happens all the same.
-pub fn rollback(data: str, app: str) -> Result<Switched, Refusal> needs { Runner, Gate, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+pub fn rollback(data: str, app: str) -> Result<Switched, Refusal> needs { Runner, Gate, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     if history_of(data, app)?.ids.is_empty() {
         return refused_early(data, app, "rollback", refusal("app.unknown", 404, "no app named $app"))?
     }

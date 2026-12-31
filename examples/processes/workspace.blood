@@ -1,0 +1,9 @@
+// The sample for `vexxeld serve --procs`: apps that each run as a process of their own.
+Workspace {
+    members: ["web", "greeting", "stream"]
+    grants: [
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls"], caps: [.Fs] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

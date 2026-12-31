@@ -52,7 +52,7 @@ test "id-live-01 one definition changed through the server is served [in-process
 test "id-live-01 one definition changed through the server is served [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -130,7 +130,7 @@ test "id-live-02 a refused edit leaves the store and what is served alone [in-pr
 test "id-live-02 a refused edit leaves the store and what is served alone [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -208,7 +208,7 @@ test "id-live-03 a private try publishes nothing, and its body publishes unchang
 test "id-live-03 a private try publishes nothing, and its body publishes unchanged [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -280,7 +280,7 @@ test "id-live-04 a publish is rolled back [in-process]" {
 test "id-live-04 a publish is rolled back [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -344,7 +344,7 @@ test "id-live-05 the live acts need the shared key [in-process]" {
 test "id-live-05 the live acts need the shared key [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -430,7 +430,7 @@ fn sc_id_live_13(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "id-live-13 a definition changed through the store is served natively at the next request [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -504,7 +504,7 @@ fn sc_id_live_14(mut bdd_at: str) needs { Driver, std.sys.Clock } fails { bdd.Fa
 test "id-live-14 a native app's failed publish leaves the old version serving [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -550,7 +550,7 @@ fn sc_id_live_15(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "id-live-15 without native apps turned on nothing of one is changed [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -620,7 +620,7 @@ test "id-live-06 a try on a runner has every accepted write and names the revisi
 test "id-live-06 a try on a runner has every accepted write and names the revision it used [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -690,7 +690,7 @@ test "id-live-07 a try over an older revision is refused, or tried on the head i
 test "id-live-07 a try over an older revision is refused, or tried on the head it names [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -762,7 +762,7 @@ test "id-live-08 with no runners the writing compiler tries [in-process]" {
 test "id-live-08 with no runners the writing compiler tries [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -808,7 +808,7 @@ fn sc_id_live_09(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "id-live-09 a write is accepted while a try runs on a runner [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -848,7 +848,7 @@ fn sc_id_live_10(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "id-live-10 two runners try at once [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -916,7 +916,7 @@ test "id-live-11 an import starts a runner over [in-process]" {
 test "id-live-11 an import starts a runner over [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?
@@ -958,7 +958,7 @@ fn sc_id_live_12(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
 test "id-live-12 a write after an import made during a try reaches that try's runner [binary]" {
     let bdd_failure: str = ""
     if true {
-        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Host, http.DnsLookup, std.tasks.Tasks = std.tasks.PoolTasks, tls.awslc.Sys } {
             let bin: str = env_of("LIVE_BIN")?
             let compiler: str = env_of("LIVE_COMPILER")?
             let example: str = env_of("LIVE_EXAMPLE")?

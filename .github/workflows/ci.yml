@@ -6,15 +6,16 @@
 #     again.
 #   Push to main (the cd job), and a pull request that changes this file, .github/scripts or
 #     .github/actions: on Linux, every test against the built programs and in process, those tagged
-#     native-compiler against the image's compiler, which the job builds or takes from the cache.
+#     native-compiler against the compiler for apps inside the server (--native), which the job builds or
+#     takes from the cache.
 #     On macOS and Windows, where the server does not build, the vexxel command and its tests that
 #     need no server.
 #   Both (the image job): the container image builds, running the live way's scenarios, and serves
 #     the README's quick start.
 #   Push to main (the release job): after every job above has passed, release.yml publishes the
 #     image that the image job tested, when a commit since the last tag calls for a release.
-# The ci and cd jobs run on the Blood version workspace.blood pins. A fake test is one that starts no
-# process (.github/scripts/fake-tests.sh); everything else waits for cd.
+# The ci and cd jobs run on the Blood version workspace.blood pins. A fake test is one tagged neither
+# binary nor native-compiler (.github/scripts/fake-tests.sh); everything else waits for cd.
 name: CI
 
 on:
@@ -110,6 +111,9 @@ jobs:
       - name: Audit
         if: steps.receipt.outputs.found != 'true'
         run: mise run audit
+      # The in-process server scenarios' apps are Wasm guests, which need LLVM's wasm-ld.
+      - name: wasm-ld
+        run: command -v wasm-ld || { apt-get update && apt-get install -y --no-install-recommends lld; }
       - name: Fake tests
         env:
           RECEIPT: ${{ runner.temp }}/receipt/passed.txt
@@ -175,7 +179,11 @@ jobs:
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: ./.github/actions/blood-tools
       - name: Packages
-        run: blood pkg fetch
+        # Blood unpacks a native archive with the first `tar` on PATH. On Windows tls.awslc's is a
+        # zip, which Windows' own tar reads and Git's GNU tar, first in this bash, cannot.
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then PATH="$(cygpath -u "$SYSTEMROOT")/System32:$PATH"; fi
+          blood pkg fetch
       - name: Type check and scenario tests' freshness
         run: |
           blood check

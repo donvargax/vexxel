@@ -87,7 +87,7 @@ priv fn send_waiting(port: u64, mut waiting: Vec<std.os.Fd>) needs { std.sys.Net
 @tag("smoke")
 @tag("linux")
 test "the public door answers every request, however many are waiting" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe, tls.awslc.Sys, tls.awslc.Live } {
         provide { std.sys.MemFs, NoHostnames } {
             let stop = std.sync.WaitFlag.new()
             provide { Answers, Held, apps.Meters, Counters, Watches, apps.LoadedHost, apps.LinuxDescriptors } {
@@ -100,9 +100,11 @@ test "the public door answers every request, however many are waiting" {
                     let o: Options = Options { data: "/data", public_at: Address { host: http.LOOPBACK, port: port.to_u16() }, control_at: Address { host: http.LOOPBACK, port: 0 }, devour: "", devour_api: "", limits: "", native: "", host: "", tls_cert: "", tls_key: "", max_tries: .None, https: false }
                     let https: HttpsDoor = open_https(o, "/data")
                     defer released_https(move https)
+                    let told = std.sync.Shared.new_mutex<u64>(0)
+                    defer std.sync.Shared.release_mutex(move told)
                     scope {
                         let server = fork {
-                            try { run_public(o, site, 0, stop, https)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
+                            try { run_public(o, site, 0, stop, https, std.sync.WaitFlag.new(), told)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
                         }
                         defer std.tasks.Task.join(move server)
                         // Both, also when an assert or a socket fails: the workers and the door must end.
@@ -205,7 +207,7 @@ priv fn native_version(says: str) -> Vec<u8> { std.bytes.of_str("//vexxel:native
 @tag("smoke")
 @tag("linux")
 test "a native app's requests reach its owning lane with no other lane between, across version switches" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe, tls.awslc.Sys, tls.awslc.Live } {
         provide { std.sys.MemFs, NoHostnames } {
             let stop = std.sync.WaitFlag.new()
             let owners = std.sync.Shared.new_mutex<Map<str, u64>>(Map.new<str, u64>())
@@ -221,9 +223,11 @@ test "a native app's requests reach its owning lane with no other lane between, 
                     let o: Options = Options { data: "/data", public_at: Address { host: http.LOOPBACK, port: port.to_u16() }, control_at: Address { host: http.LOOPBACK, port: 0 }, devour: "", devour_api: "", limits: "", native: "", host: "", tls_cert: "", tls_key: "", max_tries: .None, https: false }
                     let https: HttpsDoor = open_https(o, "/data")
                     defer released_https(move https)
+                    let told = std.sync.Shared.new_mutex<u64>(0)
+                    defer std.sync.Shared.release_mutex(move told)
                     scope {
                         let server = fork {
-                            try { run_public(o, site, 0, stop, https)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
+                            try { run_public(o, site, 0, stop, https, std.sync.WaitFlag.new(), told)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
                         }
                         defer std.tasks.Task.join(move server)
                         defer stop.notify_all()
@@ -279,7 +283,7 @@ priv layer HeldSlow: apps.Gate needs { std.sys.Fs, std.sys.Clock } {
 }
 
 /// The status `app` answers with at its hostname, for a client that trusts the authority alone.
-priv fn status_at(app: str, port: u64) -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.test.Asserts } {
+priv fn status_at(app: str, port: u64) -> u64 needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.test.Asserts } {
     try {
         provide { TestRoots(std.sys.Fs.read("/data/hostnames/ca.pem")?), OnThisMachine } { fetch("https://$app.localhost:$port/", false, "", "", Vec.new<u8>())?.status }
     } catch {
@@ -290,7 +294,7 @@ priv fn status_at(app: str, port: u64) -> u64 needs { std.sys.Fs, std.sys.Net, s
     }
 }
 
-priv fn is_deployed(site: Site, app: str) -> bool needs { Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn is_deployed(site: Site, app: str) -> bool needs { std.sys.Random, Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } {
     let done: Option<http.Response> = try deploy(site, app, std.bytes.of_str("module").view_of())
     match move done { .Some(res) => res.status == 200, .None => false }
 }
@@ -303,7 +307,7 @@ priv fn wait_for_slow() needs { std.sys.Fs, std.sys.Clock } {
 @tag("smoke")
 @tag("linux")
 test "deploys of new names leave a request under way at a hostname alone, and are served at once" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, std.Unsafe, tls.awslc.Sys, tls.awslc.Live } {
         provide { std.sys.MemFs, apps.LinuxDescriptors } {
             let stop = std.sync.WaitFlag.new()
             try {
@@ -313,11 +317,13 @@ test "deploys of new names leave a request under way at a hostname alone, and ar
                 let o: Options = Options { data: "/data", public_at: Address { host: http.LOOPBACK, port: port.to_u16() }, control_at: Address { host: http.LOOPBACK, port: 0 }, devour: "", devour_api: "", limits: "", native: "", host: "", tls_cert: "", tls_key: "", max_tries: .None, https_at: Address { host: http.LOOPBACK, port: 0 } }
                 let https: HttpsDoor = open_https(o, "/data")
                 defer released_https(move https)
+                let told = std.sync.Shared.new_mutex<u64>(0)
+                defer std.sync.Shared.release_mutex(move told)
                 let at: u64 = std.sync.Shared.with_mutex<Doors, u64>(https.all, |mut d: Doors| -> u64 { d.port })
                 provide { Answers, HeldSlow, apps.Meters, Counters, Watches, apps.LoadedHost, HttpsHostnames(https.all, https.coming, "") } {
                     scope {
                         let server = fork {
-                            try { run_public(o, site, 0, stop, https)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
+                            try { run_public(o, site, 0, stop, https, std.sync.WaitFlag.new(), told)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
                         }
                         defer std.tasks.Task.join(move server)
                         defer {

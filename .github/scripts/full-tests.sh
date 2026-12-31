@@ -7,7 +7,8 @@
 #
 # On Linux, those tagged native-compiler run after the rest, and only with NATIVE_DIR, a compiler
 # such as .github/actions/native-compiler leaves: the server's, then the live way's.
-# NATIVE_LLVM_BIN, the LLVM it was built with, goes first on PATH for them.
+# NATIVE_LLVM_BIN, the LLVM it was built with, goes first on PATH for them. The server is built by
+# the stock compiler: NATIVE_DIR's builds only the apps of `--native`.
 set -euo pipefail
 bins=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bins.XXXXXX")
 trap 'rm -rf "$bins"' EXIT
@@ -24,6 +25,8 @@ if [ "$(uname -s)" != Linux ]; then
   blood test pkg/vexxel --skip-tag binary "${skip[@]}"
   exit
 fi
+native=${NATIVE_DIR:-}
+native_path=${NATIVE_LLVM_BIN:+$NATIVE_LLVM_BIN:}$PATH
 for manifest in pkg/*/package.blood; do
   name=$(basename "$(dirname "$manifest")")
   case $name in *gen) continue ;; esac
@@ -41,19 +44,17 @@ export GUESTS_DIR=$guests DEVOUR_BIN=$devour
 # The scenarios of `vexxel trust` need certutil (libnss3-tools), on a store in a folder of their own.
 command -v certutil >/dev/null || { echo "no certutil: the scenarios tagged certutil are skipped"; skip+=(--skip-tag certutil); }
 # With NATIVE_DIR set the server takes native apps, so the rest run without it.
-native=${NATIVE_DIR:-}
 unset NATIVE_DIR
 blood test ${skip[@]+"${skip[@]}"} --skip-tag native-compiler
 if [ -n "$native" ]; then
   script=$(dirname "$0")/native-compiler.sh
   bash "$script" memory "after the other tests"
-  path=${NATIVE_LLVM_BIN:+$NATIVE_LLVM_BIN:}$PATH
   started=$SECONDS
   # A native case builds several versions of an app, past blood test's 30 s default: the 30
   # minutes live/test.sh gives its own.
-  PATH=$path NATIVE_DIR=$native BLOOD_TEST_TIMEOUT_MS=${BLOOD_TEST_TIMEOUT_MS:-1800000} \
+  PATH=$native_path NATIVE_DIR=$native BLOOD_TEST_TIMEOUT_MS=${BLOOD_TEST_TIMEOUT_MS:-1800000} \
     blood test ${skip[@]+"${skip[@]}"} --tag native-compiler
-  PATH=$path sh live/test.sh "$bins/live" "$native/blood" --tag native-compiler
+  PATH=$native_path sh live/test.sh "$bins/live" "$native/blood" --tag native-compiler
   echo "native tests: ran in $((SECONDS - started)) s"
   bash "$script" memory "after the native tests"
 fi

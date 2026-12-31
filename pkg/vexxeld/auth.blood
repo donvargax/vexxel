@@ -115,10 +115,10 @@ pub fn fingerprint(chain_pem: [u8]) -> str fails { tls.ServerConfigError } {
 }
 
 /// The control door's TLS, and the line that says which certificate it serves.
-priv fn control_tls(data: str, files: CertFiles) -> tls.TlsServer needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, tls.CertWriteError, tls.ServerConfigError } {
+priv fn control_tls(data: str, files: CertFiles) -> tls.Server needs { tls.Tls, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, tls.CertWriteError, tls.Error, tls.ServerConfigError } {
     let (chain, key) = certificate(data, files)?
     let trust: str = if files.cert.is_empty() { "; clients trust it with $data/tls/ca.pem" } else { "" }
     std.sys.Stdio.eprintln("vexxeld: certificate SHA-256 ${fingerprint(chain.view_of())?}$trust")
     let identity: tls.ServerIdentity = tls.ServerIdentity.from_pem(chain.view_of(), key.view_of(), [])?
-    tls.TlsServer.from_config(tls.ServerConfig { identities: [identity], fallback: .Some(0), alpn: ["http/1.1"] })?
+    tls.Tls.open_server(tls.ServerConfig { identities: [identity], fallback: .Some(0), alpn: ["http/1.1"] })?
 }

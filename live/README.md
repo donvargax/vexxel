@@ -5,26 +5,34 @@ inside the server. A person or an agent changes one definition at a time, a comp
 in the server checks the whole program, and what is published is built and deployed by hash, with
 the same limits, record, telemetry, sign-in and rollback as a push.
 
-It needs the [native compiler](../README.md#native-apps), whose store-editing commands stock Blood does not have. The container image comes with it and runs the live way: see the
-[quick start](../README.md#change-an-app-the-live-way). Everything for it is in this folder, plus one hook in the
+It needs [the compiler](../docs/decisions/compiler.md) the server is built with, a fork whose
+store-editing commands stock Blood does not have. The container image comes with it and runs the live
+way: see the [quick start](../README.md#change-an-app-the-live-way). Everything for it is in this folder, plus one hook in the
 server (`pkg/vexxeld/source.blood` and `POST /control/more/{op}`), which does nothing without it.
-Built from source, the stock server is `blood build vexxeld.main`, without it; the server with the live
-way is built from here.
+Built from source, `blood build vexxeld.main` with that compiler makes the server without it; the server
+with the live way is built from here.
 
 ## Build
 
-The image does all of this itself (see the [Dockerfile](../Dockerfile)). By hand:
+The image does all of this itself (see the [Dockerfile](../Dockerfile)). By hand, on x86-64 Linux,
+from the checkout, with Docker to copy the compiler out of its image:
 
 ```sh
-# The compiler, once, as for native apps. See the top of each script for what it needs.
-sh native/llvm.sh ~/live-llvm && export PATH=~/live-llvm/bin:$PATH
-BLOOD_SRC=../blood-fork STOCK=~/.blood/toolchains/v0.0.25 sh native/compiler.sh ~/blood-suspend
-COMPILER=~/blood-suspend sh native/build.sh ~/live-compiler
-# The server with the live way, with the stock compiler. DIR is any scratch folder.
-sh live/workspace.sh DIR build live.main --release -o ../vexxeld-live
-# Serve: vexxeld's own options, and the compiler.
-data=${TMPDIR:-/tmp}/vexxel-server   # outside the checkout: it holds the key
-DIR/vexxeld-live serve --data "$data" --compiler ~/live-compiler/blood
+# A new folder, outside the checkout, for all that follows.
+work=$(mktemp -d)
+# LLVM: a 2 GB download. See the top of each script for what it needs.
+sh native/llvm.sh "$work/llvm" && export PATH="$work/llvm/bin:$PATH"
+# The compiler, from the image the Dockerfile names, by way of a container that never starts.
+image=$(sed -n 's/^ARG LIVE_COMPILER=//p' Dockerfile)
+id=$(docker create "$image" true) && { docker cp "$id":/opt/blood-suspend "$work/compiler"; docker rm "$id"; }
+# What the server is given: the compiler with its packages patched for apps that run as processes.
+COMPILER="$work/compiler" sh native/procs.sh "$work/procs"
+# The server with the live way, built by the same compiler.
+PATH="$work/compiler:$PATH" sh live/workspace.sh "$work/server" pkg fetch
+PATH="$work/compiler:$PATH" sh live/workspace.sh "$work/server" build live.main --release -o ../vexxeld-live
+# Serve: vexxeld's own options, and the compiler, both ways it is used. The data folder holds the key.
+echo "data folder: $work/data"
+"$work/server/vexxeld-live" serve --data "$work/data" --compiler "$work/procs/blood" --procs "$work/procs"
 ```
 
 The server also needs what a Wasm build needs: `clang` and `wasm-ld`.
@@ -40,7 +48,7 @@ Every act is `POST /control/more/{op}` on the control door, over HTTPS with the 
 From the repository's folder, with a server started as above:
 
 ```sh
-data=${TMPDIR:-/tmp}/vexxel-server
+data=/the/data/folder   # the one the server printed above
 { printf 'Authorization: Bearer '; cat "$data/key"; } > "$data/header"
 live() { curl --cacert "$data/tls/ca.pem" -H @"$data/header" --data-binary "$2" "https://127.0.0.1:8081/control/more/$1"; }
 live import '{"app":"","file":"","label":"","dir":"'"$PWD"'/live/examples/greet"}'
@@ -81,7 +89,9 @@ a row copied the file first and kept the row. No scenario covers it.
 ## Native apps
 
 A [native app](../README.md#native-apps) is an ordinary Blood web program that the server builds
-from source and runs in its own process. Say so once, on the app's first `deploy`:
+from source and runs as a process of its own, or, with `--native`,
+[inside its own process](../README.md#apps-inside-the-servers-process). Say so once, on the app's
+first `deploy`:
 
 ```sh
 live deploy '{"app":"notes","file":"","label":"","dir":"","native":true}'
@@ -98,8 +108,9 @@ apps have deploys both. Packages from Blood come with the server; others, from G
 fetched, as for a pushed native app.
 
 `import`, `try`, `publish`, `deploy` and `vexxel rollback` work as for any app. The server needs
-`--native DIR` (the image has it) and, as `--compiler`, the compiler in that same folder. Without
-`--native`, a publish or deploy that would build a native app is refused and nothing is changed.
+`--procs DIR` (the image has it) or `--native DIR` and, as `--compiler`, the compiler in that same
+folder. Without either, a publish or deploy that would build a native app is refused and nothing is
+changed.
 
 A `publish` saves the edit, then deploys each app it touches. The answer has a line for the save,
 then one for each app: the `revision` saved, the source's `id`, the `previous` and `current`
@@ -137,7 +148,7 @@ wait for them. In the container, add it to the image's arguments: `docker run ..
 
 **The shared key now also runs code on the server itself.** A pushed app runs inside the Wasm
 sandbox, unless it is a [native app](../README.md#native-apps): one deployed with
-`vexxel deploy --native` runs inside the server's process. Here, `try` builds and runs the named
+`vexxel deploy --native` runs as the server's user. Here, `try` builds and runs the named
 tests as ordinary native programs on the server, and `import` reads any folder the server can read.
 Whoever holds the key can do anything the server's user can.
 
@@ -148,8 +159,9 @@ sh live/test.sh DIR ~/live-compiler/blood              # the scenarios, both way
 sh live/test.sh DIR ~/live-compiler/blood --generate   # after a change to the feature or steps
 ```
 
-The image build runs them, with the compiler the image ships, and fails when one fails. CI's other
-jobs do not: building the compiler takes more memory than their runners have.
+The image build runs them, with the compiler the image ships, and fails when one fails; the ones
+that need a native app are skipped there, as they want the folder of `native/build.sh`. CI's `cd`
+job runs those, with that folder.
 
 ## Known limits
 
@@ -165,11 +177,12 @@ jobs do not: building the compiler takes more memory than their runners have.
   is served. The answer says `saved, deployment failed`, with status 500 for a Wasm app that did
   not build (no test exercises this) and the deploy's own status for a native one.
 - A native app's build takes minutes, and other control requests wait for it.
-- Apps are created only by `import`. Manifests cannot be edited through the server.
+- Apps are created only by `import`. Manifests cannot be edited through the server. Before
+  upgrading a store, read [the upgrade notes](../README.md#from-blood-0025-to-0028).
 - A stale write is detected only when the same definition changed: there is no read check.
 - One compiler takes the writes for all apps, with no cap on its memory and no timeout. In earlier measurements, small apps took a few
   hundred MiB, and about 1.5 GiB at the peak of a first build. If it dies, restart the server.
 - A first Wasm build takes about 20 seconds with a cold cache.
-- The compiler is a fork of v0.0.25. Later Blood has removed the server that its live way builds on.
+- The compiler is a fork of v0.0.28. Later Blood has removed the server that its live way builds on.
 - `try` and `publish` print the compiler's own report as text, not a structured answer.
 - One compiler serves live and native apps, so its loop checks are compiled into live apps too.

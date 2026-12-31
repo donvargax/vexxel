@@ -14,14 +14,17 @@ block() { sed -n "/^<!-- $1 -->\$/,/^\`\`\`\$/p" README.md | sed '1,2d;$d'; }
 source=$(block from-source)
 quickstart=$(block quick-start)
 live=$(block live-quick-start)
-if [ -z "$source" ] || [ -z "$quickstart" ] || [ -z "$live" ]; then
+children=$(block child-processes)
+if [ -z "$source" ] || [ -z "$quickstart" ] || [ -z "$live" ] || [ -z "$children" ]; then
     echo "README.md lacks the source build or the quick start" >&2
     exit 1
 fi
 quickstart=$source$'\n'$quickstart$'\n'$live
 there=
 if docker container inspect vexxel >/dev/null 2>&1; then there+=' the container vexxel,'; fi
-if docker volume inspect vexxel-data >/dev/null 2>&1; then there+=' the volume vexxel-data,'; fi
+for volume in vexxel-data vexxel-procs-data; do
+    if docker volume inspect "$volume" >/dev/null 2>&1; then there+=" the volume $volume,"; fi
+done
 if [ -e hello.wasm ]; then there+=' the file hello.wasm,'; fi
 if [ -n "$there" ]; then echo "already there, left alone:${there%,}" >&2; exit 1; fi
 # The quick start's own temporary folder, where it copies the key, is made inside this one.
@@ -30,7 +33,7 @@ finish() {
     status=$?
     if [ "$status" != 0 ]; then docker logs vexxel >&2 || true; fi
     docker rm -f vexxel >/dev/null 2>&1 || true
-    docker volume rm vexxel-data >/dev/null 2>&1 || true
+    docker volume rm vexxel-data vexxel-procs-data >/dev/null 2>&1 || true
     rm -f hello.wasm
     rm -rf "$scratch"
 }
@@ -59,6 +62,9 @@ for wanted in 'devour serve' 'devour web' 'vexxeld serve' '/opt/vexxel/compiler/
 done
 if grep -qE '^uid ([0-9]+ )*0[ :]' <<< "$processes"; then echo "a process runs as root" >&2; exit 1; fi
 echo "no process runs as root"
+# The server's user reads the whole compiler folder, whatever modes its files came with.
+unreadable=$(docker exec vexxel find /opt/vexxel/compiler ! -readable -print)
+[ -z "$unreadable" ] || { echo "the server's user cannot read: $unreadable" >&2; exit 1; }
 logs=$(docker exec vexxel devour logs --data-dir /data/devour --service hello)
 echo "$logs"
 grep -qw hi <<< "$logs" || { echo "Devour does not hold the sample app's log" >&2; exit 1; }
@@ -93,3 +99,58 @@ echo "after another publish, GET /greet/ana: $answer"
 docker logs vexxel > "$scratch/log" 2>&1
 if grep -qF -f "$scratch/key" "$scratch/log"; then echo "the key is in the server's log" >&2; exit 1; fi
 echo "the key is not in the log"
+# Apps as child processes: the README's block as written, then what it claims.
+public="http://127.0.0.1:${VEXXEL_PORT:-8080}"
+port=${VEXXEL_PORT:-8080} control=${VEXXEL_CONTROL_PORT:-8081} image=vexxel:local keep=$scratch \
+    TMPDIR=$scratch bash -euvo pipefail -c "$children" | tee "$scratch/children"
+is() { # WHAT GOT WANTED
+    echo "$1: $2"
+    [ "$2" = "$3" ] || { echo "wanted $1: $3" >&2; exit 1; }
+}
+# The block's calls answer with an error as readily as with success: each must have done its work.
+grep -qE '(^| )passed=1( |$)' "$scratch/children" || { echo "the try did not pass" >&2; exit 1; }
+if grep -qE '^(conflict|unchecked_path|no package)|deployment failed' "$scratch/children"; then
+    echo "a call of the child-processes block was refused" >&2
+    exit 1
+fi
+header_of() { curl -sS -D - -o /dev/null "$public/web/ana" | tr -d '\r' | sed -n "s/^$1: //ip"; }
+web() { curl -sS "$public/web/ana"; }
+is "in a process of its own" "$(web)" 'howdy, ana'
+pid=$(header_of x-child-pid)
+[ -n "$pid" ] || { echo "no x-child-pid: the app is not in a process of its own" >&2; exit 1; }
+is "the same process again" "$(header_of x-child-pid)" "$pid"
+# The reply streams: its first bytes come well before its last, 2 s later.
+times=$(curl -sS -N -o /dev/null -w '%{time_starttransfer} %{time_total}' "$public/stream/slow/2")
+echo "stream: first byte and end after $times s"
+awk '{ exit !($1 < 1 && $2 >= 2) }' <<< "$times"
+# A process that ends is replaced.
+is "a crash" "$(curl -sS -o /dev/null -w '%{http_code}' "$public/web/crash")" 503
+is "after it" "$(web)" 'howdy, ana'
+[ "$(header_of x-child-pid)" != "$pid" ]
+# A reply that had begun when its process ended is cut short, and not turned into a 503.
+curl -sS -N -D "$scratch/cut.head" -o "$scratch/cut" "$public/stream/slow/30" &
+cut=$!
+until grep -q first "$scratch/cut" 2>/dev/null; do sleep 0.1; done
+streaming=$(tr -d '\r' < "$scratch/cut.head" | sed -n 's/^x-child-pid: //ip')
+docker exec vexxel bash -c "kill -KILL $streaming"
+ended=0
+wait "$cut" || ended=$?
+is "a reply cut short, curl's exit code" "$ended" 18
+is "its status" "$(sed -n '1s/^[^ ]* \([0-9]*\).*/\1/p' "$scratch/cut.head")" 200
+# Roll back to the sample's first version, which the control door's rollback does for any app.
+# From here, the key and certificate of the block's own data.
+cp "$scratch/procs/ca.pem" "$scratch/ca.pem"
+cp "$scratch/procs/header" "$scratch/header"
+control_api --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null -X POST "https://$control/control/apps/web/rollback"
+is "rolled back" "$(web)" 'hello, ana'
+# The reply names the whole version, as it does from the server's process.
+id=$(header_of x-deployment)
+[ "${#id}" = 64 ] || { echo "x-deployment is not the whole id: $id" >&2; exit 1; }
+# A restart on the same data: the built programs are served again, by new processes.
+# The live way reads its store again before the doors open, so this takes longer than a first start.
+restarted=$SECONDS
+docker restart vexxel >/dev/null
+control_api --retry 120 --retry-delay 1 --retry-all-errors -o /dev/null "https://$control/control/apps"
+echo "ready $((SECONDS - restarted)) s after the restart"
+is "after a restart" "$(web)" 'hello, ana'
+is "the same version's id" "$(header_of x-deployment)" "$id"

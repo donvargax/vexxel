@@ -4,6 +4,9 @@
 # the native compiler the job made for it (NATIVE_DIR, moved aside so that the other side can make
 # its own). What fails is written to OUT/SIDE/problems, and the rest is still built.
 #
+# The server is built as that revision's image builds it: by the native compiler where its Dockerfile
+# says so, else by the stock one.
+#
 # usage: perf-build.sh KIT OUT SIDE    KIT holds apps/, the same apps for both sides
 #   NATIVE_DIR       the compiler's folder, when NATIVE_READY is "success"
 #   NATIVE_LLVM_BIN  the clang and lld it builds apps with; perf-measure.sh puts them first on PATH
@@ -24,7 +27,15 @@ step() {
     fi
 }
 step packages blood pkg fetch
-step server blood build vexxeld.main --release -o "$out/vexxeld"
+server() {
+    local compiler=blood path=$PATH
+    if grep -q '^ENV PATH=/opt/blood-suspend:' Dockerfile; then
+        compiler=${NATIVE_DIR:?no native compiler}/blood
+        path=${NATIVE_LLVM_BIN:+$NATIVE_LLVM_BIN:}$PATH
+    fi
+    PATH=$path "$compiler" build vexxeld.main --release -o "$out/vexxeld"
+}
+step server server
 step command blood build vexxel.main --release -o "$out/vexxel"
 wasm_app() { (cd "$kit/apps/page" && BLOOD_CPU=-mno-simd128 blood build page.main --target wasm32-wasip1 -o "$out/page.wasm"); }
 step wasm-app wasm_app

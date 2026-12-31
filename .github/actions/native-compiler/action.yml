@@ -1,5 +1,5 @@
 name: Native compiler
-description: The compiler the image ships, built here or taken from the cache. Linux (Ubuntu 24.04) only.
+description: The compiler for native apps run inside the server (--native), built here or taken from the cache. Linux (Ubuntu 24.04) only.
 # Before it: a checkout, ./.github/actions/blood-tools, and in a container the checkout marked as a
 # safe directory. After it, NATIVE_DIR holds the compiler and NATIVE_LLVM_BIN its LLVM,
 # which goes first on PATH for whatever builds a native app. The cache is restored only into

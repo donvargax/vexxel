@@ -5,7 +5,10 @@ This is Blood's TodoBackend sample, `bench/everyday/todobackend` from
 at commit `427981f4d5a53da52eaa1f70b75170bd23c2de46` (Blood 0.0.25). It is MIT licensed,
 Copyright (c) 2026 Anomaly: see [LICENSE](LICENSE). `README.md` is the upstream one, unchanged.
 
-The only changes are to paths and addresses, so the app can be served under a prefix such as
+For Blood 0.0.27, `package.blood` also grants `sql.sqlite` the `.Random` capability and lists
+`html`, which the source names.
+
+The other changes are to paths and addresses, so the app can be served under a prefix such as
 `/APP/`:
 
 - **Base URL setting.** At setup the app reads `base-url.txt` from the folder it starts in, such as

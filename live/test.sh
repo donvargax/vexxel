@@ -2,7 +2,7 @@
 # Builds vexxeld-live and runs the live scenarios against the compiler.
 # usage: sh live/test.sh DIR COMPILER [--generate] [BLOOD TEST ARGS...]
 #   DIR        a scratch folder for the assembled workspace and the program
-#   COMPILER   the compiler (native/build.sh)
+#   COMPILER   the compiler the server is given
 #   --generate write the scenario tests from the feature file first, and copy them back here
 set -eu
 live=$(cd "$(dirname "$0")" && pwd)

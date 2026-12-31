@@ -68,8 +68,8 @@ test "the server's control door keeps the contract" {
         }
         let server: Server = start_server(built("VEXXELD_BIN")?, std.path.join(dir.path(), "data"))?
         defer stop_server(move server)
-        provide { HttpDoor } {
+        provide { tls.awslc.Sys, tls.awslc.Live } { provide { HttpDoor } {
             door_contract(target_of(server)?, modules[0].clone(), modules[1].clone())?
-        }
+        } }
     }
 }

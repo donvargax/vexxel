@@ -32,46 +32,42 @@ The aim is one server where:
 ## What works today
 
 - `vexxel deploy` builds an app to WebAssembly on your machine and sends it to the server.
-  `vexxel deploy --native` sends the source, and the server builds it and runs it as native code
-  inside its own process. A supported [native app](#native-apps) keeps its `main` and its handlers.
-  A native `main` that fails shows at the first request, after the deploy succeeded.
+  `vexxel deploy --native` sends the source, and the server builds it and runs it as a
+  [process of its own](#native-apps): the program Blood would build, listening on loopback, with the
+  server in front of it. A native `main` that fails shows at the first request, after the deploy
+  succeeded.
 - Deploy by hash, and roll back.
 - [Live editing](live/README.md) with a private try, for native apps too.
-- In a native app, a call that traps or segfaults in the app's code answers 503, and the app starts
-  again later while its neighbours keep answering. A fault elsewhere, such as on a thread the app
-  started, still ends the server.
-- On [worker routes](#requests-that-wait), a request in a supported wait can let others through. One
-  that waits while it holds a mutex, a semaphore permit or a `SingleFlight` run keeps its app's
-  other requests out. In a test, one app answers a quick request while 1,000 others sleep. In one
-  run on six logical CPUs of an AMD Ryzen 9 7940HS, 10,000 clients that each asked for a 3-second
-  sleep all got their reply.
+- A native app's process that ends is started again at its next request, and its neighbours keep
+  answering. Requests to one app overlap as the program itself allows.
 - Request traces and counters, and a Wasm app's logs, go to an OTLP/HTTP collector, and a
-  [dashboard](#the-dashboard) reads them from Devour. A native app's own log lines go to the server's
-  standard error.
+  [dashboard](#the-dashboard) reads them from Devour. A native app's output goes to the server's,
+  and it has no figures or traces.
 - HTTPS for deploys and the dashboard, behind one shared key ([Sign in](#sign-in)).
 - Each app has the root of its own hostname over HTTPS, `https://APP.localhost/`, and
   `https://APP.DOMAIN/` with a domain of yours ([hostnames](#apps-at-their-own-hostnames)). It also
   stays at `/APP/` over plain HTTP. A browser shows no warning once you have run `vexxel trust`.
+  A native app is served at `/APP/` only.
 - A Wasm app can keep [its own data](#an-apps-data) in SQLite. A native app opens its own database.
-- Opt-in [liveness, readiness and startup checks](#checks) for each app. A stuck native app is
-  restarted and an app that is not ready gets no traffic; a busy one is left alone.
+- Opt-in [liveness, readiness and startup checks](#checks) for each Wasm app.
 - One container image holds the server, Devour and the compiler.
 
-The compiler turns waiting handlers into state machines, which is how they pause. It is
-[a fork of Blood](https://github.com/donvargax/blood), an experiment on its `suspend` branch, which
-does the same for plain Blood programs.
+One compiler builds the server, checks and tries live edits, and builds each native app. It is
+[a fork of Blood](https://github.com/donvargax/blood) that edits a kept source store.
+
+Native apps can also run [inside the server's process](#apps-inside-the-servers-process), which
+needs a compiler that turns waiting handlers into state machines. That way is in the code, behind
+`--native`, and not in the image.
 
 ## What doesn't yet
 
-- It isn't multi-tenant. The compiler's checks are the only separation between native apps, and
-  between an app and the server. Nobody has tested those checks against attacks. There is one shared
-  key.
-- A native app has no CPU or memory limit. The [planned policy](docs/designs/app-limits.md) is not
-  built.
-- A native app can be slower than the same app run as its own Blood process. Earlier runs on an
-  ordinary route showed this; the current code has not been measured.
-- Only requests on worker routes overlap. While a waiting request holds a mutex or a semaphore
-  permit, as a connection from Blood's Postgres pool does, its app takes no other.
+- It isn't multi-tenant, and **apps are not isolated**: a native app is a process of the server's
+  user and can read and reach everything the server can, the shared key and every app's data
+  included. There is one shared key.
+- A native app has no CPU or memory limit, and `--limits` does nothing for its requests: no checks,
+  `slots` or `fuel_per_sec`. The [planned policy](docs/designs/app-limits.md) is not built.
+- A native app has no hostname of its own and no HTTPS: a request at its hostname answers 503.
+- The plain door carries one request on each connection, for every app, Wasm apps included.
 - The server runs on Linux only, and the image is for x86-64 Linux ([quick start](#quick-start)).
 
 ## Where it's heading
@@ -169,7 +165,7 @@ echo
 The app answers `hello, ana` and then `hello there, ana`. The change is kept in the data volume.
 **Whoever holds the shared key can run native code in the container through the live way**, outside
 the Wasm sandbox: `try` builds and runs an app's tests as ordinary programs on the server, and a
-[native app](#native-apps) runs inside the server's process. See
+[native app](#native-apps) is a program that runs as the server's user. See
 [who can do what](live/README.md#who-can-do-what).
 
 Port 8080 serves the apps; port 8081 is the control door, where apps are deployed and rolled back
@@ -198,9 +194,10 @@ docker build -t vexxel:local .
 export VEXXEL_IMAGE=vexxel:local
 ```
 
-Then run the quick start above; it uses your image. The first build also compiles Vexxel's compiler
-from Blood's source, which needs about 8 GiB of memory and takes many minutes; later builds reuse it.
-The build runs the live way's scenarios and fails when one does.
+Then run the quick start above; it uses your image. The build takes the compiler, ready-built, from
+the image that `LIVE_COMPILER` names in the [Dockerfile](Dockerfile), and runs the live way's
+scenarios, failing when one does. `--build-arg LIVE_COMPILER=IMAGE` takes another image that holds a
+compiler under `/opt/blood-suspend`.
 
 ### The data folder
 
@@ -369,20 +366,25 @@ This is an internal build, and much of what the platform is meant to be is not t
 - **One key for everyone.** No accounts, roles or keys per person or agent, so nothing says who did
   what, and replacing the key cuts everyone off. Whoever holds it controls the server.
 - **No limit on guesses** at the key (it is 32 random bytes).
-- **The TLS is Blood's own, pre-alpha and unaudited**, and anyone who reaches the control port
-  talks to it before the key is checked. Blood itself is pre-alpha.
+- **The TLS is unaudited.** The server's HTTPS doors and `vexxel` use AWS-LC through Blood's
+  `tls.awslc`, and nobody has audited those bindings or Blood's TLS package around them: Blood's
+  documentation says not to use its TLS in production. Anyone who reaches the control port talks to
+  it before the key is checked. Blood itself is pre-alpha.
+- **No new traffic keys on a long connection.** `tls.awslc` leaves renewing them to the program, and
+  neither Blood's HTTP library nor Vexxel does. A connection that carries millions of TLS records
+  keeps its first keys.
 - **A self-made certificate protects only a client that checks it** (by `ca.pem` or the
   fingerprint): one that does not can be fooled by someone who alters the traffic.
 - **No certificate renewal**, and no Let's Encrypt yet. A made certificate lasts a year. To renew the
   hostnames' authority, remove `DATA/hostnames`, restart and run `vexxel trust` again.
-- **A native app can read the hostnames' authority's key**, as it runs in the server's process. What
+- **A native app can read the hostnames' authority's key**, as it runs as the server's user. What
   the key can sign is [restricted](#apps-at-their-own-hostnames).
 - Sign-in for a hosted app's own users is that app's business; the apps' doors are open, and the one
   with the `/APP/` paths is plain HTTP.
 - The quick start publishes both ports to your own machine only. Other containers on the same
   Docker network can reach them too.
-- The server and Devour run in the container as user and group 10001, not root. Hosted apps run
-  inside the server's process, as that same user, which can read the key and every app's data.
+- The server and Devour run in the container as user and group 10001, not root. Native apps run as
+  that same user, which can read the key and every app's data.
 - One machine and one server process: no replication, failover or backup.
 - The dashboard only reads: deploys and rollbacks are made with the `vexxel` command
   ([what it shows](#the-dashboard)). Devour keeps everything it stores until you remove it.
@@ -391,7 +393,7 @@ This is an internal build, and much of what the platform is meant to be is not t
   container, not only in the sandbox ([who can do what](live/README.md#who-can-do-what)). The
   compiler stays in memory beside the server.
 - **A deployed app is a small Wasm module, not an ordinary Blood program**, unless the server has
-  been given a compiler for [native apps](#native-apps), as the image's has. Native apps are far
+  been given a toolchain for [native apps](#native-apps), as the image's has. Native apps are far
   less contained. Read
   [what a hosted app can do](#what-a-hosted-app-can-do), [its limits](#limits-of-each-app) and the
   server's [known limits](#known-limits) before writing one.
@@ -415,6 +417,9 @@ blood pkg fetch
 blood build vexxeld.main -o vexxeld
 blood build vexxel.main -o vexxel
 ```
+
+Both link AWS-LC, so the build needs `clang`, and `blood pkg fetch` downloads a pinned, checksummed
+archive of it once.
 
 Start a server with a data folder outside the repository, and leave it running:
 
@@ -475,8 +480,8 @@ above, where `hello` answers `hi` again and `$second` still holds the other vers
 ## Set up
 
 You need [mise](https://mise.jdx.dev) and [Blood](https://github.com/anomalyco/blood);
-`workspace.blood` pins the compiler. Building apps to Wasm also needs LLVM's `wasm-ld` (the
-`lld` package). Then:
+`workspace.blood` pins the compiler. Building the server and the command needs `clang`, for
+AWS-LC's C shim, and building apps to Wasm also needs LLVM's `wasm-ld` (the `lld` package). Then:
 
 ```sh
 mise trust && mise install
@@ -646,7 +651,7 @@ was written after the copy is then gone, so keep the file you replace.
 | `fuel` | 20,000,000 | Instructions one request may run, host calls included. |
 | `fuel_per_sec` | 100,000,000 | Instructions a second. A request let in may run its whole `fuel`; what it overspends is owed, and the app is refused until that is paid. |
 | `max_pages` | 64 | Memory, in 64 KiB pages. |
-| `slots` | none | Requests admitted at once. A suspended worker request holds its slot. Requests still in the public queue have no slot yet. Unlimited for each app unless you set it. A value of 0 refuses them all. A native app handles them one at a time, except on [worker routes](#requests-that-wait). The server runs 4 requests at once in all, and a waiting request holds one of the 4 except there, so without `slots` one app's requests can hold them all. |
+| `slots` | none | Requests admitted at once. A suspended worker request holds its slot. Requests still in the public queue have no slot yet. Unlimited for each app unless you set it. A value of 0 refuses them all. For Wasm apps and apps [in the server's process](#apps-inside-the-servers-process): there a native app handles them one at a time, except on [worker routes](#requests-that-wait). The server runs 4 requests at once in all, and a waiting request holds one of the 4 except there, so without `slots` one app's requests can hold them all. |
 | `kv_keys`, `kv_value`, `kv_key` | none | Keys in the store, bytes in a value, and bytes in a key. Unlimited unless you set them; `kv_keys` 0 takes no new key. |
 | `log_lines`, `log_bytes` | none | A Wasm request's log lines that are logged, and bytes of each; what is over is left out. Unlimited unless you set them; `log_lines` 0 logs none. |
 | `max_wasm`, `max_native_source` | none | Bytes in a module, and in a native app's packed source. Unlimited unless you set them. |
@@ -676,7 +681,9 @@ runner busy waits too, with no limit on the number unless you start the server w
 
 An app can have checks: requests the server makes itself, to tell when the app can take traffic and
 when it is stuck. An app without them is sent traffic as soon as it is deployed and is never
-restarted for its health. They go in the `--limits` file, for each app by name:
+restarted for its health. They are for Wasm apps, and for apps
+[in the server's process](#apps-inside-the-servers-process): none runs for a native app that is a
+process of its own. They go in the `--limits` file, for each app by name:
 
 ```json
 {"checks": {"web": {
@@ -762,14 +769,135 @@ copy, also if the deploy is then refused.
 
 ### Native apps
 
-**For a real app, use a native app.** The public door forwards `GET`, `HEAD`, `POST`, `PUT`,
+**For a real app, use a native app.** The public door forwards any request to it as it came, with
+the app's name taken off the path.
+
+**Early work, on x86-64 Linux.** A server started with `--procs DIR`, as the image's is, also takes
+ordinary Blood programs. It builds each from source and runs it as a process of its own. The program
+is the one Blood would build, with one change: `pkg/http` listens on a free loopback port whatever
+address the app names. The server keeps the public address and passes each request's bytes to the
+app's process and back.
+
+**This is not isolation.** A native app runs as the server's user and can read and reach everything
+the server can: its files, the shared key, its environment, every app's data and the network.
+Deploy only code you would run as the server's user.
+
+The app may be one standalone package or a local workspace with one program in it, deployed
+unchanged. Send it with `vexxel deploy path/to/app --native --app todo`, or keep it in the live
+store, where it is changed, tried and published as any other app ([how](live/README.md#native-apps)).
+
+The sample has a web app to change live (`web`) and a plain-socket program that streams (`stream`).
+After the [quick start](#quick-start), in the same shell, start a server on a data volume of its own:
+a live store holds one workspace, and the quick start's already holds `greet`.
+
+<!-- child-processes -->
+```sh
+docker rm -f vexxel
+docker run -d --name vexxel -p 127.0.0.1:$port:8080 -p 127.0.0.1:$control:8081 -v vexxel-procs-data:/data \
+    $image
+# This data is new: its own key and certificate, once both files are whole.
+until docker exec vexxel sh -c 'test -s /data/vexxel/key &&
+    grep -q "END CERTIFICATE" /data/vexxel/tls/ca.pem' 2>/dev/null; do
+    [ "$(docker inspect -f '{{.State.Running}}' vexxel)" = true ] || { docker logs vexxel; break; }
+    sleep 1
+done
+mkdir "$keep/procs"
+docker cp vexxel:/data/vexxel/key "$keep/procs/key"
+docker cp vexxel:/data/vexxel/tls/ca.pem "$keep/procs/ca.pem"
+{ printf 'Authorization: Bearer '; cat "$keep/procs/key"; } > "$keep/procs/header"
+live() { curl -sS --cacert "$keep/procs/ca.pem" -H @"$keep/procs/header" --data-binary "$2" "https://127.0.0.1:$control/control/more/$1"; echo; }
+curl -sS -o /dev/null --retry 60 --retry-delay 1 --retry-all-errors --cacert "$keep/procs/ca.pem" \
+    -H @"$keep/procs/header" https://127.0.0.1:$control/control/apps
+live import '{"app":"","file":"","label":"","dir":"/usr/share/vexxel/processes"}'
+live deploy '{"app":"web","file":"","label":"","dir":"","native":true}'
+live deploy '{"app":"stream","file":"","label":"","dir":"","native":true}'
+curl -i http://127.0.0.1:$port/web/ana     # hello, ana
+echo
+change='{"base":"","targets":["greeting"],"ops":[{"kind":"update","file":"greeting/lib.blood","label":"pub fn word","after":"","text":"pub fn word() -> str { \"howdy\" }\n"}]}'
+live try "$change"
+live publish "$change"
+curl -i http://127.0.0.1:$port/web/ana     # howdy, ana, from a new process
+echo
+curl -i http://127.0.0.1:$port/web/crash   # 503: the app's process ends
+curl -i http://127.0.0.1:$port/web/ana     # 200, from another new process
+echo
+curl -sSN http://127.0.0.1:$port/stream/slow/2   # "first" at once, "last" 2 s later
+docker top vexxel                          # the server and the apps' processes (*.proc)
+```
+
+The first deploys build from nothing and take from several seconds to a minute or so. `x-child-pid`
+in a reply names the process that answered, and `x-deployment` the version.
+
+To stop, and then to remove what this stored:
+
+```sh
+docker rm -f vexxel
+docker volume rm vexxel-procs-data
+```
+
+**What a process does.**
+
+- It starts at the app's first request, and its `main` sets up then. It gets no arguments, and its
+  folder is `DATA/apps/APP/files`. Its standard output and standard error are the server's.
+- A new version gets a new process at its first request. The old one serves until the new one
+  listens, then ends once its requests have. A publish or a deploy that does not build leaves the
+  old version serving.
+- One that ends is started again at the next request. A request it had not begun to answer gets
+  503. A reply it had begun is cut short: the client has its status already, and can tell by the
+  missing bytes only when the reply gave a length or was chunked. There is no growing delay before
+  the next start, unlike an app in the server's process.
+- It is killed when the server ends, however the server ends. Processes it starts itself are not.
+
+**What works.** Live editing, try and publish; `vexxel deploy --native` and `vexxel rollback`;
+requests to one app overlap as they would without Vexxel; request and reply bytes are passed on as
+they arrive, so a program that streams its reply, or reads its upload as it comes, can. An app that
+serves with `http.serve` still reads a whole body first, and Blood's own limits apply to it: with its
+defaults, a 1 MiB body, a minute for a request to arrive and 30 s idle. An app's `ServerConfig` can
+set others. Wasm apps and their hostnames are served as before.
+
+**What does not yet.**
+
+- **No hostname or HTTPS for a native app**, only `/APP/` on the plain door. A deploy or a rollback
+  lists no address for it and says so, and a request at its hostname answers 503. The control door
+  is HTTPS as before.
+- **No keep-alive** on the plain door, for any app: one request on each connection. A client that
+  closes its sending side is dropped.
+- **`--limits` does nothing for a native app's requests**: no checks, `slots` or `fuel_per_sec`.
+  Deploy limits (`max_native_source`, `max_deployments`) apply.
+- No figures or traces for native apps on the dashboard or in telemetry, and no log lines in Devour.
+- An app that never listens keeps its requests waiting, and there is no launch or request timeout of
+  the server's.
+- An app must serve plain HTTP on one TCP socket. One that serves TLS itself does not work, and only
+  one of several listeners, or of several shards, is used.
+- The plain door is one thread. In an earlier experiment it used a whole core at a few thousand small
+  requests a second. A Wasm app's requests pass through it too.
+- **Disk:** each app keeps its compiler's database, about 210 MB for the sample `web`, so that the
+  next change builds in a few seconds. Built programs of old versions are kept too.
+
+Outside the image, make the folder from the compiler's, which the image `LIVE_COMPILER` names in the
+[Dockerfile](Dockerfile) holds under `/opt/blood-suspend`, and give its absolute path. The server
+needs `clang` and `setpriv`, and [the live way](live/README.md#build) shows the whole build.
+
+#### From a server that ran native apps inside it
+
+The same data folder is taken. When the server starts it builds each native app it serves as a
+program, one after another, and opens its doors when they are done: allow some minutes for each.
+Its checks and per-app limits stop applying, its hostname answers 503, and what it prints goes to
+the server's output. Its folder is its working folder for as long as its process runs.
+
+### Apps inside the server's process
+
+**Not in the image.** A server started with `--native DIR` builds a native app into a library and
+runs it inside its own process. An app that waits then leaves its thread to another, on worker
+routes. In a test, one app answers a quick request while 1,000 others sleep. In one run on six
+logical CPUs of an AMD Ryzen 9 7940HS, 10,000 clients that each asked for a 3-second sleep all got
+their reply. A native app here can be slower than the same app run as its own Blood process: earlier
+runs on an ordinary route showed this, and the current code has not been measured.
+
+The public door forwards `GET`, `HEAD`, `POST`, `PUT`,
 `PATCH`, `DELETE` and `OPTIONS` to native apps; it answers them `405` for `TRACE` and `QUERY`,
 which only [Wasm apps](#what-a-hosted-app-can-do) take. A `HEAD` response has no body. The server returns 501 for `PROPFIND`
 before the app runs.
-
-**Early work, on x86-64 Linux.** A server started with
-`--native DIR` also takes ordinary Blood programs: it builds them from source and runs them as
-native code inside its own process.
 
 **The compiler's checks are the only separation between native apps, and between an app and the
 server, and nobody has tested those checks against attacks.** An app's declared effects record what
@@ -777,22 +905,19 @@ it says it needs; they do not confine it.
 Native code can reach everything the server can: its files, the shared key, its environment, every
 app's data and the network. Deploy only code you would run as the server's user.
 
-The container image carries the compiler and turns native apps on. An app kept in the live store can
-be a native app too: it is changed, tried and published as any other, and the next request runs the
-new code ([how](live/README.md#native-apps)).
-
-Outside the image, make the compiler's folder once, then start the server with it. The compiler is
-[the fork](https://github.com/donvargax/blood) at the commit that the [Dockerfile](Dockerfile) names.
+Make the compiler's folder once, then start the server with it. The compiler is
+[the fork](https://github.com/donvargax/blood) at the commit that [native/suspend.pin](native/suspend.pin) names.
 Building it takes about 9 GiB of memory and ten minutes, and needs a checkout of the fork at that commit
-and Blood v0.0.25's toolchain. With Docker, `/opt/blood-suspend` of the fork's image is the same
+and Blood v0.0.28's toolchain. With Docker, `/opt/blood-suspend` of the fork's image is the same
 folder ready-built, and takes the place of `../blood-suspend` below. `--data` and `--native` must be
 absolute paths, and LLVM must stay first on the server's `PATH`:
 
 ```sh
-sh native/llvm.sh "$PWD/../vexxel-llvm"   # LLVM 23.1.4: a 2 GB download
+sh native/llvm.sh "$PWD/../vexxel-llvm"   # LLVM 23.1.8: a 2 GB download
 export PATH="$PWD/../vexxel-llvm/bin:$PATH"
-BLOOD_SRC=/path/to/fork STOCK=$HOME/.blood/toolchains/v0.0.25 sh native/compiler.sh "$PWD/../blood-suspend"
+BLOOD_SRC=/path/to/fork STOCK=$HOME/.blood/toolchains/v0.0.28 sh native/compiler.sh "$PWD/../blood-suspend"
 COMPILER=$PWD/../blood-suspend sh native/build.sh "$PWD/../vexxel-native"
+blood build vexxeld.main --release -o vexxeld   # the server, by the Blood that workspace.blood pins
 ./vexxeld serve --data "${TMPDIR:-/tmp}/vexxel-native-try" --native "$(cd ../vexxel-native && pwd)"
 ./vexxel deploy path/to/app --native --app todo
 ```
@@ -854,6 +979,17 @@ running version keeps answering.
 - An app gets no command-line arguments, and has no program file of its own to start again.
 - Relative paths are the app's folder, `DATA/apps/APP/files`, only while `main` sets up: open the
   database there. Its files are not copied before a deploy, and a rollback leaves them as they are.
+- A SQLite database that `main` opens by a relative name, with `sql.sqlite.Open` or `bsqlite`, keeps
+  that folder for as long as the app runs. This covers database paths only. A database first opened
+  while a request is served is not covered: a relative name there is looked up in `/`, not in the
+  app's folder.
+- **If writes fail after a restart, on 0.4.0 or 0.5.0.** Writes answer 500 (the todo sample says
+  `Error.Busy`, then `Error.Transaction`), reads answer only until the first failed write, and
+  restarting does not help. The app reopened its database by its relative name outside its folder.
+  Upgrade the server: when it starts it builds the app again from its stored source, and the rows in
+  the database are there. If that source does not build on the new compiler, the app answers 503
+  until you deploy one that does; for the todo sample that is `examples/todobackend` of the release
+  you upgrade to. Writes that were answered 500 were not saved.
 - The app may be one standalone package or a local workspace with one program in it, deployed
   unchanged: its `grants` apply, its `toolchain` pin is ignored, and its `.Blood` packages are the
   ones Vexxel ships.
@@ -867,6 +1003,67 @@ running version keeps answering.
   done. An older version is built again when it is rolled back to.
 
 What may improve these is in the [roadmap](ROADMAP.md).
+
+#### From Blood 0.0.25 to 0.0.28
+
+This is the step from Vexxel 0.5.0. Native apps are compiled from source by the server, so after the
+upgrade each one is built again when the server starts, one after another, and no door opens until
+they are done: allow some minutes for each. Wasm apps are not built again. The builds need no network
+for AWS-LC: the server copies the archive the image ships into its data folder's Blood cache.
+
+The rebuild is automatic, but it compiles the source you deployed, unchanged. **Before you upgrade,
+try each native app's source, with a copy of its data, on a copy of the server**, keep both, and plan
+to change and deploy again. A source written for 0.0.25 often needs a change, and one that compiles
+can behave differently (the constant in a pattern, below). An app that no longer compiles answers 503
+until its source is changed and deployed again.
+
+To get the compiler's reason, deploy the source to the upgraded copy (`vexxel deploy DIR --native
+--app NAME`): the refusal prints it. What the server says about a build that fails as it starts is not
+on its console or in `docker logs`: it goes to Devour when the server has `--devour`, as the image's
+does, and is discarded otherwise.
+
+What we met in our own apps and probes, and what Blood's notes say:
+
+- `sql.sqlite` also needs the `.Random` capability in its `Dep`.
+- A package the source names, such as `html`, must be listed in `deps`, even when another
+  dependency already brings it in.
+- A grant in a package's `grants` needs a `source`, such as `source: .Blood`.
+- An HTTP client, or anything else that needs `tls.Tls`, has to provide a TLS layer itself, also
+  when it only calls plain HTTP: add the `tls` package (capability `.Fs`) to `deps` and provide one
+  layer, once, in `main`. With `tls` in `deps`, remove a grant to `["http", "tls"]`.
+  - Plain HTTP only: `tls.Disabled`, which refuses every HTTPS call.
+  - HTTPS: `tls.awslc.Live` with `tls.awslc.Sys`, over AWS-LC, as the server itself now uses, or
+    `tls.Unaudited`, written in Blood. The first also needs `Dep { name: "tls.awslc", source:
+    .Blood, allow_ffi: true, caps: [.Fs, .Random] }`, and it does not renew traffic keys by itself:
+    a very long connection has to call `update_keys`. The image carries its archive for x86-64
+    Linux, the one system that runs native apps, with AWS-LC's licences beside it in
+    `/opt/vexxel/compiler/v1`.
+  - **Neither is audited.** Blood's TLS documentation says not to use it in production, and its
+    0.0.28 notes say the same of its crypto and TLS packages and their bindings, the AWS-LC ones
+    included.
+- **This one compiles and behaves differently.** In a struct or variant pattern (`match`, `is`,
+  `let`, `catch`), `{ CONST }` now binds a new local called `CONST`, so it matches any value. Write
+  `{ CONST: CONST }` to match the constant. `blood rewrite` did not change this in code we tried,
+  so search your patterns by hand. This is about patterns only, not about building a value.
+- `crypto.openssl` and `tls.openssl` are gone. Use `crypto.awslc` and `tls.awslc` (Blood's 0.0.28
+  notes; `blood guide upgrading`).
+- `log.otlp` and `log.internal` are gone. The `otel` package and `log.SpanTracker.IdGenerator` take
+  their place.
+
+**A [live store](live/README.md) can keep serving and refuse every edit.** Before you upgrade, keep
+a copy of its data, check its whole workspace, `workspace.blood`'s grants included, and on a copy of
+the upgraded server `try` a real change and `publish` it. A Wasm app that still answers shows
+nothing about this. In a trial with 0.5.0's `live/testdata/notes`, whose grants have no `source`,
+the stored `greet` kept serving, but `try` and `publish` of changes to `greet` or `notes` answered
+409 `Grant needs a field source`, leaving the revision, definitions and serving IDs as they were.
+`deploy` from the store failed too (500 for `greet`, 400 for `notes`). The live API
+[cannot edit manifests](live/README.md#known-limits), and no supported way to migrate such a store
+has been shown. If you are blocked, keep the server that works and its data.
+
+A version built before the upgrade is built from its source again when it is rolled back to, so the
+same applies to it. **`vexxel rollback` can say `rolled back` and exit 0 while the app is down**: it
+warns `blood build failed` and the app answers 503. After a rollback or a redeploy, read the warning
+and send the app a real request. A new version id does not show that the app is healthy.
 
 #### Requests that wait
 
@@ -985,9 +1182,9 @@ browser's session can only read.
 
 ### Known limits
 
-- Apps share the server's process. The interpreter does not validate a module, so a module no
+- Wasm apps share the server's process. The interpreter does not validate a module, so a module no
   compiler would write could stop the whole server.
-- Apps share 4 request threads: a few apps running long together delay the others.
+- Wasm apps share 4 request threads: a few apps running long together delay the others.
 - The control door handles requests one at a time except that, with runners enabled, a live
   `POST /control/more/try` can run alongside other requests. A slow Devour dashboard query
   holds up deploys: a page asks up to about a dozen questions, each given up after 2 seconds. The server reads a deploy's
@@ -1026,6 +1223,12 @@ Linux. Their source files went unchanged to the server's deploy endpoint, not th
 `vexxel deploy`, which picks a package's files itself. These are single trials of a few requests, not
 a promise that an app works. Blood's own samples are [covered below](#bloods-own-samples) and bundled
 under `examples/todobackend` and `examples/llm-gateway`.
+
+**These results are from a build with Blood 0.0.25.** None of the community apps has been tried on
+0.0.28, and a source written for 0.0.25 may need [the changes above](#from-blood-0025-to-0028).
+`examples/llm-gateway` is kept as that 0.0.25 source, and does not compile on 0.0.28: `blood check`,
+with this image's compiler and patched packages, refuses `http.PipeLane.Live` at `src/main.blood:216`
+for want of `tls.Tls`.
 
 The five community apps are their authors' work, under their own licences, and are not part of this
 repository. We found no licence file in Notes Server or dag.blood. The script below fetches them,
@@ -1073,7 +1276,7 @@ Both are MIT licensed, Copyright (c) 2026 Anomaly.
 | `pkg/apps/` | Deployments, rollback, each app's limits and data, and the runner that executes a module. |
 | `pkg/wasm/` | The Wasm interpreter. |
 | `live/` | [The live way](live/README.md): apps changed one definition at a time. |
-| `native/` | For [native apps](#native-apps): how the compiler and its LLVM are put in place, the patch to Blood's packages and the shim. |
+| `native/` | For [native apps](#native-apps): how the compiler and its LLVM are put in place and the patches to Blood's packages, for both ways of running them. |
 | `docs/decisions/` | [Why the design is as it is](docs/decisions/): one record for each choice, rewritten when it changes. |
 | `docs/designs/` | [Designs still being worked out](docs/designs/), one file for each topic. |
 | `examples/hello/` | The sample app. |
@@ -1138,14 +1341,15 @@ both on the Blood version `workspace.blood` pins:
 
 | When | What runs |
 | --- | --- |
-| Pull request and push to `main`, `image` | Linux: the container image builds [from source](#from-source), with the native compiler of the fork's own image and the live way's scenarios, and runs the [quick start](#quick-start) on it. |
+| Pull request and push to `main`, `image` | Linux: the container image builds [from source](#from-source), with the one compiler and the live way's scenarios, and runs the [quick start](#quick-start) and the [native app sample](#native-apps) on it. |
 | Pull request | Linux: type check, lint, audit, scenario tests' freshness, and the fake tests tagged `smoke` or reaching a changed `.blood` file. |
 | Push to `main`, `ci` | Linux: the same checks and every fake test, less what a pull request's run already passed on the same tree. |
-| Push to `main`, and a pull request changing `ci.yml`, `.github/scripts` or `.github/actions`, `cd` on Linux | Type check and scenario tests' freshness, then every program built and every test, in process and against the programs. That includes the tests tagged `native-compiler`, the server's native scenarios and the live way's, against the native compiler the image ships, which the job builds from its source or takes from the cache. |
+| Push to `main`, and a pull request changing `ci.yml`, `.github/scripts` or `.github/actions`, `cd` on Linux | Type check and scenario tests' freshness, then every program built and every test, in process and against the programs. That includes the tests tagged `native-compiler`, the server's native scenarios and the live way's, against the compiler for apps [in the server's process](#apps-inside-the-servers-process), which the job builds from its source or takes from the cache. The image does not ship that compiler, and no scenario tagged `native-compiler` runs a native app as a process of its own: the fake tests of `pkg/apps` and the image's sample do that. |
 | The same, `cd` on macOS and Windows | Type check (of the server's packages too) and scenario tests' freshness. Then the `vexxel` command is built and [run on what needs no server](.github/scripts/cli-test.sh), and its package's tests run except those tagged `binary`: the in-process deploy and trust scenarios, the fake control door, the warnings and the builder. Tests tagged `linux` are skipped, and on Windows `posix` too. The server is not built. No test of `pkg/apps` or `pkg/vexxeld`, the Linux server's packages, runs, in-process ones included; `pkg/wasm` and `pkg/packed` have no test files. |
 | Push to `main`, `release`, after every other job passed | Linux: when a commit calls for a release, publishes the image the `image` job tested, tags the commit and writes the release ([Releases](#releases)). |
 
-A fake test starts no process. The pull request's `ci` job selects only fake tests. Its separate
+A fake test is one tagged neither `binary` nor `native-compiler`: it starts no program of this
+repository. The pull request's `ci` job selects only fake tests. Its separate
 `image` job builds and runs programs. Tag a fake test `@tag("smoke")`
 or its scenario `@smoke` to run it on every pull request. With no fake tests tagged, or when
 manifests or the lock file change, a pull request runs every fake test.

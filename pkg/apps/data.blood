@@ -215,7 +215,7 @@ priv fn cells() -> Vec<str> needs { sql.Db } fails { sql.Error } {
 }
 
 /// Why code declaring `want` cannot read all of a file.
-priv fn short_of(path: str, want: Schema, renames: Vec<Rename>) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn short_of(path: str, want: Schema, renames: Vec<Rename>) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let why: Vec<str> = []
     provide { sql.sqlite.Open(path, sql.sqlite.OpenOptions { trusted: true }) } {
         let lacks: Vec<str> = lacking(want)?
@@ -226,11 +226,11 @@ priv fn short_of(path: str, want: Schema, renames: Vec<Rename>) -> Vec<str> need
     why
 }
 
-priv fn cells_of(path: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn cells_of(path: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(path, sql.sqlite.OpenOptions { trusted: true }) } { cells()? }
 }
 
-priv fn holds_all(path: str, live: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn holds_all(path: str, live: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let held: Map<str, bool> = Map.new<str, bool>()
     for c in cells_of(path)? { held.insert(c.clone(), true) }
     for c in cells_of(live)? { if held.lookup(c) is .None { return false } }
@@ -261,7 +261,7 @@ priv fn copies(data: str, app: str) -> Vec<str> needs { std.sys.Fs } fails { std
 
 /// The newest copy that code declaring `want` can read, and whether it holds every value the live
 /// file does.
-priv fn offer(data: str, app: str, want: Schema, renames: Vec<Rename>) -> (str, bool) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+priv fn offer(data: str, app: str, want: Schema, renames: Vec<Rename>) -> (str, bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, sql.Error } {
     let all: Vec<str> = copies(data, app)?
     let i: u64 = all.len()
     while i > 0 {
@@ -279,7 +279,7 @@ priv fn offer(data: str, app: str, want: Schema, renames: Vec<Rename>) -> (str, 
 }
 
 /// Says what code declaring `want` cannot read of the app's data. Changes nothing in it.
-pub fn judge(data: str, app: str, want: Schema) -> Judged needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error } {
+pub fn judge(data: str, app: str, want: Schema) -> Judged needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error } {
     let renames: Vec<Rename> = applied(data, app)?
     let why: Vec<str> = short_of(data_file(data, app), want, renames)?
     if why.is_empty() { return Judged { warning: "", offered: "" } }
@@ -289,7 +289,7 @@ pub fn judge(data: str, app: str, want: Schema) -> Judged needs { std.sys.Fs, st
 }
 
 /// Puts every committed change in the main file, so that the file alone is the data, and copies it.
-priv fn take_copy(data: str, app: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+priv fn take_copy(data: str, app: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, sql.Error } {
     let path: str = data_file(data, app)
     provide { sql.sqlite.Open(path, sql.sqlite.OpenOptions { trusted: true }) } {
         if sql.sqlite.Sqlite.wal_checkpoint_mode(sql.sqlite.CheckpointMode.Truncate)?.busy != 0 { fail sql.Error.Busy }
@@ -302,7 +302,7 @@ priv fn take_copy(data: str, app: str) -> str needs { std.sys.Fs, std.sys.Clock 
 
 /// Brings the app's file up to `want`, copying it first if anything will change. The statements
 /// commit together or not at all. The caller holds the app's gate closed.
-pub fn migrate(data: str, app: str, want: Schema) -> Changed needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error } {
+pub fn migrate(data: str, app: str, want: Schema) -> Changed needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error } {
     let path: str = data_file(data, app)
     let existed: bool = std.sys.Fs.exists(path)?
     let differs: Vec<str> = []
@@ -339,7 +339,7 @@ struct DbAnswer { error: str, changes: i64, rows: Vec<Vec<str>> }
 priv fn failed(why: str) -> str { std.json.encode(DbAnswer { error: why.clone(), changes: 0, rows: [] }) }
 
 /// `migrate`, with a database that will not take the change as an answer in words.
-pub fn try_migrate(data: str, app: str, want: Schema) -> Result<Changed, str> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+pub fn try_migrate(data: str, app: str, want: Schema) -> Result<Changed, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     try {
         .Ok(migrate(data, app, want)?)
     } catch {

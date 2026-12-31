@@ -1,0 +1,15 @@
+namespace vexxeld
+
+@tag("smoke")
+test "--procs keeps the hostnames, and is not taken beside --native" {
+    try {
+        assert(options(["serve", "--data", "/data", "--procs", "/procs"])?.https)
+    } catch {
+        Bad { .. } => std.test.assert_msg(false, "a good command line was refused"),
+    }
+    let refused: bool = try {
+        let _ = options(["serve", "--data", "/data", "--procs", "/procs", "--native", "/native"])?
+        false
+    } catch { Bad { .. } => true }
+    assert(refused)
+}

@@ -16,6 +16,10 @@ pub service Driver {
     /// One field of a check of `app`'s in that file: `value` is its JSON.
     fn check(app: str, kind: str, field: str, value: str)
     fn start(collector: bool) fails { bdd.Failed }
+    /// Native apps are a process of their own from now on, as with `--procs`.
+    fn as_processes() fails { bdd.Failed }
+    /// Every start from now on gives the server's runtime one thread (`BLOOD_THREADS=1`).
+    fn one_runtime_thread() fails { bdd.Failed }
     /// Starts it with these options too.
     fn start_with(options: Vec<str>) fails { bdd.Failed }
     /// A request over HTTPS to `host`, from a client that trusts the authority for hostnames alone.
@@ -65,10 +69,10 @@ pub service Driver {
 }
 
 /// What a scenario has put in the limits file so far.
-priv struct Settings { limits: Map<str, apps.Change>, checks: Vec<Given> }
+priv struct Settings { limits: Map<str, apps.Change>, checks: Vec<Given>, children: bool }
 
 priv fn new_limits() -> std.sync.Shared<std.sync.Mutex<Settings>> {
-    std.sync.Shared.new_mutex<Settings>(Settings { limits: Map.new<str, apps.Change>(), checks: Vec.new<Given>() })
+    std.sync.Shared.new_mutex<Settings>(Settings { limits: Map.new<str, apps.Change>(), checks: Vec.new<Given>(), children: false })
 }
 
 priv fn change(fuel: Option<u64>, per_sec: Option<u64>, versions: Option<u64>) -> apps.Change {
@@ -436,7 +440,8 @@ priv fn answer_of(res: http.TestRes) -> Answer {
 }
 
 priv fn site_of(limits: std.sync.Shared<std.sync.Mutex<Settings>>) -> Site fails { std.json.Bad } {
-    Site { data: DATA, limits: apps.parse_limits(limits_text(limits))? }
+    let children: bool = std.sync.Shared.with_mutex<Settings, bool>(limits, |mut s: Settings| -> bool { s.children })
+    Site { data: DATA, limits: apps.parse_limits(limits_text(limits))?, children }
 }
 
 /// The harness reads no more than its own config says, over what a route allows; the server takes
@@ -449,7 +454,7 @@ priv layer AtPort443: Hostnames {
     fn authority() -> Option<Authority> { .None }
 }
 
-priv fn at_control(site: Site, req: http.TestReq) -> Answer needs { apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn at_control(site: Site, req: http.TestReq) -> Answer needs { std.sys.Random, apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, NoSource, AtPort443, Control(site) } {
         answer_of(http.call_exchange(req, test_config()))
     }
@@ -491,7 +496,7 @@ priv fn file_text(path: str) -> str needs { std.sys.Fs } fails { bdd.Failed } {
     try { std.sys.Fs.read_text(path)? } catch { _ => { fail bdd.Failed { msg: "cannot read $path" } } }
 }
 
-priv fn rows_in(path: str, statement: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { bdd.Failed } {
+priv fn rows_in(path: str, statement: str) -> str needs { std.sys.Random, std.sys.Fs, std.sys.Clock } fails { bdd.Failed } {
     try {
         if !std.sys.Fs.exists(path)? { fail bdd.Failed { msg: "no database $path" } }
         provide { sql.sqlite.Open(path, sql.sqlite.OpenOptions { trusted: true }) } {
@@ -561,6 +566,10 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
     fn keep(name: str, value: str) { put_kept(notes, name, value) }
     fn kept(name: str) -> str { get_kept(notes, name) }
 
+    fn as_processes() fails { bdd.Failed } {
+        std.sync.Shared.with_mutex<Settings, ()>(limits, |mut s: Settings| -> () { s.children = true })
+    }
+    fn one_runtime_thread() fails { bdd.Failed } { only_binary()? }
     fn start_with(_options: Vec<str>) fails { bdd.Failed } { only_binary()? }
     fn printed() -> str fails { bdd.Failed } {
         only_binary()?
@@ -636,10 +645,10 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
 
 // The built program.
 
-priv struct Running { public_url: str, control_url: str, server: u64, devour: u64, web: u64, data: str, devour_data: str, said: str, ca: str, args: Vec<str> }
+priv struct Running { public_url: str, control_url: str, server: u64, devour: u64, web: u64, data: str, devour_data: str, said: str, ca: str, args: Vec<str>, one_thread: bool }
 
 priv fn nothing_running() -> Running {
-    Running { public_url: "", control_url: "", server: 0, devour: 0, web: 0, data: "", devour_data: "", said: "", ca: "", args: Vec.new<str>() }
+    Running { public_url: "", control_url: "", server: 0, devour: 0, web: 0, data: "", devour_data: "", said: "", ca: "", args: Vec.new<str>(), one_thread: false }
 }
 
 priv fn new_running() -> std.sync.Shared<std.sync.Mutex<Running>> {
@@ -770,8 +779,8 @@ priv layer TestRoots(pem: Vec<u8>): std.sys.TlsRoots {
     }
 }
 
-priv fn fetch(url: str, post: bool, name: str, value: str, move body: Vec<u8>) -> Answer needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { http.InvalidHeader, http.ClientError } {
-    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+priv fn fetch(url: str, post: bool, name: str, value: str, move body: Vec<u8>) -> Answer needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.awslc.Sys } fails { http.InvalidHeader, http.ClientError } {
+    provide { tls.awslc.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let req: http.ClientRequest = if post { http.ClientRequest.post(url).with_bytes_body(move body) } else { http.ClientRequest.get(url) }
         if !name.is_empty() { req = req.with_header(name, value)? }
         // A native deploy builds before it answers: no deadline, as `vexxel deploy` has none.
@@ -802,7 +811,7 @@ pub fn https_port_in(said: str) -> str fails { bdd.Failed } {
     fail bdd.Failed { msg: "the server printed no address for hostnames: $said" }
 }
 
-pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run: std.sync.Shared<std.sync.Mutex<Running>>): Driver needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Process, std.sys.Clock } {
+pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run: std.sync.Shared<std.sync.Mutex<Running>>): Driver needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.sys.Process, std.sys.Clock, tls.awslc.Sys } {
     let limits: std.sync.Shared<std.sync.Mutex<Settings>> = new_limits()
     let notes: std.sync.Shared<std.sync.Mutex<Map<str, str>>> = new_kept()
 
@@ -843,6 +852,13 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
         now.ca = "$root/data/tls/ca.pem"
         set_running(run, now)
         start_server(run, bin, root, limits_text(limits))?
+    }
+
+    fn as_processes() fails { bdd.Failed } { fail bdd.Failed { msg: "needs the server in process" } }
+    fn one_runtime_thread() fails { bdd.Failed } {
+        let now: Running = running(run)
+        now.one_thread = true
+        set_running(run, now)
     }
 
     fn start_with(options: Vec<str>) fails { bdd.Failed } {
@@ -921,7 +937,7 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
     fn call(method: http.Method, path: str, name: str, value: str, body: Vec<u8>, read: str) -> (Answer, str) fails { bdd.Failed } {
         let url: str = "${running(run).public_url}$path"
         try {
-            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            provide { tls.awslc.Live, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
                 let req: http.ClientRequest = http.ClientRequest.new(method, url).with_bytes_body(body.clone())
                 if !name.is_empty() { req = req.with_header(name, value)? }
                 let res: http.ClientResponse = http.Client.execute(req)?
@@ -1042,7 +1058,9 @@ priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, ro
     let now: Running = running(run)
     try {
         std.sys.write_text("$root/limits.json", limits)?
-        let cmd: std.sys.Command = std.sys.command(bin)
+        // `env` keeps the setting to the server and what it starts, and becomes the server: one pid.
+        let cmd: std.sys.Command = std.sys.command(if now.one_thread { "env" } else { bin })
+        if now.one_thread { for a in ["BLOOD_THREADS=1", bin.clone()] { cmd.args.push(a.clone()) } }
         for a in ["serve", "--data", now.data.clone(), "--public", "127.0.0.1:0", "--control", "127.0.0.1:0", "--https", "127.0.0.1:0", "--limits", "$root/limits.json"] { cmd.args.push(a.clone()) }
         for a in now.args { cmd.args.push(a.clone()) }
         let (pid, said) = spawn(cmd, true)?
@@ -1170,14 +1188,14 @@ priv const NATIVE_PACKAGE: str = r###"Package {
     name: "web"
     src: "."
     entry: "demo.web.main"
-    toolchain: "0.0.25"
+    toolchain: "0.0.28"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls"], caps: [.Fs] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }
 "###
@@ -2501,7 +2519,7 @@ pub fn lists_deployments(app: str, count: u64) needs { Driver } fails { bdd.Fail
 // @end
 
 // @driver binary
-// provide { std.sys.Host, http.DnsLookup }
+// provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys }
 // let bin: str = env_of("VEXXELD_BIN")?
 // let devour: str = std.sys.Env.var("DEVOUR_BIN") ?? ""
 // let guests: Map<str, Vec<u8>> = all_guests()?
@@ -2524,8 +2542,17 @@ pub fn may_keep(app: str, count: u64) needs { Driver } {
     Driver.limit(app, change(.None, .None, .Some(count)))
 }
 
+/// @step native apps run as processes of their own
+pub fn native_as_processes() needs { Driver } fails { bdd.Failed } { Driver.as_processes()? }
+
 /// @step a running server
 pub fn a_server() needs { Driver } fails { bdd.Failed } { Driver.start(false)? }
+
+/// @step a running server whose runtime has one thread
+pub fn a_server_on_one_thread() needs { Driver } fails { bdd.Failed } {
+    Driver.one_runtime_thread()?
+    Driver.start(false)?
+}
 
 /// @step a running server with a collector
 pub fn a_server_with_collector() needs { Driver } fails { bdd.Failed } { Driver.start(true)? }
@@ -3010,4 +3037,149 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Host, std.sys.Fs } fails { st
     let source: Vec<u8> = native_source_with("one", "{ \"one\" }", main)
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
+}
+
+/// A native app whose one ordinary route makes two calls at once to the port its request names,
+/// and answers with both bodies. The two run on the runtime's own threads, and each wakes the other.
+priv const NATIVE_TWICE: str = r###"namespace demo.web
+
+priv fn get(url: str) -> str needs { http.Client } {
+    let batch: Vec<http.ClientRequest> = [http.ClientRequest.get(url)]
+    let got: Vec<Result<http.ClientResponse, http.ClientError>> = http.Client.execute_all(batch.view_of(), 0u64)
+    let first = got.pop() catch { _ => return "no answer" }
+    match first {
+        .Ok(r) => std.text.from_utf8_lossy(r.body.view_of()),
+        .Err(_) => "failed",
+    }
+}
+
+pub layer Web: http.App needs { http.Client, std.tasks.Tasks } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_endpoint(http.get_route("/{name}"), 0u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let port: str = (req.header("x-port") ?? "").clone()
+        let a: str = "http://127.0.0.1:$port/alpha/a"
+        let b: str = "http://127.0.0.1:$port/alpha/b"
+        let (x, y) = all { get(a), get(b) }
+        http.Response.text(200u16, "$x, $y")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { tls.Unaudited, http.LiteralLookup, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }), std.tasks.PoolTasks } {
+            provide { Web } {
+                try {
+                    http.serve(3000)?
+                    0u8
+                } catch { _ => 1u8 }
+            }
+        }
+    }
+}
+"###
+
+/// @step a native app that makes two calls at once is deployed to {string}
+pub fn native_calling_twice(app: str) needs { Driver } fails { bdd.Failed } {
+    // The client takes a TLS layer, so the app depends on `tls` itself and grants `http` none.
+    let package: str = NATIVE_PACKAGE
+        .replace("deps: [", "deps: [\n        Dep { name: \"tls\", source: .Blood, caps: [.Fs] }")
+        .replace("        Grant { source: .Blood, via: [\"http\", \"tls\"], caps: [.Fs] }\n", "")
+    deploys(app, native_module(package, NATIVE_TWICE))?
+}
+
+/// @step {string} answers {int} requests, each calling {string} twice at once
+pub fn answers_calling_twice(app: str, times: u64, peer: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    let header: str = "x-port: ${Driver.public_port()?}\r\n"
+    for i in 0u64..times {
+        let got: str = replied(sent("/$app/go", header)?)
+        bdd.expect_eq("request $i of $times", got, "HTTP/1.1 200 OK | hi a, hi b")?
+    }
+    bdd.expect_contains("$peer, asked alone", replied(sent("/$peer/a", "")?), "hi a")?
+}
+
+/// A native app that opens its database by a relative name, as the README says an app may: it adds
+/// a note on `POST /add/WORD`, lists them on `GET /all`, and empties the write-ahead log on
+/// `POST /checkpoint`, which leaves the state a server stopped at SQLite's first checkpoint is in.
+priv const NATIVE_NOTES: str = r###"namespace demo.web
+
+pub layer Web: http.App needs { sql.Db } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_endpoint(http.post_route("/add/{word}"), 0u32)?
+        b.add_endpoint(http.get_route("/all"), 1u32)?
+        b.add_endpoint(http.post_route("/checkpoint"), 2u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let word: str = (req.param(0u64) ?? "").clone()
+        try {
+            if req.route_id() == 0u32 {
+                let _ = sql"INSERT INTO notes(word) VALUES($word)".exec()?
+                http.Response.text(200u16, "added")
+            } else if req.route_id() == 1u32 {
+                http.Response.text(200u16, sql"SELECT coalesce(group_concat(word), '') FROM notes".scalar<str>()?)
+            } else {
+                sql.Db.exec_script("PRAGMA wal_checkpoint(TRUNCATE)")?
+                http.Response.text(200u16, "emptied")
+            }
+        } catch { _ => http.Response.text(500u16, "database error") }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { std.tasks.PoolTasks, tls.Disabled } {
+            try {
+                provide { sql.sqlite.Open("notes.db", .{}) } {
+                    sql.Db.exec_script("CREATE TABLE IF NOT EXISTS notes(word TEXT)")?
+                    provide { Web } {
+                        http.serve(3000)?
+                    }
+                }
+                0u8
+            } catch { _ => 1u8 }
+        }
+    }
+}
+"###
+
+/// @step a native app that keeps notes in a database is deployed to {string}
+pub fn native_notes(app: str) needs { Driver } fails { bdd.Failed } {
+    // The app names `tls.Disabled`, so it depends on `tls` itself and grants `http` none.
+    let package: str = NATIVE_PACKAGE
+        .replace("deps: [", "deps: [\n        Dep { name: \"sql\", source: .Blood, caps: [.Clock] }\n        Dep { name: \"sql.sqlite\", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }\n        Dep { name: \"tls\", source: .Blood, caps: [.Fs] }")
+        .replace("grants: [", "grants: [\n        Grant { source: .Blood, via: [\"sql.sqlite\", \"bsqlite\"], caps: [.Clock, .Fs, .Random, .Stdio] }")
+        .replace("        Grant { source: .Blood, via: [\"http\", \"tls\"], caps: [.Fs] }\n", "")
+    deploys(app, native_module(package, NATIVE_NOTES))?
+}
+
+/// The answer to a request at the public door, as its status and body.
+priv fn told(post: bool, path: str) -> str needs { Driver } fails { bdd.Failed } {
+    let got: Answer = Driver.send(false, post, path, Vec.new<u8>())?
+    "${got.status} ${got.body}"
+}
+
+/// @step {string} takes the note {string} and empties the database's log
+pub fn note_then_empty(app: str, word: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("adding $word", told(true, "/$app/add/$word")?, "200 added")?
+    bdd.expect_eq("emptying the log", told(true, "/$app/checkpoint")?, "200 emptied")?
+}
+
+/// @step {string} takes the note {string} and lists {string}
+pub fn note_then_listed(app: str, word: str, listed: str) needs { Driver } fails { bdd.Failed } {
+    bdd.expect_eq("adding $word", told(true, "/$app/add/$word")?, "200 added")?
+    bdd.expect_eq("the notes", told(false, "/$app/all")?, "200 $listed")?
+}
+
+/// @step {string} answers while {string} is asked to call it twice at once
+pub fn answers_beside_calling_twice(peer: str, app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    // ID-NATIVE-20 is what requires both calls. This asks only whether their wait holds up another app.
+    let busy: std.os.Fd = sent("/$app/go", "x-port: ${Driver.public_port()?}\r\n")?
+    std.sys.Clock.sleep(std.time.millis(1000))
+    // Caught, so that no path leaves the first request's socket open.
+    let got: str = try { replied(sent("/$peer/a", "")?) } catch { bdd.Failed { msg } => msg }
+    let two: str = replied(move busy)
+    bdd.expect_contains("$peer, asked a second after $app (which then answered: $two)", got, "hi a")?
 }
