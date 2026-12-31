@@ -3,10 +3,10 @@ Lock {
     LockedDep {
       name: "bdd"
       url: "https://github.com/donvargax/blood-bdd.git"
-      version: "0.5.1"
-      ref: "refs/tags/v0.5.1"
-      commit: "51e1e0f31d5433c6d10dd3c93243742c299d7afe"
-      hash: "blake3:e0fce110a6b7c412d9f8c272258272c977d640ebb2a098e824f545a90310ce85"
+      version: "0.6.0"
+      ref: "refs/tags/v0.6.0"
+      commit: "2c2e06be74f09ff707920676c15bcf3291e779b3"
+      hash: "blake3:bde3e4c29c6b55bac71cc26ace00a2fb780926cae795293dac86ac88e036de1f"
       path: "bdd"
       deps: ["bdd.exitcode", "gherkin"]
       caps: [.Fs, .Stdio]
@@ -14,9 +14,9 @@ Lock {
     LockedDep {
       name: "bdd.exitcode"
       url: "https://github.com/donvargax/blood-bdd.git"
-      version: "0.5.1"
-      commit: "51e1e0f31d5433c6d10dd3c93243742c299d7afe"
-      hash: "blake3:98aef3b298fd4983d6e440f61b33d771fe81350ea192ee405f2a700c92b15255"
+      version: "0.6.0"
+      commit: "2c2e06be74f09ff707920676c15bcf3291e779b3"
+      hash: "blake3:627ad194cb8b0df1eb0840184d839b60830538ed9fa7e26b24bd5df055a5107c"
       path: "exitcode"
     }
     LockedDep {
@@ -31,9 +31,9 @@ Lock {
     LockedDep {
       name: "gherkin"
       url: "https://github.com/donvargax/blood-bdd.git"
-      version: "0.5.1"
-      commit: "51e1e0f31d5433c6d10dd3c93243742c299d7afe"
-      hash: "blake3:672d42dc96fce700cb1610cccd95144255836f8fbeb01f4ad9c60b0309284a51"
+      version: "0.6.0"
+      commit: "2c2e06be74f09ff707920676c15bcf3291e779b3"
+      hash: "blake3:f3d68013201c89e576d35af60eaccc2e893adeaf83e3ce2b46e2ee97f8597f06"
       path: "gherkin"
     }
     LockedDep {
