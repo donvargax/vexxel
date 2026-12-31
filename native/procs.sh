@@ -27,5 +27,8 @@ find "$out/repo" -name '*_tests.blood' | while IFS= read -r file; do
     [ -z "$other" ] || rm "$file"
 done
 (cd "$out/repo" && git init -q . && git apply "$here"/packages-procs/*.patch && rm -rf .git)
+# The server runs as another user than the one that made this folder, and a copy keeps its source's
+# modes.
+chmod -R a+rX "$out"
 # Names this toolchain: a program built with another is built again.
 (cd "$out" && { sha256sum blood; find repo -type f -exec sha256sum {} + | LC_ALL=C sort; } | sha256sum | cut -c1-16) >"$out/stamp"

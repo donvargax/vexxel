@@ -28,9 +28,10 @@ machines, named in [native/suspend.pin](../../native/suspend.pin). CI builds it 
 
 ## Not chosen
 
-- **The state-machine compiler for everything**, which the image shipped before. A waiting request
-  then leaves its thread to another inside one server, which a process for each app has no use for,
-  and the image would carry it beside the compiler that checks live edits.
+- **The state-machine compiler for native apps**, which the image used before, for live editing and
+  for the libraries of apps run inside the server, with the server built by stock Blood. State
+  machines let a waiting request leave its thread to another inside one server, which a process for
+  each app has no use for.
 - **Stock Blood** to build apps and the fork only for the live way: two compilers, and an app that
   passes a try could fail its build.
 

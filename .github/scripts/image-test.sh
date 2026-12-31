@@ -62,6 +62,9 @@ for wanted in 'devour serve' 'devour web' 'vexxeld serve' '/opt/vexxel/compiler/
 done
 if grep -qE '^uid ([0-9]+ )*0[ :]' <<< "$processes"; then echo "a process runs as root" >&2; exit 1; fi
 echo "no process runs as root"
+# The server's user reads the whole compiler folder, whatever modes its files came with.
+unreadable=$(docker exec vexxel find /opt/vexxel/compiler ! -readable -print)
+[ -z "$unreadable" ] || { echo "the server's user cannot read: $unreadable" >&2; exit 1; }
 logs=$(docker exec vexxel devour logs --data-dir /data/devour --service hello)
 echo "$logs"
 grep -qw hi <<< "$logs" || { echo "Devour does not hold the sample app's log" >&2; exit 1; }
