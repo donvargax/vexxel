@@ -12,13 +12,7 @@
     `std.sys.Process` waits for a command to exit.
 - Write this file as plain rules, without personal quotes or private attributions.
 - Run `blood guide` before writing Blood; `blood guide list` names every topic.
-- Before writing or testing Blood, read
-  [Blood's skill](https://github.com/anomalyco/blood/blob/dev/skills/blood/SKILL.md) with its
-  references, and Blood's
-  [testing guide](https://github.com/anomalyco/blood/blob/dev/docs/guide/testing.md); for property,
-  simulation and model tests use Blood's `pkg/verify` (`verify.property`, `verify.compare`,
-  `verify.simulate`, and a `Model` with `verify.spec` and its `explore`, `liveness` and conformance
-  drivers).
+- Before writing or testing Blood, read [Blood's skill](https://github.com/anomalyco/blood/blob/dev/skills/blood/SKILL.md) with its references and [testing guide](https://github.com/anomalyco/blood/blob/dev/docs/guide/testing.md); for property, simulation and model tests use Blood's `pkg/verify`.
 - While working, run what your change touches: `blood check`, `blood test -k <name>`,
   `blood lint`. `mise run pr` is the checks and fake tests; `mise run ci` adds the built programs.
   `.github/workflows/ci.yml` says what CI runs when.
