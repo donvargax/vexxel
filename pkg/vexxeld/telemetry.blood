@@ -63,7 +63,7 @@ pub layer SeededIds: std.Log needs { std.sys.Clock } {
 }
 
 /// A field given twice keeps its last value.
-priv fn attributes(fields: [log.OwnedField]) -> Vec<otel.Attribute> {
+priv fn attributes(fields: [std.log.OwnedField]) -> Vec<otel.Attribute> {
     let out: Vec<otel.Attribute> = []
     for i in 0..fields.len() {
         let shadowed: bool = for j in (i + 1)..fields.len() {
@@ -87,7 +87,7 @@ priv fn severity_text(level: std.log.Level) -> str {
 }
 
 /// An app's events as an OTLP `ExportLogsServiceRequest`, with `service.name` the app.
-priv fn encode_logs(app: str, records: [log.OwnedRecord]) -> Vec<u8> {
+priv fn encode_logs(app: str, records: [std.log.Record]) -> Vec<u8> {
     let out: Vec<otel.LogRecord> = []
     for r in records {
         if r.kind != .Event { continue }
@@ -117,7 +117,7 @@ priv fn encode_logs(app: str, records: [log.OwnedRecord]) -> Vec<u8> {
 }
 
 /// An app's ended spans as an OTLP `ExportTraceServiceRequest`, with `service.name` the app.
-priv fn encode_traces(app: str, records: [log.OwnedRecord]) -> Vec<u8> {
+priv fn encode_traces(app: str, records: [std.log.Record]) -> Vec<u8> {
     let spans: Vec<otel.SpanData> = []
     for r in records {
         if r.kind != .SpanEnd { continue }
@@ -148,8 +148,8 @@ pub fn encode(buf: log.Ring.Buffer, mut waiting: std.VecDeque<Batch>) needs { St
     Stats.dropped(buf.dropped())
     while rest.len() > 0 {
         let app: str = rest[0].target.clone()
-        let mine: Vec<log.OwnedRecord> = []
-        let other: Vec<log.OwnedRecord> = []
+        let mine: Vec<std.log.Record> = []
+        let other: Vec<std.log.Record> = []
         for r in move rest {
             if r.target == app { mine.push(move r) } else { other.push(move r) }
         }

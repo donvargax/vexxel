@@ -2,13 +2,17 @@
 namespace apps
 
 pub shareable service Descriptors {
-    /// A second number for the descriptor `fd`, which a program this process starts does not get;
-    /// negative when there is none to be had.
-    fn second(fd: i32) -> i32
+    /// A second descriptor for what `fd` names, which a program this process starts does not get;
+    /// `.None` when there is none to be had.
+    fn second(fd: std.os.BorrowedFd) -> Option<std.os.Fd>
 }
 
 priv const F_DUPFD_CLOEXEC: i32 = 1030
 
-pub layer LinuxDescriptors: Descriptors needs { Native } {
-    fn second(fd: i32) -> i32 { Native.fcntl(fd, F_DUPFD_CLOEXEC, 0) }
+pub layer LinuxDescriptors: Descriptors needs { Native, std.os.Libc } {
+    fn second(fd: std.os.BorrowedFd) -> Option<std.os.Fd> {
+        let raw: i32 = Native.fcntl(fd.raw_fd(), F_DUPFD_CLOEXEC, 0)
+        if raw < 0 { return .None }
+        .Some(std.os.from_raw(raw))
+    }
 }
