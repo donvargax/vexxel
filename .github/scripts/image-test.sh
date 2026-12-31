@@ -147,7 +147,10 @@ is "rolled back" "$(web)" 'hello, ana'
 id=$(header_of x-deployment)
 [ "${#id}" = 64 ] || { echo "x-deployment is not the whole id: $id" >&2; exit 1; }
 # A restart on the same data: the built programs are served again, by new processes.
+# The live way reads its store again before the doors open, so this takes longer than a first start.
+restarted=$SECONDS
 docker restart vexxel >/dev/null
-control_api --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null "https://$control/control/apps"
+control_api --retry 120 --retry-delay 1 --retry-all-errors -o /dev/null "https://$control/control/apps"
+echo "ready $((SECONDS - restarted)) s after the restart"
 is "after a restart" "$(web)" 'hello, ana'
 is "the same version's id" "$(header_of x-deployment)" "$id"
