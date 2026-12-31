@@ -1,0 +1,20 @@
+--- a/pkg/http/app/routes.blood
++++ b/pkg/http/app/routes.blood
+@@ -1359,7 +1359,7 @@ pub fn listen(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoEr
+ /// interface, so a server behind a proxy or in a container is reachable from outside this machine.
+ pub fn listen_on(addr: u32, port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+     std.sys.Net.listen(
+-        std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(addr), port),
++        std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), 0u16),
+         std.sys.ListenOptions { backlog: SHARD_BACKLOG },
+     )?
+ }
+@@ -1378,7 +1378,7 @@ pub fn listen_reuseport(port: u16) -> std.os.Fd needs { std.sys.Net } fails { st
+
+ /// Opens a `SO_REUSEPORT` TCP listener on `addr:port` (`ANY_ADDR` for every interface).
+ pub fn listen_reuseport_on(addr: u32, port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+-    std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(addr), port), std.sys.ListenOptions { reuse_port: true, backlog: SHARD_BACKLOG })?
++    std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), 0u16), std.sys.ListenOptions { reuse_port: true, backlog: SHARD_BACKLOG })?
+ }
+
+ /// A group of `>= 1` non-blocking TCP listeners bound to one `addr:port` (an ordinary

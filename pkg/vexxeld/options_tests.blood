@@ -1,0 +1,23 @@
+namespace vexxeld
+
+@tag("smoke")
+test "--procs serves no hostnames, and says so when one is asked for" {
+    let procs: Vec<str> = ["serve", "--data", "/data", "--procs", "/procs"]
+    try {
+        assert(!options(procs)?.https)
+        assert(!options(["serve", "--data", "/data", "--procs", "/procs", "--https", "off"])?.https)
+        assert(options(["serve", "--data", "/data"])?.https)
+    } catch {
+        Bad { .. } => std.test.assert_msg(false, "a good command line was refused"),
+    }
+    for (flag, value) in [("--https", "127.0.0.1:443"), ("--domain", "example.com")] {
+        let asked: Vec<str> = procs.clone()
+        asked.push(flag.clone())
+        asked.push(value.clone())
+        let refused: bool = try {
+            let _ = options(asked)?
+            false
+        } catch { Bad { .. } => true }
+        assert(refused)
+    }
+}

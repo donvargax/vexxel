@@ -81,7 +81,8 @@ a row copied the file first and kept the row. No scenario covers it.
 ## Native apps
 
 A [native app](../README.md#native-apps) is an ordinary Blood web program that the server builds
-from source and runs in its own process. Say so once, on the app's first `deploy`:
+from source and runs in its own process, or, with `--procs`, as
+[a process of the app's own](../README.md#apps-as-child-processes). Say so once, on the app's first `deploy`:
 
 ```sh
 live deploy '{"app":"notes","file":"","label":"","dir":"","native":true}'

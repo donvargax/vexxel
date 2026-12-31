@@ -1,0 +1,93 @@
+/// Child-process mode without a process: what a data folder keeps when the server changes how it
+/// serves native apps, what a child is sent, and what a program of its own is built from.
+namespace apps
+
+/// Writes each program it is asked to build, under the name `named` gives it, and counts them.
+priv layer Making(named: str, built: std.sync.Shared<std.sync.Mutex<u64>>): NativeCompiler needs { std.sys.Fs } {
+    fn kind() -> str { named.clone() }
+
+    fn build(_module: [u8], library: str) -> Option<str> {
+        std.sync.Shared.with_mutex<u64, ()>(built, |mut n: u64| { n += 1 })
+        try {
+            std.sys.write_text(library, named)?
+            .None
+        } catch { std.sys.IoError { path, .. } => .Some("cannot write $path") }
+    }
+}
+
+priv fn version(word: str) -> Vec<u8> {
+    let files: Vec<packed.File> = [packed.File { path: "main.blood", text: "namespace app\n// $word\n" }]
+    packed.module(files.view_of())
+}
+
+priv fn program_of(word: str, kind: str) -> str { library_of("/data", "app", hex(version(word).view_of()), kind) }
+
+priv fn counted(built: std.sync.Shared<std.sync.Mutex<u64>>) -> u64 {
+    std.sync.Shared.with_mutex<u64, u64>(built, |mut n: u64| -> u64 { n })
+}
+
+@tag("smoke")
+test "a data folder that changes how it serves builds what the new way lacks, at start and at a rollback" {
+    provide { std.sys.Host } {
+        let built: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+        defer std.sync.Shared.release_mutex(move built)
+        let limits: Limits = limits_of(no_limits_file(), "app")
+        let library: str = "$INTERFACE.so"
+        provide { std.sys.MemFs, Gates, ProcHost, std.Log.Null } {
+            // In the server's process: two versions, two libraries.
+            provide { Making(library.clone(), built) } {
+                provide { NativeRunner("/data") } {
+                    assert deploy("/data", "app", version("one").view_of(), limits)? is .Ok(_)
+                    assert deploy("/data", "app", version("two").view_of(), limits)? is .Ok(_)
+                }
+            }
+            assert counted(built) == 2
+            // As child processes: the library of the served version is not taken for its program.
+            provide { Making(PROGRAM, built) } {
+                provide { NativeRunner("/data") } {
+                    assert build_served("/data")?.is_empty()
+                    assert counted(built) == 3
+                    assert std.sys.Fs.read_text(program_of("two", PROGRAM))? == PROGRAM
+                    // The earlier version has no program yet.
+                    assert rollback("/data", "app")? is .Ok(_)
+                    assert counted(built) == 4
+                    assert std.sys.Fs.read_text(program_of("one", PROGRAM))? == PROGRAM
+                }
+            }
+            // And back: both libraries are as they were, and neither is built again.
+            provide { Making(library.clone(), built) } {
+                provide { NativeRunner("/data") } {
+                    assert build_served("/data")?.is_empty()
+                    assert counted(built) == 4
+                    assert std.sys.Fs.read_text(program_of("one", library))? == library
+                    assert std.sys.Fs.read_text(program_of("two", library))? == library
+                }
+            }
+        }
+    }
+}
+
+@tag("smoke")
+test "a child is sent the path without the app's name, and one request on its connection" {
+    let request: str = "POST /todo/items?n=1 HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\nhi"
+    let all: Vec<u8> = std.bytes.of_str(request)
+    let .Some(end) = head_end(all.view_of(), 0) else { assert false; return }
+    let .Some((app, sent)) = forwarded_head(all.view_of(), end) else { assert false; return }
+    assert app == "todo"
+    assert std.text.from_utf8_lossy(sent.view_of()) == "POST /items?n=1 HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi"
+}
+
+test "a program of its own is built from the app's files as they are" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs } {
+            let files: Vec<SourceFile> = [
+                SourceFile { path: "package.blood", text: "Package {\n    name: \"a\"\n    entry: \"a.main\"\n}\n" },
+                SourceFile { path: "main.blood", text: "namespace a\n\nfn main() fails { std.Malformed } {\n}\n" },
+            ]
+            std.sys.Fs.make_dir_all("/work")?
+            assert lay_out("/work", files, false)? is .Ok(_)
+            for f in files { assert std.sys.Fs.read_text("/work/app/${f.path}")? == f.text }
+            assert !std.sys.Fs.exists("/work/app/vexxel.blood")?
+        }
+    }
+}

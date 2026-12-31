@@ -31,6 +31,16 @@ COPY --from=suspend /opt/blood-suspend /opt/blood-suspend
 COPY native /src/native
 RUN COMPILER=/opt/blood-suspend sh /src/native/build.sh /opt/vexxel/compiler
 
+# What `--procs` needs: the stock toolchain and its release's source, patched. It builds each app
+# that runs as a child process of the server.
+FROM toolchain AS procs
+COPY native/procs.sh /src/native/
+COPY native/packages-procs /src/native/packages-procs
+RUN version=$(sed -n 's/^ *toolchain: *"\([^"]*\)".*/\1/p' workspace.blood) && mkdir /src/blood && \
+    curl -sSfL "https://github.com/anomalyco/blood/archive/refs/tags/v$version.tar.gz" | \
+        tar -xz -C /src/blood --strip-components=1 "blood-$version/std" "blood-$version/pkg" "blood-$version/package.blood" && \
+    STOCK=/opt/blood BLOOD_SRC=/src/blood sh /src/native/procs.sh /opt/vexxel/procs
+
 FROM toolchain AS build
 ENV PATH=/opt/blood:$PATH
 WORKDIR /src
@@ -50,11 +60,13 @@ RUN sh live/test.sh /tmp/live-test /opt/vexxel/compiler/blood && touch /out/live
 
 FROM llvm
 COPY --from=compiler /opt/vexxel /opt/vexxel
+COPY --from=procs /opt/vexxel/procs /opt/vexxel/procs
 COPY --from=suspend /opt/blood-suspend/LICENSE /opt/blood-suspend/LICENSE-suspend \
     /opt/blood-suspend/THIRD-PARTY-NOTICES.md /opt/blood-suspend/UNICODE-LICENSE.txt /opt/vexxel/compiler/
 COPY --from=build /out/vexxeld /out/devour /usr/local/bin/
 COPY --from=build /out/hello.wasm /out/devour.LICENSE /src/LICENSE /usr/share/vexxel/
 COPY live/examples/greet /usr/share/vexxel/greet
+COPY examples/processes /usr/share/vexxel/processes
 # From the test stage, so that no image is made without it.
 COPY --from=live-test /out/live-tests-passed /usr/share/vexxel/
 COPY docker/entrypoint.sh /usr/local/bin/vexxel-entrypoint

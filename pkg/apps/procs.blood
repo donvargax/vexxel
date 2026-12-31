@@ -1,0 +1,107 @@
+/// Native apps as child processes of the server, what `vexxeld serve --procs` turns on.
+/// `ProcCompiler` and `ProcHost` stand in for `PatchedCompiler` and `LoadedHost` behind the same
+/// two services, so deploys, rollbacks and history are the server's own. The public door is `relay`
+/// (relay.blood). The app's source is not changed: it is built as an ordinary program by the
+/// toolchain `native/procs.sh` makes, whose `pkg/http` listens on a free loopback port.
+namespace apps
+
+/// The end of a program's name. A library of the other mode has another, so a data folder that
+/// changes mode keeps both and neither is taken for the other. Raise it when what `relay` expects
+/// of a built program changes: each app is then built again.
+priv const PROGRAM: str = "1.proc"
+
+/// Builds the module's source into a program. `toolchain` holds `blood`, `repo` (`std` and `pkg`)
+/// and `stamp`, which names the two; `data` is the server's data folder. Each app keeps its build
+/// folder and compiler cache under `data`/native, so an edit is compiled against what was compiled
+/// before.
+pub layer ProcCompiler(toolchain: str, data: str, env: Vec<str>): NativeCompiler needs { std.sys.Fs, std.sys.Process } {
+    fn kind() -> str { PROGRAM }
+
+    fn build(module: [u8], library: str) -> Option<str> {
+        let .Some(files) = files_of(module) else { return .Some("the app's source is not packed as this server takes it") }
+        let app: str = app_of(data, library)
+        let work: str = "$data/native/procs/$app"
+        try {
+            if prepare(toolchain, data, app)? is .Some(why) { return .Some(why) }
+            std.sys.Fs.remove_tree("$work/app") ?? ()
+            let program: str = match lay_out(work, files, false)? { .Ok(at) => at, .Err(why) => return .Some(why) }
+            let own: Vec<str> = []
+            for line in env { if !line.starts_with("BLOOD_") { own.push(line.clone()) } }
+            // A cache of its own: with one shared, building another app in between slowed the next
+            // rebuild of this one.
+            own.push("BLOOD_CACHE_DIR=$data/native/procs-cache/$app")
+            own.push("BLOOD_TOOLCHAIN=local")
+            let command: std.sys.Command = std.sys.command("$toolchain/blood")
+            for arg in ["--db", "$work/db", "build", program.clone(), "--release", "-o", "$library.new"] { command.args.push(arg.clone()) }
+            command.cwd = work.clone()
+            command.env = .Some(move own)
+            let out: std.sys.Output = std.sys.Process.run_status(command)?
+            if out.status != .Code(0) { return .Some("blood build failed:\n${out.stderr}${out.stdout}") }
+            std.sys.Fs.rename("$library.new", library)?
+            .None
+        } catch {
+            std.sys.IoError { path, .. } => .Some("the server could not build: cannot use $path"),
+            std.Malformed { .. } => .Some("the server could not build: a file is not text"),
+        }
+    }
+}
+
+/// `DATA/apps/APP/native/ID.KIND`'s APP.
+priv fn app_of(data: str, library: str) -> str {
+    let under: str = library["$data/apps/".len()..library.len()].clone()
+    let parts: Vec<str> = under.split("/")
+    parts[0].clone()
+}
+
+/// Makes the app's build folder hold this toolchain's `std` and `pkg`. They are copied to the data
+/// folder once for each toolchain and hard-linked from there, so an app takes no room for them.
+/// What another toolchain built is removed.
+priv fn prepare(toolchain: str, data: str, app: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let stamp: str = std.sys.Fs.read_text("$toolchain/stamp")?.trim().clone()
+    let work: str = "$data/native/procs/$app"
+    if std.sys.Fs.exists("$work/ready")? && std.sys.Fs.read_text("$work/ready")? == stamp { return .None }
+    let shared: str = "$data/native/procs-repo/$stamp"
+    if !std.sys.Fs.exists("$shared/ready")? {
+        std.sys.Fs.remove_tree("$data/native/procs-repo") ?? ()
+        std.sys.Fs.make_dir_all(shared)?
+        if copied(["-R", "$toolchain/repo/std", "$toolchain/repo/pkg", "$toolchain/repo/package.blood", "$shared"])? is .Some(why) { return .Some(why) }
+        std.sys.write_text("$shared/ready", "")?
+    }
+    std.sys.Fs.remove_tree(work) ?? ()
+    std.sys.Fs.remove_tree("$data/native/procs-cache/$app") ?? ()
+    std.sys.Fs.make_dir_all(work)?
+    if copied(["-al", "$shared/std", "$shared/pkg", "$shared/package.blood", "$work"])? is .Some(why) { return .Some(why) }
+    std.sys.write_text("$work/ready", stamp)?
+    .None
+}
+
+priv fn copied(args: [str]) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let command: std.sys.Command = std.sys.command("cp")
+    for arg in args { command.args.push(arg.clone()) }
+    let out: std.sys.Output = std.sys.Process.run_status(command)?
+    if out.status == .Code(0) { return .None }
+    .Some("the server could not build: ${out.stderr}")
+}
+
+/// A command that runs `program` and dies with this server. `setpriv` asks the kernel to kill it
+/// when the thread that starts it ends. A server that died before that was asked would never be
+/// noticed, so the shell then looks whether its parent is still this server, and runs the program
+/// only if so. Arguments added to the command are the program's.
+priv fn dies_with_server(program: str) -> std.sys.Command needs { std.sys.Fs } fails { std.sys.IoError } {
+    let command: std.sys.Command = std.sys.command("setpriv")
+    for arg in ["--pdeathsig", "KILL", "--", "/bin/sh", "-c", "[ \"$$PPID\" = \"$$0\" ] || exit 0; exec \"$$@\""] { command.args.push(arg.clone()) }
+    // This process's number: what `/proc/self` points at.
+    command.args.push(std.sys.Fs.read_link("/proc/self")?)
+    command.args.push(program.clone())
+    command
+}
+
+/// The lanes' side of native apps in this mode: nothing runs on them, as `relay` carries every
+/// public request itself.
+pub layer ProcHost: NativeHost {
+    fn call(_library: str, _folder: str, _request: [u8]) -> Reply { no_reply("apps here are served by the relay") }
+
+    fn start(_lane: u64, _ticket: u64, _library: str, _folder: str, _request: [u8]) -> Turn {
+        Turn.Done(no_reply("apps here are served by the relay"))
+    }
+}

@@ -20,6 +20,11 @@ Commit `package.lock` and push. A compiler you do not have yet is installed with
 To move a pin yourself, edit it and do the same. A new compiler can change what `blood lint` and
 the generator say: read CI's output, and run `mise run generate` when the scenario tests are stale.
 
+A new compiler also changes what `--procs` builds apps with: `native/procs.sh` takes that release's
+source, and stops when `native/packages-procs/listen.patch` does not fit. Look that every way
+`pkg/http` opens a listener is still patched. Raise `PROGRAM` in `pkg/apps/procs.blood` when what the
+server expects of a built program changed.
+
 The native compiler is another: the fork's published image, named in the `Dockerfile` by its commit
 and digest. CI builds the same commit from source. To move it, change both there, then carry
 `native/packages/serve.patch` over to the fork's `std` and `pkg` at that commit; `native/build.sh`

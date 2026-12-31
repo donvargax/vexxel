@@ -14,7 +14,8 @@ block() { sed -n "/^<!-- $1 -->\$/,/^\`\`\`\$/p" README.md | sed '1,2d;$d'; }
 source=$(block from-source)
 quickstart=$(block quick-start)
 live=$(block live-quick-start)
-if [ -z "$source" ] || [ -z "$quickstart" ] || [ -z "$live" ]; then
+children=$(block child-processes)
+if [ -z "$source" ] || [ -z "$quickstart" ] || [ -z "$live" ] || [ -z "$children" ]; then
     echo "README.md lacks the source build or the quick start" >&2
     exit 1
 fi
@@ -93,3 +94,61 @@ echo "after another publish, GET /greet/ana: $answer"
 docker logs vexxel > "$scratch/log" 2>&1
 if grep -qF -f "$scratch/key" "$scratch/log"; then echo "the key is in the server's log" >&2; exit 1; fi
 echo "the key is not in the log"
+# Apps as child processes: the README's block as written, on the same data, then what it claims.
+public="http://127.0.0.1:${VEXXEL_PORT:-8080}"
+port=${VEXXEL_PORT:-8080} control=${VEXXEL_CONTROL_PORT:-8081} image=vexxel:local keep=$scratch \
+    TMPDIR=$scratch bash -euvo pipefail -c "$children" | tee "$scratch/children"
+is() { # WHAT GOT WANTED
+    echo "$1: $2"
+    [ "$2" = "$3" ] || { echo "wanted $1: $3" >&2; exit 1; }
+}
+# The block's calls answer with an error as readily as with success: each must have done its work.
+CHILD_SAID=('passed=1')
+for said in "${CHILD_SAID[@]}"; do
+    grep -qE "$said" "$scratch/children" || { echo "the child-processes block did not answer: $said" >&2; exit 1; }
+done
+header_of() { curl -sS -D - -o /dev/null "$public/web/ana" | tr -d '\r' | sed -n "s/^$1: //ip"; }
+web() { curl -sS "$public/web/ana"; }
+is "in a process of its own" "$(web)" 'howdy, ana'
+pid=$(header_of x-child-pid)
+[ -n "$pid" ] || { echo "no x-child-pid: the app is not in a process of its own" >&2; exit 1; }
+is "the same process again" "$(header_of x-child-pid)" "$pid"
+# The reply streams: its first bytes come well before its last, 2 s later.
+times=$(curl -sS -N -o /dev/null -w '%{time_starttransfer} %{time_total}' "$public/stream/slow/2")
+echo "stream: first byte and end after $times s"
+awk '{ exit !($1 < 1 && $2 >= 2) }' <<< "$times"
+# A process that ends is replaced.
+is "a crash" "$(curl -sS -o /dev/null -w '%{http_code}' "$public/web/crash")" 503
+is "after it" "$(web)" 'howdy, ana'
+[ "$(header_of x-child-pid)" != "$pid" ]
+# A reply that had begun when its process ended is cut short, and not turned into a 503.
+curl -sS -N -D "$scratch/cut.head" -o "$scratch/cut" "$public/stream/slow/30" &
+cut=$!
+until grep -q first "$scratch/cut" 2>/dev/null; do sleep 0.1; done
+streaming=$(tr -d '\r' < "$scratch/cut.head" | sed -n 's/^x-child-pid: //ip')
+docker exec vexxel bash -c "kill -KILL $streaming"
+ended=0
+wait "$cut" || ended=$?
+is "a reply cut short, curl's exit code" "$ended" 18
+is "its status" "$(sed -n '1s/^[^ ]* \([0-9]*\).*/\1/p' "$scratch/cut.head")" 200
+# Roll back to the sample's first version, which the control door's rollback does for any app.
+control_api --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null -X POST "https://$control/control/apps/web/rollback"
+is "rolled back" "$(web)" 'hello, ana'
+# The reply names the whole version, as it does from the server's process.
+id=$(header_of x-deployment)
+[ "${#id}" = 64 ] || { echo "x-deployment is not the whole id: $id" >&2; exit 1; }
+# Without --procs on the same data: built for the server's process, and no child. Then back.
+start() {
+    docker rm -f vexxel >/dev/null
+    docker run -d --name vexxel -p 127.0.0.1:$port:8080 -p "127.0.0.1:${control##*:}:8081" -v vexxel-data:/data vexxel:local "$@" >/dev/null
+    control_api --retry 120 --retry-delay 1 --retry-all-errors -o /dev/null "https://$control/control/apps"
+}
+port=${VEXXEL_PORT:-8080}
+start
+is "in the server's process" "$(web)" 'hello, ana'
+is "its child's number" "$(header_of x-child-pid)" ''
+is "the same version's id" "$(header_of x-deployment)" "$id"
+is "a Wasm app there" "$(curl -sS "$public/greet/ana")" 'still here, ana'
+start --procs /opt/vexxel/procs
+is "in a process again" "$(web)" 'hello, ana'
+[ -n "$(header_of x-child-pid)" ]
