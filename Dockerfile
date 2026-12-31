@@ -1,5 +1,8 @@
 # One image: the Vexxel server with the live way, the Blood compiler it works with, Devour beside it
 # (collector and read API), and the sample apps.
+# The image that holds the compiler; see `live-compiler` below. A `FROM` sees only what is declared
+# before the first one.
+ARG LIVE_COMPILER
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS base
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libc6-dev libgcc-13-dev && \
     rm -rf /var/lib/apt/lists/*
@@ -18,7 +21,6 @@ ENV PATH=/opt/llvm/bin:$PATH
 # native app. An image with it under /opt/blood-suspend: `blood`, `share`, `std-store`, `src`,
 # `v1/pkgs/native` and its licenses. No published image is named here yet, so the build needs
 # `--build-arg LIVE_COMPILER=IMAGE`.
-ARG LIVE_COMPILER
 FROM ${LIVE_COMPILER} AS live-compiler
 
 # It, with what a build needs beside LLVM.
