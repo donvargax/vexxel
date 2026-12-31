@@ -1,7 +1,7 @@
 # The project's commands. `mise run ci` is everything CI checks, for this system. Blood is not listed here:
 # workspace.blood pins the compiler.
 [tools]
-"github:anveld-dev/bandage" = "0.2.1"
+"github:anveld-dev/bandage" = "0.3.2"
 git-cliff = "2.14.2"
 
 [tasks.ci]
