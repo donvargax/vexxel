@@ -2966,6 +2966,104 @@ test "ID-HOST-14 A native app restarted by its liveness check comes back at its 
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
+fn sc_id_host_15(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:138: native apps run as processes of their own"
+    native_as_processes()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:139: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:140: a native app that says \"one\" is deployed to \"todo\""
+    native_deployed("one", "todo")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:141: the reply says \"todo\" is served at its path only"
+    reply_names_path("todo")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:142: a native app that says \"two\" is deployed to \"todo\""
+    native_deployed("two", "todo")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:143: \"todo\" is rolled back"
+    rolled_back("todo")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:144: the reply says \"todo\" is served at its path only"
+    reply_names_path("todo")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:145: \"hello\" is deployed to \"web\""
+    deployed_to("hello", "web")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:146: the reply names the hostname of \"web\""
+    reply_names("web")?
+}
+
+@tag("id-host-15", "smoke", "only-in-process", "in-process")
+test "ID-HOST-15 A native app that is a process of its own is offered its path, not a hostname [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, Watches, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_host_15(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
+fn sc_id_host_16(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:150: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:151: a native app that says \"one\" is deployed to \"todo\""
+    native_deployed("one", "todo")?
+    bdd_at = "pkg/vexxeld/features/hostnames.feature:152: the reply names the hostname of \"todo\""
+    reply_names("todo")?
+}
+
+@tag("id-host-16", "smoke", "only-in-process", "in-process")
+test "ID-HOST-16 A native app in the server's process keeps its hostname [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, Watches, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_host_16(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
 fn sc_id_limit_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/vexxeld/features/limits.feature:4: the app \"beta\" may run 2000000 instructions a request and 200000 a second"
     may_run("beta", 2000000, 200000)

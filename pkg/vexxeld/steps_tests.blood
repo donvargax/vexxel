@@ -16,6 +16,8 @@ pub service Driver {
     /// One field of a check of `app`'s in that file: `value` is its JSON.
     fn check(app: str, kind: str, field: str, value: str)
     fn start(collector: bool) fails { bdd.Failed }
+    /// Native apps are a process of their own from now on, as with `--procs`.
+    fn as_processes() fails { bdd.Failed }
     /// Every start from now on gives the server's runtime one thread (`BLOOD_THREADS=1`).
     fn one_runtime_thread() fails { bdd.Failed }
     /// Starts it with these options too.
@@ -67,10 +69,10 @@ pub service Driver {
 }
 
 /// What a scenario has put in the limits file so far.
-priv struct Settings { limits: Map<str, apps.Change>, checks: Vec<Given> }
+priv struct Settings { limits: Map<str, apps.Change>, checks: Vec<Given>, children: bool }
 
 priv fn new_limits() -> std.sync.Shared<std.sync.Mutex<Settings>> {
-    std.sync.Shared.new_mutex<Settings>(Settings { limits: Map.new<str, apps.Change>(), checks: Vec.new<Given>() })
+    std.sync.Shared.new_mutex<Settings>(Settings { limits: Map.new<str, apps.Change>(), checks: Vec.new<Given>(), children: false })
 }
 
 priv fn change(fuel: Option<u64>, per_sec: Option<u64>, versions: Option<u64>) -> apps.Change {
@@ -438,7 +440,8 @@ priv fn answer_of(res: http.TestRes) -> Answer {
 }
 
 priv fn site_of(limits: std.sync.Shared<std.sync.Mutex<Settings>>) -> Site fails { std.json.Bad } {
-    Site { data: DATA, limits: apps.parse_limits(limits_text(limits))? }
+    let children: bool = std.sync.Shared.with_mutex<Settings, bool>(limits, |mut s: Settings| -> bool { s.children })
+    Site { data: DATA, limits: apps.parse_limits(limits_text(limits))?, children }
 }
 
 /// The harness reads no more than its own config says, over what a route allows; the server takes
@@ -563,6 +566,9 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
     fn keep(name: str, value: str) { put_kept(notes, name, value) }
     fn kept(name: str) -> str { get_kept(notes, name) }
 
+    fn as_processes() fails { bdd.Failed } {
+        std.sync.Shared.with_mutex<Settings, ()>(limits, |mut s: Settings| -> () { s.children = true })
+    }
     fn one_runtime_thread() fails { bdd.Failed } { only_binary()? }
     fn start_with(_options: Vec<str>) fails { bdd.Failed } { only_binary()? }
     fn printed() -> str fails { bdd.Failed } {
@@ -848,6 +854,7 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
         start_server(run, bin, root, limits_text(limits))?
     }
 
+    fn as_processes() fails { bdd.Failed } { fail bdd.Failed { msg: "needs the server in process" } }
     fn one_runtime_thread() fails { bdd.Failed } {
         let now: Running = running(run)
         now.one_thread = true
@@ -2534,6 +2541,9 @@ pub fn may_run(app: str, fuel: u64, per_sec: u64) needs { Driver } {
 pub fn may_keep(app: str, count: u64) needs { Driver } {
     Driver.limit(app, change(.None, .None, .Some(count)))
 }
+
+/// @step native apps run as processes of their own
+pub fn native_as_processes() needs { Driver } fails { bdd.Failed } { Driver.as_processes()? }
 
 /// @step a running server
 pub fn a_server() needs { Driver } fails { bdd.Failed } { Driver.start(false)? }

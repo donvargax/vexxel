@@ -132,3 +132,21 @@ Feature: Each app has the root of its own hostname over HTTPS
     And the hostname of "web" answers "/starts" with 503 "the app failed its liveness check"
     And "/web/starts" comes to answer 200 with "started 2 times"
     And the hostname of "web" answers "/starts" with 200 "started 2 times"
+
+  @ID-HOST-15 @smoke @only-in-process
+  Scenario: A native app that is a process of its own is offered its path, not a hostname
+    Given native apps run as processes of their own
+    And a running server
+    When a native app that says "one" is deployed to "todo"
+    Then the reply says "todo" is served at its path only
+    When a native app that says "two" is deployed to "todo"
+    And "todo" is rolled back
+    Then the reply says "todo" is served at its path only
+    When "hello" is deployed to "web"
+    Then the reply names the hostname of "web"
+
+  @ID-HOST-16 @smoke @only-in-process
+  Scenario: A native app in the server's process keeps its hostname
+    Given a running server
+    When a native app that says "one" is deployed to "todo"
+    Then the reply names the hostname of "todo"
