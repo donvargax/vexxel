@@ -942,18 +942,29 @@ app's process and back. Deploys, rollbacks, live editing and the control door ar
 is early work, and it is **not isolation**: a child runs as the server's user and can read and reach
 everything the server can.
 
-The image has the folder, `/opt/vexxel/procs`. After the [quick start](#quick-start), in the same
-shell, start the server again with it, on the same data. The sample has a web app to change live
-(`web`) and a plain-socket program that streams (`stream`):
+The image has the folder, `/opt/vexxel/procs`. The sample has a web app to change live (`web`) and
+a plain-socket program that streams (`stream`). After the [quick start](#quick-start), in the same
+shell, start a server with that folder on a data volume of its own: a live store holds one
+workspace, and the quick start's already holds `greet`.
 
 <!-- child-processes -->
 ```sh
 docker rm -f vexxel
-docker run -d --name vexxel -p 127.0.0.1:$port:8080 -p 127.0.0.1:$control:8081 -v vexxel-data:/data \
+docker run -d --name vexxel -p 127.0.0.1:$port:8080 -p 127.0.0.1:$control:8081 -v vexxel-procs-data:/data \
     $image --procs /opt/vexxel/procs
-live() { curl -sS --cacert "$keep/ca.pem" -H @"$keep/header" --data-binary "$2" "https://127.0.0.1:$control/control/more/$1"; echo; }
-curl -sS -o /dev/null --retry 60 --retry-delay 1 --retry-all-errors --cacert "$keep/ca.pem" \
-    -H @"$keep/header" https://127.0.0.1:$control/control/apps
+# This data is new: its own key and certificate, once both files are whole.
+until docker exec vexxel sh -c 'test -s /data/vexxel/key &&
+    grep -q "END CERTIFICATE" /data/vexxel/tls/ca.pem' 2>/dev/null; do
+    [ "$(docker inspect -f '{{.State.Running}}' vexxel)" = true ] || { docker logs vexxel; break; }
+    sleep 1
+done
+mkdir "$keep/procs"
+docker cp vexxel:/data/vexxel/key "$keep/procs/key"
+docker cp vexxel:/data/vexxel/tls/ca.pem "$keep/procs/ca.pem"
+{ printf 'Authorization: Bearer '; cat "$keep/procs/key"; } > "$keep/procs/header"
+live() { curl -sS --cacert "$keep/procs/ca.pem" -H @"$keep/procs/header" --data-binary "$2" "https://127.0.0.1:$control/control/more/$1"; echo; }
+curl -sS -o /dev/null --retry 60 --retry-delay 1 --retry-all-errors --cacert "$keep/procs/ca.pem" \
+    -H @"$keep/procs/header" https://127.0.0.1:$control/control/apps
 live import '{"app":"","file":"","label":"","dir":"/usr/share/vexxel/processes"}'
 live deploy '{"app":"web","file":"","label":"","dir":"","native":true}'
 live deploy '{"app":"stream","file":"","label":"","dir":"","native":true}'
@@ -972,8 +983,16 @@ docker top vexxel                          # the server and the apps' processes 
 ```
 
 The first deploys build from nothing and take from several seconds to a minute or so. `x-child-pid`
-in a reply names the process that answered, and `x-deployment` the version. To go back, start the
-server without `--procs`: at start it builds what the other way needs, and both builds are kept.
+in a reply names the process that answered, and `x-deployment` the version. One data folder can be
+served either way: start the server without `--procs`, or with it, and at start it builds what that
+way needs, keeping both builds.
+
+To stop, and then to remove what this stored:
+
+```sh
+docker rm -f vexxel
+docker volume rm vexxel-procs-data
+```
 
 **What a process does.**
 

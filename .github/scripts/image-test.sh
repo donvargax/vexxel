@@ -22,7 +22,9 @@ fi
 quickstart=$source$'\n'$quickstart$'\n'$live
 there=
 if docker container inspect vexxel >/dev/null 2>&1; then there+=' the container vexxel,'; fi
-if docker volume inspect vexxel-data >/dev/null 2>&1; then there+=' the volume vexxel-data,'; fi
+for volume in vexxel-data vexxel-procs-data; do
+    if docker volume inspect "$volume" >/dev/null 2>&1; then there+=" the volume $volume,"; fi
+done
 if [ -e hello.wasm ]; then there+=' the file hello.wasm,'; fi
 if [ -n "$there" ]; then echo "already there, left alone:${there%,}" >&2; exit 1; fi
 # The quick start's own temporary folder, where it copies the key, is made inside this one.
@@ -31,7 +33,7 @@ finish() {
     status=$?
     if [ "$status" != 0 ]; then docker logs vexxel >&2 || true; fi
     docker rm -f vexxel >/dev/null 2>&1 || true
-    docker volume rm vexxel-data >/dev/null 2>&1 || true
+    docker volume rm vexxel-data vexxel-procs-data >/dev/null 2>&1 || true
     rm -f hello.wasm
     rm -rf "$scratch"
 }
@@ -94,7 +96,7 @@ echo "after another publish, GET /greet/ana: $answer"
 docker logs vexxel > "$scratch/log" 2>&1
 if grep -qF -f "$scratch/key" "$scratch/log"; then echo "the key is in the server's log" >&2; exit 1; fi
 echo "the key is not in the log"
-# Apps as child processes: the README's block as written, on the same data, then what it claims.
+# Apps as child processes: the README's block as written, then what it claims.
 public="http://127.0.0.1:${VEXXEL_PORT:-8080}"
 port=${VEXXEL_PORT:-8080} control=${VEXXEL_CONTROL_PORT:-8081} image=vexxel:local keep=$scratch \
     TMPDIR=$scratch bash -euvo pipefail -c "$children" | tee "$scratch/children"
@@ -103,10 +105,11 @@ is() { # WHAT GOT WANTED
     [ "$2" = "$3" ] || { echo "wanted $1: $3" >&2; exit 1; }
 }
 # The block's calls answer with an error as readily as with success: each must have done its work.
-CHILD_SAID=('passed=1')
-for said in "${CHILD_SAID[@]}"; do
-    grep -qE "$said" "$scratch/children" || { echo "the child-processes block did not answer: $said" >&2; exit 1; }
-done
+grep -qE '(^| )passed=1( |$)' "$scratch/children" || { echo "the try did not pass" >&2; exit 1; }
+if grep -qE '^(conflict|unchecked_path|no package)|deployment failed' "$scratch/children"; then
+    echo "a call of the child-processes block was refused" >&2
+    exit 1
+fi
 header_of() { curl -sS -D - -o /dev/null "$public/web/ana" | tr -d '\r' | sed -n "s/^$1: //ip"; }
 web() { curl -sS "$public/web/ana"; }
 is "in a process of its own" "$(web)" 'howdy, ana'
@@ -132,6 +135,9 @@ wait "$cut" || ended=$?
 is "a reply cut short, curl's exit code" "$ended" 18
 is "its status" "$(sed -n '1s/^[^ ]* \([0-9]*\).*/\1/p' "$scratch/cut.head")" 200
 # Roll back to the sample's first version, which the control door's rollback does for any app.
+# From here, the key and certificate of the block's own data.
+cp "$scratch/procs/ca.pem" "$scratch/ca.pem"
+cp "$scratch/procs/header" "$scratch/header"
 control_api --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null -X POST "https://$control/control/apps/web/rollback"
 is "rolled back" "$(web)" 'hello, ana'
 # The reply names the whole version, as it does from the server's process.
@@ -140,7 +146,7 @@ id=$(header_of x-deployment)
 # Without --procs on the same data: built for the server's process, and no child. Then back.
 start() {
     docker rm -f vexxel >/dev/null
-    docker run -d --name vexxel -p 127.0.0.1:$port:8080 -p "127.0.0.1:${control##*:}:8081" -v vexxel-data:/data vexxel:local "$@" >/dev/null
+    docker run -d --name vexxel -p 127.0.0.1:$port:8080 -p "127.0.0.1:${control##*:}:8081" -v vexxel-procs-data:/data vexxel:local "$@" >/dev/null
     control_api --retry 120 --retry-delay 1 --retry-all-errors -o /dev/null "https://$control/control/apps"
 }
 port=${VEXXEL_PORT:-8080}
@@ -148,7 +154,6 @@ start
 is "in the server's process" "$(web)" 'hello, ana'
 is "its child's number" "$(header_of x-child-pid)" ''
 is "the same version's id" "$(header_of x-deployment)" "$id"
-is "a Wasm app there" "$(curl -sS "$public/greet/ana")" 'still here, ana'
 start --procs /opt/vexxel/procs
 is "in a process again" "$(web)" 'hello, ana'
 [ -n "$(header_of x-child-pid)" ]
