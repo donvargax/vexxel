@@ -6,7 +6,7 @@ devour serve --data-dir /data/devour &
 devour=$!
 devour web --port 4319 --data-dir /data/devour &
 web=$!
-vexxeld serve --data /data/vexxel --compiler /opt/vexxel/compiler/blood --native /opt/vexxel/compiler \
+vexxeld serve --data /data/vexxel --compiler /opt/vexxel/compiler/blood --procs /opt/vexxel/compiler \
     --public 0.0.0.0:8080 --control 0.0.0.0:8081 \
     --devour http://127.0.0.1:4318 --devour-api http://127.0.0.1:4319 "$@" &
 server=$!

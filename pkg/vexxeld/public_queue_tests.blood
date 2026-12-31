@@ -100,9 +100,11 @@ test "the public door answers every request, however many are waiting" {
                     let o: Options = Options { data: "/data", public_at: Address { host: http.LOOPBACK, port: port.to_u16() }, control_at: Address { host: http.LOOPBACK, port: 0 }, devour: "", devour_api: "", limits: "", native: "", host: "", tls_cert: "", tls_key: "", max_tries: .None, https: false }
                     let https: HttpsDoor = open_https(o, "/data")
                     defer released_https(move https)
+                    let told = std.sync.Shared.new_mutex<u64>(0)
+                    defer std.sync.Shared.release_mutex(move told)
                     scope {
                         let server = fork {
-                            try { run_public(o, site, 0, stop, https)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
+                            try { run_public(o, site, 0, stop, https, std.sync.WaitFlag.new(), told)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
                         }
                         defer std.tasks.Task.join(move server)
                         // Both, also when an assert or a socket fails: the workers and the door must end.
@@ -221,9 +223,11 @@ test "a native app's requests reach its owning lane with no other lane between, 
                     let o: Options = Options { data: "/data", public_at: Address { host: http.LOOPBACK, port: port.to_u16() }, control_at: Address { host: http.LOOPBACK, port: 0 }, devour: "", devour_api: "", limits: "", native: "", host: "", tls_cert: "", tls_key: "", max_tries: .None, https: false }
                     let https: HttpsDoor = open_https(o, "/data")
                     defer released_https(move https)
+                    let told = std.sync.Shared.new_mutex<u64>(0)
+                    defer std.sync.Shared.release_mutex(move told)
                     scope {
                         let server = fork {
-                            try { run_public(o, site, 0, stop, https)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
+                            try { run_public(o, site, 0, stop, https, std.sync.WaitFlag.new(), told)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
                         }
                         defer std.tasks.Task.join(move server)
                         defer stop.notify_all()
@@ -313,11 +317,13 @@ test "deploys of new names leave a request under way at a hostname alone, and ar
                 let o: Options = Options { data: "/data", public_at: Address { host: http.LOOPBACK, port: port.to_u16() }, control_at: Address { host: http.LOOPBACK, port: 0 }, devour: "", devour_api: "", limits: "", native: "", host: "", tls_cert: "", tls_key: "", max_tries: .None, https_at: Address { host: http.LOOPBACK, port: 0 } }
                 let https: HttpsDoor = open_https(o, "/data")
                 defer released_https(move https)
+                let told = std.sync.Shared.new_mutex<u64>(0)
+                defer std.sync.Shared.release_mutex(move told)
                 let at: u64 = std.sync.Shared.with_mutex<Doors, u64>(https.all, |mut d: Doors| -> u64 { d.port })
                 provide { Answers, HeldSlow, apps.Meters, Counters, Watches, apps.LoadedHost, HttpsHostnames(https.all, https.coming, "") } {
                     scope {
                         let server = fork {
-                            try { run_public(o, site, 0, stop, https)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
+                            try { run_public(o, site, 0, stop, https, std.sync.WaitFlag.new(), told)? } catch { _ => std.test.assert_msg(false, "the public door did not serve") }
                         }
                         defer std.tasks.Task.join(move server)
                         defer {

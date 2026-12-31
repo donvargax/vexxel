@@ -510,7 +510,7 @@ pub fn look(site: Site, lane: u64, mut ticket: u64, mut l: Looks, held: Map<str,
         if id.is_empty() { continue }
         if !(apps.Gate.kept_native(app) ?? false) {
             look_at_wasm(site, app, id, c, now)
-        } else if apps.Runner.claim(app, home) == lane {
+        } else if !site.children && apps.Runner.claim(app, home) == lane {
             look_at_native(site, app, id, c, lane, mut ticket, mut l, held.lookup(app) ?? 0, passed_ns, now)
         }
     }

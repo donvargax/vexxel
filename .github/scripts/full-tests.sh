@@ -7,8 +7,8 @@
 #
 # On Linux, those tagged native-compiler run after the rest, and only with NATIVE_DIR, a compiler
 # such as .github/actions/native-compiler leaves: the server's, then the live way's.
-# NATIVE_LLVM_BIN, the LLVM it was built with, goes first on PATH for them. With NATIVE_DIR its
-# compiler builds the server too, as the image's does.
+# NATIVE_LLVM_BIN, the LLVM it was built with, goes first on PATH for them. The server is built by
+# the stock compiler: NATIVE_DIR's builds only the apps of `--native`.
 set -euo pipefail
 bins=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bins.XXXXXX")
 trap 'rm -rf "$bins"' EXIT
@@ -32,11 +32,7 @@ for manifest in pkg/*/package.blood; do
   case $name in *gen) continue ;; esac
   entry=$(sed -n 's/^ *entry: *"\([^"]*\)".*/\1/p' "$manifest")
   [ -n "$entry" ] || continue
-  if [ "$name" = vexxeld ] && [ -n "$native" ]; then
-    PATH=$native_path "$native/blood" build "$entry" -o "$bins/$name$exe"
-  else
-    blood build "$entry" -o "$bins/$name$exe"
-  fi
+  blood build "$entry" -o "$bins/$name$exe"
   export "$(printf %s "$name" | tr 'a-z.-' 'A-Z__')_BIN=$bins/$name$exe"
 done
 # The server scenarios' apps, and the collector they send to.

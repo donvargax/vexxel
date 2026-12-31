@@ -1,6 +1,7 @@
-/// The public door of `vexxeld serve --procs`, where each native app is a child process. One poll loop carries every connection to its
-/// app's child over loopback, both ways as the bytes come, so uploads and replies stream and no
-/// request holds a thread. A connection carries one request. Each side has at most one read's worth
+/// The public door of `vexxeld serve --procs`, where each native app is a child process. One poll
+/// loop carries every connection over loopback, to its app's child or, for every other request, to
+/// the server's lanes, both ways as the bytes come, so uploads and replies stream and no request
+/// holds a thread. A connection carries one request. Each side has at most one read's worth
 /// of bytes waiting for the other to take them.
 ///
 /// Children are started by this loop's thread through `dies_with_server` (procs.blood), so none
@@ -60,12 +61,18 @@ priv struct Conn {
     head_done: bool,
     up_eof: bool,
     retried: bool,
+    /// Carried to the lanes, whose replies go back as they are.
+    passed: bool,
     reg_client: u8,
     reg_up: u8,
 }
 
 priv struct Relay {
     data: str,
+    /// The end of a program's name (`program_name`).
+    program: str,
+    /// The lanes' port on loopback.
+    inner: u16,
     poll: std.sys.Poller,
     listener: std.os.Fd,
     conns: Vec<Option<Conn>>,
@@ -151,21 +158,23 @@ priv fn replied(mut c: Conn, status: str, text: str) {
     c.phase = RELAY
 }
 
-/// The request's head as the app is given it: without the app's name in the path, and asking for
-/// the connection to close unless it asks for another protocol. What followed it is kept.
-priv fn forwarded_head(all: [u8], end: u64) -> Option<(str, std.bytes.Bytes)> {
-    let line: u64 = std.bytes.find_byte(all, 0, end, 10u8) + 1
+/// The app a request's path names, and the path without that name; `.None` when the first line is
+/// not a method, a path and a version.
+priv fn named(all: [u8], line: u64) -> Option<(str, str, str, str)> {
     let parts: Vec<str> = []
     for part in std.text.split(std.text.from_utf8_lossy(all[0..line]), " ") { parts.push(part.clone()) }
     if parts.len() != 3 || !parts[1].starts_with("/") { return .None }
     let target: str = parts[1][1..parts[1].len()].clone()
     let cut: u64 = 0
     while cut < target.len() && target.byte(cut) != '/' && target.byte(cut) != '?' { cut += 1 }
-    let app: str = target[0..cut].clone()
     let rest: str = target[cut..target.len()].clone()
     if !rest.starts_with("/") { rest = "/$rest" }
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_str("${parts[0]} $rest ${parts[2]}")
+    .Some((target[0..cut].clone(), parts[0].clone(), rest, parts[2].clone()))
+}
+
+/// Ends the head whose headers start at `line`, asking for the connection to close unless it asks
+/// for another protocol, and adds what followed it.
+priv fn closing(all: [u8], line: u64, end: u64, mut out: std.bytes.Bytes) {
     let kept: str = ""
     let upgrade: bool = false
     let at: u64 = line
@@ -181,7 +190,25 @@ priv fn forwarded_head(all: [u8], end: u64) -> Option<(str, std.bytes.Bytes)> {
     out.push_str(if upgrade { kept } else { "Connection: close\r\n" })
     out.push_str("\r\n")
     out.push_bytes(all[end..all.len()])
+}
+
+/// The request's head as a child is given it: without the app's name in the path.
+priv fn forwarded_head(all: [u8], end: u64) -> Option<(str, std.bytes.Bytes)> {
+    let line: u64 = std.bytes.find_byte(all, 0, end, 10u8) + 1
+    let .Some((app, method, rest, version)) = named(all, line) else { return .None }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("$method $rest $version")
+    closing(all, line, end, mut out)
     .Some((app, out))
+}
+
+/// The request's head as the lanes are given it: its path as it came.
+priv fn passed_head(all: [u8], end: u64) -> std.bytes.Bytes {
+    let line: u64 = std.bytes.find_byte(all, 0, end, 10u8) + 1
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_bytes(all[0..line])
+    closing(all, line, end, mut out)
+    out
 }
 
 /// Moves the child's reply head on: interim replies as they are, then the final one with the
@@ -193,7 +220,7 @@ priv fn take_head(mut c: Conn) {
         let line: u64 = std.bytes.find_byte(all, 0, end, 10u8) + 1
         let interim: bool = line >= 12 && all[9] == '1' && !(all[10] == '0' && all[11] == '1')
         c.to_client.push_bytes(all[0..line])
-        if !interim { c.to_client.push_str("x-deployment: ${c.id}\r\nx-child-pid: ${c.pid}\r\n") }
+        if !interim && !c.passed { c.to_client.push_str("x-deployment: ${c.id}\r\nx-child-pid: ${c.pid}\r\n") }
         if interim {
             c.to_client.push_bytes(all[line..end])
             c.head.consume(end)
@@ -275,33 +302,40 @@ priv fn exited(mut r: Relay, slot: u64) -> bool needs { std.sys.Process } {
     }
 }
 
-/// The version `app` serves and its program's path; the status and text to answer with else.
-priv fn current(data: str, app: str) -> Result<(str, str), (str, str)> needs { Gate, std.sys.Fs } {
-    if !valid_name(app) { return .Err(("404 Not Found", "no such app")) }
+/// Who answers a request for `app`: its child, the lanes (every app that is not native, and what
+/// names no app), or the relay itself, with the status and text to refuse with.
+priv enum Served {
+    Child { id: str, library: str },
+    Lanes,
+    Refused { status: str, why: str },
+}
+
+priv fn current(data: str, program: str, app: str) -> Served needs { Gate, std.sys.Fs } {
+    if !valid_name(app) { return Served.Lanes }
     let id: str = Gate.kept_id(app)
     let native: bool = Gate.kept_native(app) ?? false
     if id.is_empty() {
         try {
-            if history_of(data, app)?.ids.is_empty() { return .Err(("404 Not Found", "no app named $app")) }
+            if history_of(data, app)?.ids.is_empty() { return Served.Lanes }
             match served_version(data, app)? {
                 .Ok(v) => {
                     id = v.id.clone()
                     native = v.native
                 },
-                .Err(_) => return .Err(("503 Service Unavailable", "the deployment does not match its name")),
+                .Err(_) => return Served.Refused { status: "503 Service Unavailable", why: "the deployment does not match its name" },
             }
         } catch {
-            std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => return .Err(("503 Service Unavailable", "the server could not read the app")),
+            std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => return Served.Refused { status: "503 Service Unavailable", why: "the server could not read the app" },
         }
     }
-    if !native { return .Err(("404 Not Found", "only native apps are served here")) }
-    .Ok((id.clone(), library_of(data, app, id, PROGRAM)))
+    if !native { return Served.Lanes }
+    Served.Child { id: id.clone(), library: library_of(data, app, id, program) }
 }
 
 /// Once the version `app` serves listens, every other of its children is to end. One that started
 /// later, or that a rollback went back to, is judged by what is served, not by when it listened.
 priv fn settle(mut r: Relay, app: str) needs { Gate, std.sys.Fs, std.sys.Process } {
-    let .Ok((_, library)) = current(r.data, app) else { return }
+    let library: str = match current(r.data, r.program, app) { .Child { id: _, library } => library.clone(), _ => return }
     let .Some(served) = r.by_library.lookup(library) else { return }
     let listens: bool = match r.children[served] { .Some(child) => child.port != 0, .None => false }
     if !listens { return }
@@ -319,24 +353,45 @@ priv fn settle(mut r: Relay, app: str) needs { Gate, std.sys.Fs, std.sys.Process
     }
 }
 
-/// Gives a connection with a whole head its child.
-priv fn routed(mut r: Relay, mut c: Conn) needs { Gate, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+/// Ends the children of an app that is no longer native, once their requests have ended.
+priv fn retire_all(mut r: Relay, app: str) needs { std.sys.Process } {
+    for slot in 0u64..r.children.len() {
+        match move std.mem.replace<Option<Child>>(mut r.children[slot], .None) {
+            .Some(child) => {
+                if child.app == app {
+                    child.retired = true
+                    r.retiring = true
+                }
+                empty_child(std.mem.replace<Option<Child>>(mut r.children[slot], .Some(move child)))
+            },
+            .None => (),
+        }
+    }
+}
+
+/// Gives a connection with a whole head its child, or the lanes.
+priv fn routed(mut r: Relay, mut c: Conn) needs { Gate, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     let all: [u8] = c.to_up.view_of()
     let .Some(end) = head_end(all, 0) else { return }
-    let .Some((app, out)) = forwarded_head(all, end) else {
-        replied(mut c, "400 Bad Request", "not a request this server takes")
+    if forwarded_head(all, end) is .Some((app, out)) && !(current(r.data, r.program, app) is .Lanes) {
+        c.app = app.clone()
+        c.to_up = out.clone()
+        c.up_at = 0
+        attach(mut r, mut c)
         return
     }
-    c.app = app.clone()
-    c.to_up = out.clone()
+    if named(all, std.bytes.find_byte(all, 0, end, 10u8) + 1) is .Some((app, _, _, _)) { retire_all(mut r, app) }
+    let whole: std.bytes.Bytes = passed_head(all, end)
+    c.to_up = whole
     c.up_at = 0
-    attach(mut r, mut c)
+    c.passed = true
+    connect(mut r, mut c, r.inner)
 }
 
 /// Puts the connection on the child of the version served now.
 priv fn attach(mut r: Relay, mut c: Conn) needs { Gate, std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    match current(r.data, c.app) {
-        .Ok((id, library)) => match child_of(mut r, c.app, library) {
+    match current(r.data, r.program, c.app) {
+        .Child { id, library } => match child_of(mut r, c.app, library) {
             .Ok(slot) => {
                 c.id = id.clone()
                 c.child = .Some(slot)
@@ -355,7 +410,8 @@ priv fn attach(mut r: Relay, mut c: Conn) needs { Gate, std.sys.Fs, std.sys.Proc
             },
             .Err(why) => replied(mut c, "503 Service Unavailable", why),
         },
-        .Err((status, why)) => replied(mut c, status, why),
+        .Lanes => replied(mut c, "503 Service Unavailable", "the app changed while its request waited"),
+        .Refused { status, why } => replied(mut c, status, why),
     }
 }
 
@@ -375,6 +431,11 @@ priv fn counted_off(mut r: Relay, mut c: Conn) needs { std.sys.Process } {
 /// The child did not take the connection, or ended before it replied. One that had exited before
 /// anything was sent to it is started again, once.
 priv fn child_failed(mut r: Relay, mut c: Conn, resend: bool) needs { Gate, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    if c.passed {
+        close_up(mut r, mut c)
+        replied(mut c, "503 Service Unavailable", "the server closed the connection before it answered")
+        return
+    }
     let slot: Option<u64> = c.child
     let pid: u32 = c.pid
     let dead: bool = match slot { .Some(at) => exited(mut r, at), .None => true }
@@ -406,7 +467,7 @@ priv fn close_up(mut r: Relay, mut c: Conn) needs { std.sys.Net, std.sys.Poll } 
 priv fn close_conn(mut r: Relay, slot: u64, move c: Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Process } {
     counted_off(mut r, mut c)
     close_up(mut r, mut c)
-    let Conn { client, up, phase: _, app: _, id: _, child: _, pid: _, to_up: _, up_at: _, to_client: _, down_at: _, head: _, head_done: _, up_eof: _, retried: _, reg_client, reg_up: _ } = move c
+    let Conn { client, up, phase: _, app: _, id: _, child: _, pid: _, to_up: _, up_at: _, to_client: _, down_at: _, head: _, head_done: _, up_eof: _, retried: _, passed: _, reg_client, reg_up: _ } = move c
     let _ = watch(mut r.poll, client.borrow(), 0, reg_client, 0)
     std.sys.Net.close_quiet(move client)
     match move up {
@@ -432,6 +493,11 @@ priv fn dial(mut r: Relay, mut c: Conn) needs { Gate, std.sys.Fs, std.sys.Proces
         child_failed(mut r, mut c, true)
         return
     }
+    connect(mut r, mut c, port)
+}
+
+/// Starts the dial to `port` on loopback.
+priv fn connect(mut r: Relay, mut c: Conn, port: u16) needs { Gate, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     try {
         match std.sys.Net.connect_start(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port))? {
             .Connected { fd } => {
@@ -553,7 +619,7 @@ priv fn accept(mut r: Relay) needs { Gate, std.sys.Fs, std.sys.Process, std.sys.
         }
         let slot: u64 = match try r.free.pop() { .Ok(at) => at, .Err(_) => r.conns.len() }
         if slot == r.conns.len() { r.conns.push_linear(.None) }
-        let c: Conn = Conn { client: move client, up: .None, phase: HEAD, app: "", id: "", child: .None, pid: 0, to_up: std.bytes.Bytes.new(), up_at: 0, to_client: std.bytes.Bytes.new(), down_at: 0, head: std.bytes.Bytes.new(), head_done: false, up_eof: false, retried: false, reg_client: 0, reg_up: 0 }
+        let c: Conn = Conn { client: move client, up: .None, phase: HEAD, app: "", id: "", child: .None, pid: 0, to_up: std.bytes.Bytes.new(), up_at: 0, to_client: std.bytes.Bytes.new(), down_at: 0, head: std.bytes.Bytes.new(), head_done: false, up_eof: false, retried: false, passed: false, reg_client: 0, reg_up: 0 }
         empty_conn(mut r, slot, std.mem.replace<Option<Conn>>(mut r.conns[slot], .Some(move c)))
         serviced(mut r, slot, false)
     } catch {
@@ -638,9 +704,10 @@ priv fn swept(mut r: Relay) needs { std.sys.Process, std.sys.Stdio } {
     r.retiring = left
 }
 
-/// Serves the apps of `data` on `listener` until `stop`, then kills every child. Run it on a
+/// Serves the apps of `data` on `listener` until `stop`, then kills every child. `program` ends a
+/// built program's name, and `inner` is the lanes' port. Run it on a
 /// thread that lasts as long as the server: a child is killed when the thread that started it ends.
-pub fn relay(data: str, move listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Gate, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn relay(data: str, program: str, inner: u16, move listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Gate, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
     try { std.sys.Net.set_nonblocking(listener, true)? } catch {
         std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("vexxeld: the public door may wait on one connection: ${kind.message()}"),
     }
@@ -654,7 +721,7 @@ pub fn relay(data: str, move listener: std.os.Fd, stop: std.sync.WaitFlag) needs
     try { std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))? } catch {
         std.sys.IoError { .. } => std.sys.Stdio.eprintln("vexxeld: cannot watch the public door"),
     }
-    let r: Relay = Relay { data: data.clone(), poll, listener: move listener, conns: Vec.new_linear<Option<Conn>>(), free: Vec.new<u64>(), freed: Vec.new<u64>(), children: Vec.new_linear<Option<Child>>(), by_library: Map.new<str, u64>(), starting: Vec.new<u64>(), retiring: false }
+    let r: Relay = Relay { data: data.clone(), program: program.clone(), inner, poll, listener: move listener, conns: Vec.new_linear<Option<Conn>>(), free: Vec.new<u64>(), freed: Vec.new<u64>(), children: Vec.new_linear<Option<Child>>(), by_library: Map.new<str, u64>(), starting: Vec.new<u64>(), retiring: false }
     let events: Vec<std.sys.PollEvent> = []
     while !stop.wait_timeout(0) {
         let look_in: Option<u64> = look(mut r)
@@ -682,7 +749,7 @@ pub fn relay(data: str, move listener: std.os.Fd, stop: std.sync.WaitFlag) needs
 }
 
 priv fn finished(move r: Relay) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } {
-    let Relay { data: _, poll, listener, conns, free: _, freed: _, children, by_library: _, starting: _, retiring: _ } = move r
+    let Relay { data: _, program: _, inner: _, poll, listener, conns, free: _, freed: _, children, by_library: _, starting: _, retiring: _ } = move r
     for c in move conns {
         match move c {
             .Some(one) => {

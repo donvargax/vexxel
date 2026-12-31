@@ -5,24 +5,27 @@
 /// toolchain `native/procs.sh` makes, whose `pkg/http` listens on a free loopback port.
 namespace apps
 
-/// The end of a program's name. A library of the other mode has another, so a data folder that
-/// changes mode keeps both and neither is taken for the other. Raise it when what `relay` expects
-/// of a built program changes: each app is then built again.
-priv const PROGRAM: str = "1.proc"
+/// The end of the name of a program built by the toolchain `stamp` names. A library of the other
+/// mode has another, so a data folder that changes mode keeps both and neither is taken for the
+/// other; and a program that another toolchain built is not run, but built again. Raise the number
+/// when what `relay` expects of a built program changes.
+pub fn program_name(stamp: str) -> str { "2.$stamp.proc" }
 
-/// Builds the module's source into a program. `toolchain` holds `blood`, `repo` (`std` and `pkg`)
-/// and `stamp`, which names the two; `data` is the server's data folder. Each app keeps its build
+/// Builds the module's source into a program. `toolchain` holds `blood`, `repo` (`std` and `pkg`),
+/// `v1` (the native archives an app may link) and `stamp`, which names the toolchain; `data` is the
+/// server's data folder. Each app keeps its build
 /// folder and compiler cache under `data`/native, so an edit is compiled against what was compiled
 /// before.
-pub layer ProcCompiler(toolchain: str, data: str, env: Vec<str>): NativeCompiler needs { std.sys.Fs, std.sys.Process } {
-    fn kind() -> str { PROGRAM }
+pub layer ProcCompiler(toolchain: str, stamp: str, data: str, env: Vec<str>): NativeCompiler needs { std.sys.Fs, std.sys.Process } {
+    fn kind() -> str { program_name(stamp) }
 
     fn build(module: [u8], library: str) -> Option<str> {
         let .Some(files) = files_of(module) else { return .Some("the app's source is not packed as this server takes it") }
         let app: str = app_of(data, library)
         let work: str = "$data/native/procs/$app"
         try {
-            if prepare(toolchain, data, app)? is .Some(why) { return .Some(why) }
+            if prepare(toolchain, stamp, data, app)? is .Some(why) { return .Some(why) }
+            if seed_cache(toolchain, "$data/native/procs-cache/$app", work)? is .Some(why) { return .Some(why) }
             std.sys.Fs.remove_tree("$work/app") ?? ()
             let program: str = match lay_out(work, files, false)? { .Ok(at) => at, .Err(why) => return .Some(why) }
             let own: Vec<str> = []
@@ -56,8 +59,7 @@ priv fn app_of(data: str, library: str) -> str {
 /// Makes the app's build folder hold this toolchain's `std` and `pkg`. They are copied to the data
 /// folder once for each toolchain and hard-linked from there, so an app takes no room for them.
 /// What another toolchain built is removed.
-priv fn prepare(toolchain: str, data: str, app: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
-    let stamp: str = std.sys.Fs.read_text("$toolchain/stamp")?.trim().clone()
+priv fn prepare(toolchain: str, stamp: str, data: str, app: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     let work: str = "$data/native/procs/$app"
     if std.sys.Fs.exists("$work/ready")? && std.sys.Fs.read_text("$work/ready")? == stamp { return .None }
     let shared: str = "$data/native/procs-repo/$stamp"
@@ -96,12 +98,22 @@ priv fn dies_with_server(program: str) -> std.sys.Command needs { std.sys.Fs } f
     command
 }
 
-/// The lanes' side of native apps in this mode: nothing runs on them, as `relay` carries every
-/// public request itself.
-pub layer ProcHost: NativeHost {
-    fn call(_library: str, _folder: str, _request: [u8]) -> Reply { no_reply("apps here are served by the relay") }
+/// The lanes' side of native apps in this mode: no native app runs on them, as `relay` carries the
+/// plain door's requests for one to its process. What a lane needs to serve Wasm apps is the outer
+/// host's.
+pub layer ProcHost: NativeHost needs { NativeHost } {
+    fn call(_library: str, _folder: str, _request: [u8]) -> Reply { no_reply(PLAIN_DOOR_ONLY) }
 
     fn start(_lane: u64, _ticket: u64, _library: str, _folder: str, _request: [u8]) -> Turn {
-        Turn.Done(no_reply("apps here are served by the relay"))
+        Turn.Done(no_reply(PLAIN_DOOR_ONLY))
     }
+
+    fn open_lane(lane: u64) -> bool { NativeHost.open_lane(lane) }
+    fn wait(lane: u64, block: bool) -> Vec<Ready> { NativeHost.wait(lane, block) }
+    fn wake(lane: u64) { NativeHost.wake(lane) }
+    fn many_descriptors() { NativeHost.many_descriptors() }
+    fn help() { NativeHost.help() }
+    fn shutdown() { NativeHost.shutdown() }
 }
+
+priv const PLAIN_DOOR_ONLY: str = "this app runs as a process of its own, served on the plain door under its name"

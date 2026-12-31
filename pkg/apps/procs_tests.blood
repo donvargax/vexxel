@@ -15,6 +15,12 @@ priv layer Making(named: str, built: std.sync.Shared<std.sync.Mutex<u64>>): Nati
     }
 }
 
+/// No app is run here.
+priv layer Idle: NativeHost {
+    fn call(_library: str, _folder: str, _request: [u8]) -> Reply { no_reply("no host") }
+    fn start(_lane: u64, _ticket: u64, _library: str, _folder: str, _request: [u8]) -> Turn { Turn.Done(no_reply("no host")) }
+}
+
 priv fn version(word: str) -> Vec<u8> {
     let files: Vec<packed.File> = [packed.File { path: "main.blood", text: "namespace app\n// $word\n" }]
     packed.module(files.view_of())
@@ -33,7 +39,7 @@ test "a data folder that changes how it serves builds what the new way lacks, at
         defer std.sync.Shared.release_mutex(move built)
         let limits: Limits = limits_of(no_limits_file(), "app")
         let library: str = "$INTERFACE.so"
-        provide { std.sys.MemFs, Gates, ProcHost, std.Log.Null } {
+        provide { std.sys.MemFs, Gates, Idle, std.Log.Null } {
             // In the server's process: two versions, two libraries.
             provide { Making(library.clone(), built) } {
                 provide { NativeRunner("/data") } {
@@ -43,22 +49,30 @@ test "a data folder that changes how it serves builds what the new way lacks, at
             }
             assert counted(built) == 2
             // As child processes: the library of the served version is not taken for its program.
-            provide { Making(PROGRAM, built) } {
+            provide { Making(program_name("a"), built) } {
                 provide { NativeRunner("/data") } {
                     assert build_served("/data")?.is_empty()
                     assert counted(built) == 3
-                    assert std.sys.Fs.read_text(program_of("two", PROGRAM))? == PROGRAM
+                    assert std.sys.Fs.read_text(program_of("two", program_name("a")))? == program_name("a")
                     // The earlier version has no program yet.
                     assert rollback("/data", "app")? is .Ok(_)
                     assert counted(built) == 4
-                    assert std.sys.Fs.read_text(program_of("one", PROGRAM))? == PROGRAM
+                    assert std.sys.Fs.read_text(program_of("one", program_name("a")))? == program_name("a")
+                }
+            }
+            // Another toolchain: what the last one built is not taken for this one's.
+            provide { Making(program_name("b"), built) } {
+                provide { NativeRunner("/data") } {
+                    assert build_served("/data")?.is_empty()
+                    assert counted(built) == 5
+                    assert std.sys.Fs.read_text(program_of("one", program_name("b")))? == program_name("b")
                 }
             }
             // And back: both libraries are as they were, and neither is built again.
             provide { Making(library.clone(), built) } {
                 provide { NativeRunner("/data") } {
                     assert build_served("/data")?.is_empty()
-                    assert counted(built) == 4
+                    assert counted(built) == 5
                     assert std.sys.Fs.read_text(program_of("one", library))? == library
                     assert std.sys.Fs.read_text(program_of("two", library))? == library
                 }
@@ -75,6 +89,13 @@ test "a child is sent the path without the app's name, and one request on its co
     let .Some((app, sent)) = forwarded_head(all.view_of(), end) else { assert false; return }
     assert app == "todo"
     assert std.text.from_utf8_lossy(sent.view_of()) == "POST /items?n=1 HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi"
+}
+
+test "the lanes are sent the path as it came, and one request on its connection" {
+    let request: str = "GET /page/a?b HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n"
+    let all: Vec<u8> = std.bytes.of_str(request)
+    let .Some(end) = head_end(all.view_of(), 0) else { assert false; return }
+    assert std.text.from_utf8_lossy(passed_head(all.view_of(), end).view_of()) == "GET /page/a?b HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
 }
 
 test "a program of its own is built from the app's files as they are" {

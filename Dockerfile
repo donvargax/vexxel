@@ -1,5 +1,5 @@
-# One image: the Vexxel server with the live way, the Blood compiler that makes state machines and what
-# it needs, Devour beside it (collector and read API), and the sample apps.
+# One image: the Vexxel server with the live way, the Blood compiler it works with, Devour beside it
+# (collector and read API), and the sample apps.
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS base
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libc6-dev libgcc-13-dev && \
     rm -rf /var/lib/apt/lists/*
@@ -14,33 +14,26 @@ FROM base AS llvm
 COPY --from=llvm-download /opt/llvm /opt/llvm
 ENV PATH=/opt/llvm/bin:$PATH
 
-# The compiler that builds the server and the apps: it makes state machines and has the live way's
-# commands. It is the `suspend` branch of github.com/donvargax/blood, published by its commit, and
-# workspace.blood pins the Blood version it forks. native/compiler.sh builds the same from source.
-FROM ghcr.io/donvargax/blood-suspend:2e5f21673289568ced8b2d16540c0132cd5ce9ca@sha256:d1cb9db402fc66b9fcaaa37ae43bc68882de4a2c16b792ca14e8e37780b5a6a2 AS suspend
+# The one compiler: it builds the server, checks and tries the live way's edits, and builds each
+# native app. An image with it under /opt/blood-suspend: `blood`, `share`, `std-store`, `src`,
+# `v1/pkgs/native` and its licenses. No published image is named here yet, so the build needs
+# `--build-arg LIVE_COMPILER=IMAGE`.
+ARG LIVE_COMPILER
+FROM ${LIVE_COMPILER} AS live-compiler
 
-# The fork, with what a build needs beside LLVM.
+# It, with what a build needs beside LLVM.
 FROM llvm AS toolchain
 RUN apt-get update && apt-get install -y --no-install-recommends curl git
-COPY --from=suspend /opt/blood-suspend /opt/blood-suspend
+COPY --from=live-compiler /opt/blood-suspend /opt/blood-live
 
-# What native apps need beside it: a few seconds, so any change to native/ may build it again.
+# What the server is given: the compiler with its packages patched for apps that run as processes.
 FROM toolchain AS compiler
-COPY native /src/native
-RUN COMPILER=/opt/blood-suspend sh /src/native/build.sh /opt/vexxel/compiler
-
-# What `--procs` needs: the stock toolchain and its release's source, patched. It builds each app
-# that runs as a child process of the server.
-FROM toolchain AS procs
 COPY native/procs.sh /src/native/
 COPY native/packages-procs /src/native/packages-procs
-RUN version=$(sed -n 's/^ *toolchain: *"\([^"]*\)".*/\1/p' workspace.blood) && mkdir /src/blood && \
-    curl -sSfL "https://github.com/anomalyco/blood/archive/refs/tags/v$version.tar.gz" | \
-        tar -xz -C /src/blood --strip-components=1 "blood-$version/std" "blood-$version/pkg" "blood-$version/package.blood" && \
-    STOCK=/opt/blood BLOOD_SRC=/src/blood sh /src/native/procs.sh /opt/vexxel/procs
+RUN COMPILER=/opt/blood-live sh /src/native/procs.sh /opt/vexxel/compiler
 
 FROM toolchain AS build
-ENV PATH=/opt/blood-suspend:$PATH
+ENV PATH=/opt/blood-live:$PATH
 WORKDIR /src
 COPY . .
 RUN mkdir /out && blood pkg fetch && \
@@ -58,9 +51,6 @@ RUN sh live/test.sh /tmp/live-test /opt/vexxel/compiler/blood && touch /out/live
 
 FROM llvm
 COPY --from=compiler /opt/vexxel /opt/vexxel
-COPY --from=procs /opt/vexxel/procs /opt/vexxel/procs
-COPY --from=suspend /opt/blood-suspend/LICENSE /opt/blood-suspend/LICENSE-suspend \
-    /opt/blood-suspend/THIRD-PARTY-NOTICES.md /opt/blood-suspend/UNICODE-LICENSE.txt /opt/vexxel/compiler/
 COPY --from=build /out/vexxeld /out/devour /usr/local/bin/
 COPY --from=build /out/hello.wasm /out/devour.LICENSE /src/LICENSE /usr/share/vexxel/
 COPY live/examples/greet /usr/share/vexxel/greet

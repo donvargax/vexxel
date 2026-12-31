@@ -7,6 +7,8 @@ namespace vexxeld
 pub struct Site {
     pub data: str,
     pub limits: apps.LimitsFile,
+    /// Native apps run as child processes (`--procs`): the lanes neither serve nor check them.
+    pub children: bool = false,
 }
 
 /// The reply to a deploy or a rollback; `apps.Switched` says what the fields are, and `Named` the

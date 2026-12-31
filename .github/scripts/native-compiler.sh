@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The compiler the image ships, built on this machine from source instead of taken from the fork's
-# image: the fork at the Dockerfile's commit, then native/build.sh. The action
-# .github/actions/native-compiler runs it.
+# The compiler for native apps run inside the server (`--native`), built on this machine from source:
+# the fork at the commit native/suspend.pin names, then native/build.sh. The image does not ship it;
+# its tests keep that way of running apps covered. The action .github/actions/native-compiler runs it.
 #
 #   native-compiler.sh key           prints a name for what the build is made from, for a cache
 #   native-compiler.sh build OUT     builds it into OUT, and its LLVM into OUT/llvm
@@ -12,8 +12,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 commit() {
   local found
-  found=$(sed -n 's|^FROM ghcr\.io/donvargax/blood-suspend:\([0-9a-f]\{40\}\)@.*|\1|p' Dockerfile)
-  [ -n "$found" ] || { echo "the Dockerfile names no commit of the fork" >&2; return 1; }
+  found=$(sed -n 's|^ghcr\.io/donvargax/blood-suspend:\([0-9a-f]\{40\}\)@.*|\1|p' native/suspend.pin)
+  [ -n "$found" ] || { echo "native/suspend.pin names no commit of the fork" >&2; return 1; }
   echo "$found"
 }
 case ${1:-} in

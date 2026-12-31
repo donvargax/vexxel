@@ -3,7 +3,7 @@
 # for when its published image is not used. About 9 GiB of memory at the peak and ten minutes, once.
 #
 # usage: sh native/compiler.sh OUT  -> OUT/{blood,share,std-store,src,v1}, what native/build.sh takes
-#   BLOOD_SRC  a checkout of github.com/donvargax/blood at the commit the Dockerfile names; not changed
+#   BLOOD_SRC  a checkout of github.com/donvargax/blood at the commit native/suspend.pin names; not changed
 #   STOCK      the stock toolchain folder that builds it (`blood` and `share`), v0.0.28
 # Needs clang and lld first on PATH: native/llvm.sh.
 set -eu
