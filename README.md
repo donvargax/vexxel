@@ -857,8 +857,9 @@ set others. Wasm apps and their hostnames are served as before.
 
 **What does not yet.**
 
-- **No hostname or HTTPS for a native app**, only `/APP/` on the plain door. A request at its
-  hostname answers 503. The control door is HTTPS as before.
+- **No hostname or HTTPS for a native app**, only `/APP/` on the plain door. A deploy or a rollback
+  lists no address for it and says so, and a request at its hostname answers 503. The control door
+  is HTTPS as before.
 - **No keep-alive** on the plain door, for any app: one request on each connection. A client that
   closes its sending side is dropped.
 - **`--limits` does nothing for a native app's requests**: no checks, `slots` or `fuel_per_sec`.

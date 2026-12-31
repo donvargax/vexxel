@@ -46,17 +46,28 @@ priv fn list(site: Site) -> http.Response needs { std.sys.Fs } fails { std.sys.I
 /// What a deploy or a rollback answers.
 pub enum Published { Done(Deployed), Refused(u16, Problem) }
 
-priv fn outcome(app: str, verb: str, result: Result<apps.Switched, apps.Refusal>) -> Published needs { Hostnames, std.Log } {
+priv fn outcome(site: Site, app: str, verb: str, result: Result<apps.Switched, apps.Refusal>) -> Published needs { Hostnames, std.Log, std.sys.Fs } {
     match result {
         .Ok(s) => {
             let fields: [std.log.Field; 1] = [std.log.Field.Str("deployment", s.id[0..12].clone())]
             std.Log.log(.Info, app, verb, fields)
             if !s.warning.is_empty() { std.Log.log(.Warn, app, s.warning, [std.log.Field.Str("offered", s.offered.clone())]) }
-            let at: Named = Hostnames.opened(app)
+            let at: Named = if runs_apart(site, app, s.id) { plain_door_only(app) } else { Hostnames.opened(app) }
             Published.Done(Deployed { app: app.clone(), id: s.id.clone(), previous: s.previous.clone(), changes: s.changes.clone(), copy: s.copy.clone(), warning: s.warning.clone(), offered: s.offered.clone(), addresses: at.addresses.clone(), no_address: at.none.clone() })
         },
         .Err(r) => Published.Refused(r.status, Problem { error: r.rule.clone(), message: r.message.clone() }),
     }
+}
+
+/// Whether the version `id` is a native app that is a process of its own, which no hostname
+/// reaches. One that cannot be looked at is taken to be.
+priv fn runs_apart(site: Site, app: str, id: str) -> bool needs { std.sys.Fs } {
+    if !site.children { return false }
+    try { apps.deployed_native(site.data, app, id)? } catch { std.sys.IoError { .. } => true }
+}
+
+priv fn plain_door_only(app: str) -> Named {
+    Named { addresses: [], none: "a native app is a process of its own: it is served at /$app/ on the plain door only" }
 }
 
 priv fn reply(p: Published) -> http.Response {
@@ -68,7 +79,7 @@ priv fn reply(p: Published) -> http.Response {
 
 /// One deploy of one app, for any route that makes one.
 pub fn publish(site: Site, app: str, module: [u8]) -> Published needs { std.sys.Random, Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
-    outcome(app, "deployed", apps.deploy(site.data, app, module, apps.limits_of(site.limits, app))?)
+    outcome(site, app, "deployed", apps.deploy(site.data, app, module, apps.limits_of(site.limits, app))?)
 }
 
 pub fn deploy(site: Site, app: str, module: [u8]) -> http.Response needs { std.sys.Random, Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
@@ -76,7 +87,7 @@ pub fn deploy(site: Site, app: str, module: [u8]) -> http.Response needs { std.s
 }
 
 pub fn rollback(site: Site, app: str) -> http.Response needs { std.sys.Random, Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
-    reply(outcome(app, "rolled back", apps.rollback(site.data, app)?))
+    reply(outcome(site, app, "rolled back", apps.rollback(site.data, app)?))
 }
 
 /// The type of a reply whose app named none: text a browser shows, or else bytes it saves.
