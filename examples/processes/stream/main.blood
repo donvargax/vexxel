@@ -1,0 +1,107 @@
+/// A plain-socket program that answers while a request is still arriving, which `http.serve` does
+/// not, as it reads the whole body first. One thread per connection.
+///
+/// `POST /echo` answers at once and writes a line for each piece of the body as it arrives.
+/// `GET /slow/N` writes a line, waits N seconds and writes another.
+namespace stream
+
+/// One piece of a chunked reply; its length is in hexadecimal.
+priv fn chunk(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let shift: u64 = 60
+    let begun: bool = false
+    while true {
+        let digit: u64 = (text.len() >> shift) & 15
+        if digit != 0 || begun || shift == 0 {
+            out.push_byte(std.enc.hex_digit_lower(digit))
+            begun = true
+        }
+        if shift == 0 { break }
+        shift -= 4
+    }
+    out.push_str("\r\n$text\r\n")
+    std.sys.Net.send(fd, out.view_of())?
+}
+
+priv fn number(text: str) -> u64 {
+    try { std.text.parse_u64(text)? } catch { _ => 0u64 }
+}
+
+priv fn answer(move fd: std.os.Fd) needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let got: std.bytes.Bytes = std.bytes.Bytes.new()
+        while !std.text.from_utf8_lossy(got.view_of()).contains("\r\n\r\n") {
+            if std.sys.Net.recv(fd, mut got)? == 0 { break }
+        }
+        let text: str = std.text.from_utf8_lossy(got.view_of())
+        let halves: Vec<str> = []
+        for part in text.split("\r\n\r\n") { halves.push(part.clone()) }
+        let head: str = halves[0].clone()
+        let words: Vec<str> = []
+        for part in head.split(" ") { words.push(part.clone()) }
+        let path: str = words[1].clone()
+        std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"))?
+        if path == "/echo" {
+            let want: u64 = 0
+            for line in head.lower().split("\r\n") {
+                if line.starts_with("content-length:") { want = number(line["content-length:".len()..line.len()].trim().clone()) }
+            }
+            let have: u64 = got.len() - head.len() - 4
+            if have > 0 { chunk(fd, "got $have of $want\n")? }
+            while have < want {
+                let more: std.bytes.Bytes = std.bytes.Bytes.new()
+                let n: u64 = std.sys.Net.recv(fd, mut more)?
+                if n == 0 { break }
+                have += n
+                chunk(fd, "got $have of $want\n")?
+            }
+        } else {
+            let seconds: u64 = if path.starts_with("/slow/") { number(path["/slow/".len()..path.len()].clone()) } else { 0 }
+            chunk(fd, "first\n")?
+            std.sys.Clock.sleep(std.time.seconds(seconds.to_i64()))
+            chunk(fd, "last\n")?
+        }
+        std.sys.Net.send(fd, std.bytes.of_str("0\r\n\r\n"))?
+    } catch {
+        std.sys.IoError { .. } => (),
+    }
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn reaped(move threads: Vec<std.sys.Thread<()>>) -> Vec<std.sys.Thread<()>> {
+    let running: Vec<std.sys.Thread<()>> = Vec.new_linear<std.sys.Thread<()>>()
+    for t in move threads {
+        if std.sys.Thread.is_finished(t) { std.sys.Thread.join(move t) } else { running.push_linear(move t) }
+    }
+    running
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        try {
+            let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move listener)
+            let threads: Vec<std.sys.Thread<()>> = Vec.new_linear<std.sys.Thread<()>>()
+            let serving: bool = true
+            while serving {
+                try {
+                    let fd: std.os.Fd = std.sys.Net.accept(listener)?
+                    threads = reaped(move threads)
+                    match std.sys.Thread.spawn(move fd, { move one => answer(move one) }) {
+                        .Ok(thread) => threads.push_linear(move thread),
+                        .Err(refused) => {
+                            let std.sys.Thread.SpawnError { arg, error: _ } = move refused
+                            std.sys.Net.close_quiet(move arg)
+                        },
+                    }
+                } catch {
+                    std.sys.IoError { .. } => { serving = false },
+                }
+            }
+            for t in move threads { std.sys.Thread.join(move t) }
+            0u8
+        } catch {
+            std.sys.IoError { .. } => 1u8,
+        }
+    }
+}

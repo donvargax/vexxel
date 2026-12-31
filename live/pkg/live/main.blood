@@ -80,7 +80,7 @@ pub fn main() -> u8 {
                 return 1
             },
         }
-        let native: bool = rest.contains("--native")
+        let native: bool = rest.contains("--native") || rest.contains("--procs")
         provide { LiveSource(fd, run.clone(), compiler.clone(), native, book) } { vexxeld.start(rest) }
     } } }
 }

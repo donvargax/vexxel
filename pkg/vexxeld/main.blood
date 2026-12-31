@@ -6,7 +6,7 @@
 /// `.github/scripts/fetch-devour.sh` in `DEVOUR_BIN`.
 namespace vexxeld
 
-priv const USAGE: str = "usage: vexxeld serve --data DIR [options]\n       vexxeld key --data DIR\n\n  --data DIR           where apps, their storage, the key and the certificate are kept\n  --public HOST:PORT   the apps' plain HTTP door, each under /APP/ (127.0.0.1:8080)\n  --https HOST:PORT    each app at the root of its own hostname, https://APP.localhost\n                       (--public's address, port 443); off serves no hostnames\n  --https-fallback PORT  tried when that port cannot be had, before any free one\n                       (8443)\n  --domain NAME        serve https://APP.NAME too\n  --certificate-days N  how long the hostnames' certificates are good for, from the\n                       day their authority is made (365)\n  --control HOST:PORT  deploys and the dashboard, HTTPS with the key (127.0.0.1:8081)\n  --host NAME          the name or address the made certificate is for (the --control\n                       address, or 127.0.0.1 when that is 0.0.0.0)\n  --tls-cert FILE      your certificate chain, PEM, in place of the made one\n  --tls-key FILE       its private key, PEM and not encrypted\n  --devour URL         send logs, traces and counters to the OTLP/HTTP collector there\n  --devour-api URL     where `devour web` answers, for the dashboard's numbers\n  --limits FILE        JSON with each app's limits and checks\n  --max-tries N        the most `try` requests taken at once, those waiting included;\n                       0 takes none (no limit when not given)\n  --native DIR         take native apps too, built with the compiler native/build.sh\n                       put in DIR; DIR and --data must be absolute\n\nkey writes a new shared key to DIR/key; the old one stops working at once. The key is\nnever printed: read it from that file.\n\nHOST is an IPv4 address. Port 0 takes a free one.\nExit codes: 0 done, 1 could not serve or write, 80 a bad command line.\n\nexample: vexxeld serve --data ./data --devour http://127.0.0.1:4318"
+priv const USAGE: str = "usage: vexxeld serve --data DIR [options]\n       vexxeld key --data DIR\n\n  --data DIR           where apps, their storage, the key and the certificate are kept\n  --public HOST:PORT   the apps' plain HTTP door, each under /APP/ (127.0.0.1:8080)\n  --https HOST:PORT    each app at the root of its own hostname, https://APP.localhost\n                       (--public's address, port 443); off serves no hostnames\n  --https-fallback PORT  tried when that port cannot be had, before any free one\n                       (8443)\n  --domain NAME        serve https://APP.NAME too\n  --certificate-days N  how long the hostnames' certificates are good for, from the\n                       day their authority is made (365)\n  --control HOST:PORT  deploys and the dashboard, HTTPS with the key (127.0.0.1:8081)\n  --host NAME          the name or address the made certificate is for (the --control\n                       address, or 127.0.0.1 when that is 0.0.0.0)\n  --tls-cert FILE      your certificate chain, PEM, in place of the made one\n  --tls-key FILE       its private key, PEM and not encrypted\n  --devour URL         send logs, traces and counters to the OTLP/HTTP collector there\n  --devour-api URL     where `devour web` answers, for the dashboard's numbers\n  --limits FILE        JSON with each app's limits and checks\n  --max-tries N        the most `try` requests taken at once, those waiting included;\n                       0 takes none (no limit when not given)\n  --native DIR         take native apps too, built with the compiler native/build.sh\n                       put in DIR; DIR and --data must be absolute\n  --procs DIR          run each native app as a child process of the server, built\n                       with the toolchain native/procs.sh put in DIR (absolute,\n                       as --data); no hostnames, checks or Wasm apps then\n\nkey writes a new shared key to DIR/key; the old one stops working at once. The key is\nnever printed: read it from that file.\n\nHOST is an IPv4 address. Port 0 takes a free one.\nExit codes: 0 done, 1 could not serve or write, 80 a bad command line.\n\nexample: vexxeld serve --data ./data --devour http://127.0.0.1:4318"
 
 @derive(Copy)
 pub struct Address { pub host: u32, pub port: u16 }
@@ -19,6 +19,9 @@ pub struct Options {
     pub devour_api: str,
     pub limits: str,
     pub native: str,
+    /// The toolchain that builds native apps as programs of their own; "" serves them in this
+    /// process.
+    pub procs: str = "",
     pub host: str,
     pub tls_cert: str,
     pub tls_key: str,
@@ -86,6 +89,7 @@ priv fn options(args: Vec<str>) -> Options fails { Bad } {
         devour_api: "",
         limits: "",
         native: "",
+        procs: "",
         host: "",
         tls_cert: "",
         tls_key: "",
@@ -111,6 +115,8 @@ priv fn options(args: Vec<str>) -> Options fails { Bad } {
             o.limits = value
         } else if flag == "--native" {
             o.native = value
+        } else if flag == "--procs" {
+            o.procs = value
         } else if flag == "--host" {
             o.host = value
         } else if flag == "--tls-cert" {
@@ -137,6 +143,10 @@ priv fn options(args: Vec<str>) -> Options fails { Bad } {
     }
     // Whoever reaches the apps by path reaches them by name.
     if !https_given { o.https_at.host = o.public_at.host }
+    if !o.procs.is_empty() {
+        if (https_given && o.https) || !o.domain.is_empty() { fail Bad { why: "--procs serves no hostnames: leave out --https and --domain, or give --https off" } }
+        o.https = false
+    }
     checked(move o)?
 }
 
@@ -144,6 +154,7 @@ priv fn options(args: Vec<str>) -> Options fails { Bad } {
 priv fn checked(move o: Options) -> Options fails { Bad } {
     if o.data.is_empty() { fail Bad { why: "--data is needed" } }
     if !o.native.is_empty() && !(o.native.starts_with("/") && o.data.starts_with("/")) { fail Bad { why: "--native needs DIR and --data as absolute paths" } }
+    if !o.procs.is_empty() && !(o.procs.starts_with("/") && o.data.starts_with("/")) { fail Bad { why: "--procs needs DIR and --data as absolute paths" } }
     if o.tls_cert.is_empty() != o.tls_key.is_empty() { fail Bad { why: "--tls-cert and --tls-key go together" } }
     if o.host.is_empty() { o.host = if o.control_at.host == 0 { dotted(http.LOOPBACK) } else { dotted(o.control_at.host) } }
     o
@@ -273,6 +284,24 @@ priv fn listen(o: Options, control_port: u64, stop: std.sync.WaitFlag) needs { h
     }
 }
 
+/// With `--procs`, the public door is `apps.relay` in place of the lanes. It runs on this task,
+/// which lasts as long as the server, as a child is killed when the thread that started it ends.
+priv fn run_relay(o: Options, site: Site, control_port: u64, stop: std.sync.WaitFlag) needs { apps.Gate, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+    // The kernel holds as many waiting connections as it is set to.
+    let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(o.public_at.host), o.public_at.port), std.sys.ListenOptions { backlog: std.i32.MAX })?
+    let port: u16 = try { std.sys.Net.local_port(listener)? } catch {
+        std.sys.IoError { .. } => 0u16,
+    }
+    std.sys.Stdio.eprintln("vexxeld: apps run as child processes: no hostnames, checks, per-app limits or Wasm apps")
+    std.sys.Stdio.eprintln("vexxeld: public http://${dotted(o.public_at.host)}:$port control https://${dotted(o.control_at.host)}:$control_port")
+    scope {
+        let stopper = fork { stop_on_signal(stop) }
+        defer std.tasks.Task.cancel(move stopper)
+        defer stop.notify_all()
+        apps.relay(site.data, move listener, stop)?
+    }
+}
+
 /// The public door with its lanes and the helpers that make apps' file syncs.
 priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.WaitFlag, https: HttpsDoor) needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Watch, Stats, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     for lane in 0u64..apps.LANES {
@@ -330,7 +359,7 @@ priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.Wai
     }
 }
 
-priv fn serve(o: Options, site: Site) needs { Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Runner, apps.Gate, apps.Meter, Watch, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+priv fn serve(o: Options, site: Site) needs { std.sys.Process, Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Runner, apps.Gate, apps.Meter, Watch, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     std.sys.Fs.make_dir_all("${site.data}/apps")?
     first_key(site.data)?
     // Before either door is open: no request is the first to read an app. One that cannot be read
@@ -353,13 +382,13 @@ priv fn serve(o: Options, site: Site) needs { Hostnames, apps.Descriptors, apps.
             while !ready.wait_timeout(100000000) {}
             let control_port: u64 = std.sync.Shared.with_mutex<u64, u64>(port, |mut p: u64| -> u64 { p })
             if control_port == 0 { fail std.sys.io(std.sys.IoKind.Invalid, "the control address") }
-            run_public(o, site, control_port, stop, https)?
+            if o.procs.is_empty() { run_public(o, site, control_port, stop, https)? } else { run_relay(o, site, control_port, stop)? }
         }
     }
 }
 
 /// The dashboard's numbers, from `--devour-api` when one is given.
-priv fn read_and_serve(o: Options, site: Site) needs { Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Runner, apps.Gate, apps.Meter, Watch, Stats, std.Log, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+priv fn read_and_serve(o: Options, site: Site) needs { std.sys.Process, Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Runner, apps.Gate, apps.Meter, Watch, Stats, std.Log, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     if o.devour_api.is_empty() {
         provide { NoReadings } { serve(o, site)? }
     } else {
@@ -369,6 +398,20 @@ priv fn read_and_serve(o: Options, site: Site) needs { Hostnames, apps.Descripto
 
 /// With `--native`, apps may be native too.
 priv fn run_apps(o: Options, site: Site) needs { Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Meter, apps.Gate, Watch, Stats, std.Log, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+    let env: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() { env.push("$key=$value") }
+    // `--procs` wins over `--native`, which the image always gives.
+    if !o.procs.is_empty() {
+        for file in ["blood", "repo/std", "stamp"] {
+            if !std.sys.Fs.exists("${o.procs}/$file")? { fail std.sys.io(std.sys.IoKind.Invalid, "${o.procs}/$file") }
+        }
+        provide { apps.ProcHost } {
+            provide { apps.ProcCompiler(o.procs.clone(), o.data.clone(), env) } {
+                provide { apps.NativeRunner(o.data.clone()) } { read_and_serve(o, site)? }
+            }
+        }
+        return
+    }
     if o.native.is_empty() {
         provide { apps.WasmRunner } { read_and_serve(o, site)? }
         return
@@ -376,8 +419,6 @@ priv fn run_apps(o: Options, site: Site) needs { Hostnames, apps.Descriptors, ap
     for file in ["blood", "repo/std/rt/vexxel.blood", "shim.so"] {
         if !std.sys.Fs.exists("${o.native}/$file")? { fail std.sys.io(std.sys.IoKind.Invalid, "${o.native}/$file") }
     }
-    let env: Vec<str> = []
-    for (key, value) in std.sys.Env.vars() { env.push("$key=$value") }
     if apps.NativeHost.open("${o.native}/shim.so") is .Some(_) { fail std.sys.io(std.sys.IoKind.Invalid, "${o.native}/shim.so") }
     provide { apps.PatchedCompiler(o.native.clone(), o.data.clone(), env) } {
         provide { apps.NativeRunner(o.data.clone()) } { read_and_serve(o, site)? }

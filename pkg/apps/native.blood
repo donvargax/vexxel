@@ -67,6 +67,9 @@ pub fn no_reply(fault: str) -> Reply { Reply { status: 0, head: "", body: [], fa
 pub shareable service NativeCompiler {
     /// Builds the module's source into a library at `library`; why not, when it could not.
     fn build(module: [u8], library: str) -> Option<str>
+    /// The end of the name of what `build` makes, after the version's id. What is made for another
+    /// way of serving, or another interface, has another name, and is built when it is wanted.
+    fn kind() -> str { "$INTERFACE.so" }
 }
 
 /// What came of a request handed to a lane: its answer, or its call suspended.
@@ -117,7 +120,7 @@ pub shareable service NativeHost {
 /// when any of them changes.
 priv const INTERFACE: u64 = 3
 
-priv fn library_of(data: str, app: str, id: str) -> str { "${app_dir(data, app)}/native/$id.$INTERFACE.so" }
+priv fn library_of(data: str, app: str, id: str, kind: str) -> str { "${app_dir(data, app)}/native/$id.$kind" }
 
 /// What the link warned of, one line each; no file when it warned of nothing.
 pub fn warnings_of(library: str) -> str { "$library.warning" }
@@ -128,7 +131,7 @@ pub layer NativeRunner(data: str): Runner needs { NativeCompiler, NativeHost, st
     fn check(app: str, module: [u8]) -> Option<str> {
         if !is_native(module) { return wasm_check(module) }
         if files_of(module) is .None { return .Some("the app's source is not packed as this server takes it") }
-        let library: str = library_of(data, app, hex(module))
+        let library: str = library_of(data, app, hex(module), NativeCompiler.kind())
         try {
             // A version is built once: the same source is the same library.
             if std.sys.Fs.exists(library)? { return .None }
@@ -139,7 +142,7 @@ pub layer NativeRunner(data: str): Runner needs { NativeCompiler, NativeHost, st
 
     fn warning(app: str, module: [u8]) -> str {
         if !is_native(module) { return "" }
-        let kept: str = warnings_of(library_of(data, app, hex(module)))
+        let kept: str = warnings_of(library_of(data, app, hex(module), NativeCompiler.kind()))
         try {
             if !std.sys.Fs.exists(kept)? { return "" }
             std.sys.Fs.read_text(kept)?.trim().replace("\n", " ")
@@ -172,11 +175,11 @@ pub layer NativeRunner(data: str): Runner needs { NativeCompiler, NativeHost, st
     fn claim(app: str, lane: u64) -> u64 { NativeHost.claim("${app_dir(data, app)}/files", lane) }
 
     fn begin(lane: u64, ticket: u64, id: str, request: [u8], bounds: Bounds) -> Turn {
-        NativeHost.start(lane, ticket, library_of(data, bounds.app, id), "${app_dir(data, bounds.app)}/files", request)
+        NativeHost.start(lane, ticket, library_of(data, bounds.app, id, NativeCompiler.kind()), "${app_dir(data, bounds.app)}/files", request)
     }
 
     fn answer(id: str, request: [u8], bounds: Bounds) -> Reply {
-        NativeHost.call(library_of(data, bounds.app, id), "${app_dir(data, bounds.app)}/files", request)
+        NativeHost.call(library_of(data, bounds.app, id, NativeCompiler.kind()), "${app_dir(data, bounds.app)}/files", request)
     }
 }
 
@@ -199,7 +202,7 @@ pub layer PatchedCompiler(toolchain: str, data: str, env: Vec<str>): NativeCompi
             let copied: std.sys.Output = std.sys.Process.run_status(copy)?
             if copied.status != .Code(0) { return .Some("the server could not build: ${copied.stderr}") }
             std.sys.write_text("$work/package.blood", std.sys.Fs.read_text("$toolchain/repo/package.blood")?)?
-            let program: str = match lay_out(work, files.clone())? { .Ok(at) => at, .Err(why) => return .Some(why) }
+            let program: str = match lay_out(work, files.clone(), true)? { .Ok(at) => at, .Err(why) => return .Some(why) }
             let own: Vec<str> = []
             for line in env { if !line.starts_with("BLOOD_") { own.push(line.clone()) } }
             own.push("BLOOD_CACHE_DIR=$data/native/cache")
@@ -299,8 +302,10 @@ pub fn member_patterns(workspace: str) -> Vec<str> {
 struct Program { dir: str, space: str, src: str }
 
 /// Writes the package, or the workspace, under `work`/app with what the server adds, and the
-/// build's workspace file; the program's folder under `work`, or why it cannot be built.
-priv fn lay_out(work: str, files: Vec<SourceFile>) -> Result<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+/// build's workspace file; the program's folder under `work`, or why it cannot be built. `hosted`
+/// is for a library the server loads: it gets the export the server enters, and a `main` that
+/// fails catches its failure. A program that runs on its own is left as it is.
+priv fn lay_out(work: str, files: Vec<SourceFile>, hosted: bool) -> Result<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let workspace: str = ""
     for f in files {
         if f.path == "workspace.blood" { workspace = f.text.clone() }
@@ -349,11 +354,11 @@ priv fn lay_out(work: str, files: Vec<SourceFile>) -> Result<str, str> needs { s
     for f in files {
         let text: str = f.text.clone()
         for m in manifests {
-            if m.path == f.path { text = if f.path == manifest_path { with_export_allowed(m.text) } else { m.text.clone() } }
+            if m.path == f.path { text = if hosted && f.path == manifest_path { with_export_allowed(m.text) } else { m.text.clone() } }
         }
         if f.path.starts_with(prefix) && in_namespace(text, space) && has_main(text) {
             returns = main_shape(text).returns
-            text = with_failure_caught(text)
+            if hosted { text = with_failure_caught(text) }
             marked = true
         }
         // The app's own workspace file is replaced by the build's.
@@ -378,7 +383,7 @@ priv fn lay_out(work: str, files: Vec<SourceFile>) -> Result<str, str> needs { s
     std.sys.write_text("$work/workspace.blood", "Workspace { members: [$members]$granted }\n")?
     let at: str = if dir.is_empty() { "app" } else { "app/$dir" }
     let export: str = export_of(space, returns)
-    std.sys.write_text("$work/$at/${programs[chosen].src}/vexxel.blood", export)?
+    if hosted { std.sys.write_text("$work/$at/${programs[chosen].src}/vexxel.blood", export)? }
     .Ok(at)
 }
 

@@ -36,6 +36,7 @@ The aim is one server where:
   inside its own process. A supported [native app](#native-apps) keeps its `main` and its handlers.
   A native `main` that fails shows at the first request, after the deploy succeeded.
 - Deploy by hash, and roll back.
+- Opt-in: each native app as a [process of its own](#apps-as-child-processes), with live editing.
 - [Live editing](live/README.md) with a private try, for native apps too.
 - In a native app, a call that traps or segfaults in the app's code answers 503, and the app starts
   again later while its neighbours keep answering. A fault elsewhere, such as on a thread the app
@@ -929,6 +930,112 @@ loading cache of `pkg.cache`, where a second request for a key waits for the fir
 wait does block its serving thread, the request that would signal never goes on, and neither is
 answered. A request that waits this way while it holds a lock or a permit, as above, keeps its app's
 other requests out, so none of them can signal it.
+
+### Apps as child processes
+
+**Opt in; the default is unchanged.** Started with `--procs DIR`, the server runs each
+[native app](#native-apps) as a process of its own instead of inside the server's process. The app
+is built as an ordinary program by the stock Blood that `workspace.blood` pins, so what runs is the
+program Blood would build, with one change: `pkg/http` listens on a free loopback port whatever
+address the app names. The server keeps the public address and passes each request's bytes to the
+app's process and back. Deploys, rollbacks, live editing and the control door are as they were. This
+is early work, and it is **not isolation**: a child runs as the server's user and can read and reach
+everything the server can.
+
+The image has the folder, `/opt/vexxel/procs`. The sample has a web app to change live (`web`) and
+a plain-socket program that streams (`stream`). After the [quick start](#quick-start), in the same
+shell, start a server with that folder on a data volume of its own: a live store holds one
+workspace, and the quick start's already holds `greet`.
+
+<!-- child-processes -->
+```sh
+docker rm -f vexxel
+docker run -d --name vexxel -p 127.0.0.1:$port:8080 -p 127.0.0.1:$control:8081 -v vexxel-procs-data:/data \
+    $image --procs /opt/vexxel/procs
+# This data is new: its own key and certificate, once both files are whole.
+until docker exec vexxel sh -c 'test -s /data/vexxel/key &&
+    grep -q "END CERTIFICATE" /data/vexxel/tls/ca.pem' 2>/dev/null; do
+    [ "$(docker inspect -f '{{.State.Running}}' vexxel)" = true ] || { docker logs vexxel; break; }
+    sleep 1
+done
+mkdir "$keep/procs"
+docker cp vexxel:/data/vexxel/key "$keep/procs/key"
+docker cp vexxel:/data/vexxel/tls/ca.pem "$keep/procs/ca.pem"
+{ printf 'Authorization: Bearer '; cat "$keep/procs/key"; } > "$keep/procs/header"
+live() { curl -sS --cacert "$keep/procs/ca.pem" -H @"$keep/procs/header" --data-binary "$2" "https://127.0.0.1:$control/control/more/$1"; echo; }
+curl -sS -o /dev/null --retry 60 --retry-delay 1 --retry-all-errors --cacert "$keep/procs/ca.pem" \
+    -H @"$keep/procs/header" https://127.0.0.1:$control/control/apps
+live import '{"app":"","file":"","label":"","dir":"/usr/share/vexxel/processes"}'
+live deploy '{"app":"web","file":"","label":"","dir":"","native":true}'
+live deploy '{"app":"stream","file":"","label":"","dir":"","native":true}'
+curl -i http://127.0.0.1:$port/web/ana     # hello, ana
+echo
+change='{"base":"","targets":["greeting"],"ops":[{"kind":"update","file":"greeting/lib.blood","label":"pub fn word","after":"","text":"pub fn word() -> str { \"howdy\" }\n"}]}'
+live try "$change"
+live publish "$change"
+curl -i http://127.0.0.1:$port/web/ana     # howdy, ana, from a new process
+echo
+curl -i http://127.0.0.1:$port/web/crash   # 503: the app's process ends
+curl -i http://127.0.0.1:$port/web/ana     # 200, from another new process
+echo
+curl -sSN http://127.0.0.1:$port/stream/slow/2   # "first" at once, "last" 2 s later
+docker top vexxel                          # the server and the apps' processes (*.proc)
+```
+
+The first deploys build from nothing and take from several seconds to a minute or so. `x-child-pid`
+in a reply names the process that answered, and `x-deployment` the version. One data folder can be
+served either way: start the server without `--procs`, or with it, and at start it builds what that
+way needs, keeping both builds.
+
+To stop, and then to remove what this stored:
+
+```sh
+docker rm -f vexxel
+docker volume rm vexxel-procs-data
+```
+
+**What a process does.**
+
+- It starts at the app's first request, and its `main` sets up then. It gets no arguments, and its
+  folder is `DATA/apps/APP/files`. Its standard output and standard error are the server's.
+- A new version gets a new process at its first request. The old one serves until the new one
+  listens, then ends once its requests have. A publish or a deploy that does not build leaves the
+  old version serving.
+- One that ends is started again at the next request. A request it had not begun to answer gets
+  503. A reply it had begun is cut short: the client has its status already, and can tell by the
+  missing bytes only when the reply gave a length or was chunked. There is no growing delay before
+  the next start, unlike an app in the server's process.
+- It is killed when the server ends, however the server ends. Processes it starts itself are not.
+
+**What works.** Live editing, try and publish; `vexxel deploy --native` and `vexxel rollback`;
+requests to one app overlap as they would without Vexxel; request and reply bytes are passed on as
+they arrive, so a program that streams its reply, or reads its upload as it comes, can. An app that
+serves with `http.serve` still reads a whole body first, and Blood's own limits apply to it: with its
+defaults, a 1 MiB body, a minute for a request to arrive and 30 s idle. An app's `ServerConfig` can
+set others.
+
+**What does not yet.**
+
+- **No hostnames or HTTPS for apps**, only `/APP/` on the plain door. `--procs` turns them off and
+  refuses `--domain` and `--https`. The control door is HTTPS as before.
+- **No keep-alive**: one request on each connection. A client that closes its sending side is
+  dropped.
+- **No Wasm apps**: they deploy, and answer 404.
+- **`--limits` does nothing for requests**: no checks, `slots` or `fuel_per_sec`. Deploy limits
+  (`max_native_source`, `max_deployments`) apply.
+- No figures or traces for apps on the dashboard or in telemetry, and no log lines in Devour.
+- An app that never listens keeps its requests waiting, and there is no launch or request timeout of
+  the server's.
+- An app must serve plain HTTP on one TCP socket. One that serves TLS itself does not work, and only
+  one of several listeners, or of several shards, is used.
+- The door is one thread. In an earlier experiment it used a whole core at a few thousand small
+  requests a second.
+- **Disk:** each app keeps its compiler's database, about 210 MB for the sample `web`, so that the
+  next change builds in a few seconds. Built programs of old versions are kept too.
+
+Outside the image, make the folder from a release of Blood and its source, and give its absolute
+path: `STOCK=$HOME/.blood/toolchains/vX.Y.Z BLOOD_SRC=/path/to/blood sh native/procs.sh "$PWD/../vexxel-procs"`.
+It needs `clang`, `setpriv` and, for live editing, the [live way](live/README.md)'s server.
 
 ### Telemetry
 
