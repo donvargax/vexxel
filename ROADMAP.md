@@ -4,18 +4,7 @@ What may come later, for native Blood apps and the server. Nothing here is built
 is built, and its limits, are in the [README](README.md#what-works-today).
 
 - **First after release: test the other waits for another request's signal** (sending to a full channel, barriers, `wait_any`, `pkg.cache`'s loading). One that blocks its thread can hang a worker route. Channels' `recv`, latches and flags pause.
-- **CPU and memory requests per app, next.** Kubernetes-style: a CPU request as a floor and a
-  scheduling weight, no CPU ceiling, and a memory request equal to its limit. How to do this inside
-  one server is open. Known so far:
-  - A watchdog raising the compiler's loop-check flag would measure elapsed time, waits included,
-    can end a call but not pause it, and misses some runtime paths and C code such as SQLite.
-  - Stopping a call can leave a lock held. In a test rig with one worker, two calls to the app and
-    four to its neighbour were still unanswered after 60 s. Not stopping it during initialization
-    does not free waiters already there.
-  - Counting memory per app means intercepting allocations for the app's lifetime, including
-    resizing, mappings and `aligned_alloc`, which the rig's hooks missed.
-
-  Once we can measure CPU and memory use per app, chart both over time on each app’s dashboard.
+- **CPU and memory requests per app, next.** [Design in progress](docs/designs/app-limits.md).
 - **After release: take the worker handler where the pool runs.** A helper that provides only
   `http.WorkerLane.FromPool` has to hold `http.WorkerHandler`, which Blood does not ask of it.
   `WorkerPool.run` already does. Whether the server can take the handler there is not proven.
