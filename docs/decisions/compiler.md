@@ -21,7 +21,8 @@ Which compiler builds an app depends on how it gets to the server:
 - A Wasm app sent with `vexxel deploy` is built on the sender's machine, with the `blood` found
   there.
 
-The [Dockerfile](../../Dockerfile) takes the compiler from the image `LIVE_COMPILER` names.
+The [Dockerfile](../../Dockerfile) names it in `LIVE_COMPILER`: the published image of the fork's
+`live-edit` branch, by commit and digest.
 
 Apps run inside the server's process (`--native`, not in the image) need the fork that makes state
 machines, named in [native/suspend.pin](../../native/suspend.pin). CI builds it for that way's tests.

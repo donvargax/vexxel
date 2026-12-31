@@ -20,9 +20,10 @@ Commit `package.lock` and push. A compiler you do not have yet is installed with
 To move a pin yourself, edit it and do the same. A new compiler can change what `blood lint` and
 the generator say: read CI's output, and run `mise run generate` when the scenario tests are stale.
 
-The image has one compiler: it builds the server, checks live edits and builds each native app. The
-`Dockerfile` takes it from the image `LIVE_COMPILER` names, so it has to be a fork of the version
-`workspace.blood` pins. `native/procs.sh` patches its packages, and stops when
+The image has one compiler: it builds the server, checks live edits and builds each native app. It is
+the published image of the fork's `live-edit` branch that the `Dockerfile` names in `LIVE_COMPILER`,
+by commit and digest, and it has to be a fork of the version `workspace.blood` pins. To move it,
+change that line and nothing else: the image holds the compiler ready-built. `native/procs.sh` patches its packages, and stops when
 `native/packages-procs/listen.patch` does not fit. Look that every way `pkg/http` opens a listener
 is still patched. Each program's name holds the toolchain's stamp, so a server with another builds
 its apps again at start. Raise the number in `program_name` (`pkg/apps/procs.blood`) when what the

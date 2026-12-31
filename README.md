@@ -190,14 +190,14 @@ From a checkout of this repository:
 
 <!-- from-source -->
 ```sh
-docker build ${LIVE_COMPILER:+--build-arg LIVE_COMPILER="$LIVE_COMPILER"} -t vexxel:local .
+docker build -t vexxel:local .
 export VEXXEL_IMAGE=vexxel:local
 ```
 
-The build takes the compiler from an image that holds it under `/opt/blood-suspend`. No published
-one is named in the [Dockerfile](Dockerfile) yet: set `LIVE_COMPILER` to yours first. Then run the
-quick start above; it uses your image. The build runs the live way's scenarios and fails when one
-does.
+Then run the quick start above; it uses your image. The build takes the compiler, ready-built, from
+the image that `LIVE_COMPILER` names in the [Dockerfile](Dockerfile), and runs the live way's
+scenarios, failing when one does. `--build-arg LIVE_COMPILER=IMAGE` takes another image that holds a
+compiler under `/opt/blood-suspend`.
 
 ### The data folder
 
@@ -874,9 +874,9 @@ set others. Wasm apps and their hostnames are served as before.
 - **Disk:** each app keeps its compiler's database, about 210 MB for the sample `web`, so that the
   next change builds in a few seconds. Built programs of old versions are kept too.
 
-Outside the image, make the folder from the compiler's, and give its absolute path:
-`COMPILER=/path/to/compiler sh native/procs.sh "$PWD/../vexxel-procs"`, where the compiler's folder
-holds what the image's `/opt/blood-suspend` does. The server needs `clang` and `setpriv`.
+Outside the image, make the folder from the compiler's, which the image `LIVE_COMPILER` names in the
+[Dockerfile](Dockerfile) holds under `/opt/blood-suspend`, and give its absolute path. The server
+needs `clang` and `setpriv`, and [the live way](live/README.md#build) shows the whole build.
 
 #### From a server that ran native apps inside it
 

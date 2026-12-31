@@ -5,26 +5,33 @@ inside the server. A person or an agent changes one definition at a time, a comp
 in the server checks the whole program, and what is published is built and deployed by hash, with
 the same limits, record, telemetry, sign-in and rollback as a push.
 
-It needs the [native compiler](../README.md#native-apps), whose store-editing commands stock Blood does not have. The container image comes with it and runs the live way: see the
-[quick start](../README.md#change-an-app-the-live-way). Everything for it is in this folder, plus one hook in the
+It needs [the compiler](../docs/decisions/compiler.md) the server is built with, a fork whose
+store-editing commands stock Blood does not have. The container image comes with it and runs the live
+way: see the [quick start](../README.md#change-an-app-the-live-way). Everything for it is in this folder, plus one hook in the
 server (`pkg/vexxeld/source.blood` and `POST /control/more/{op}`), which does nothing without it.
 Built from source, `blood build vexxeld.main` with that compiler makes the server without it; the server
 with the live way is built from here.
 
 ## Build
 
-The image does all of this itself (see the [Dockerfile](../Dockerfile)). By hand:
+The image does all of this itself (see the [Dockerfile](../Dockerfile)). By hand, on x86-64 Linux,
+from the checkout, with Docker to copy the compiler out of its image:
 
 ```sh
-# The compiler, once, as for native apps. See the top of each script for what it needs.
+# LLVM, once: a 2 GB download. See the top of each script for what it needs.
 sh native/llvm.sh ~/live-llvm && export PATH=~/live-llvm/bin:$PATH
-BLOOD_SRC=../blood-fork STOCK=~/.blood/toolchains/v0.0.28 sh native/compiler.sh ~/blood-suspend
-COMPILER=~/blood-suspend sh native/build.sh ~/live-compiler
+# The compiler, from the image the Dockerfile names.
+image=$(sed -n 's/^ARG LIVE_COMPILER=//p' Dockerfile)
+docker create --name live-compiler "$image" true && docker cp live-compiler:/opt/blood-suspend ~/blood-live
+docker rm live-compiler
+# What the server is given: the compiler with its packages patched for apps that run as processes.
+COMPILER=~/blood-live sh native/procs.sh ~/live-compiler
 # The server with the live way, built by the same compiler. DIR is any scratch folder.
-PATH=~/live-compiler:$PATH sh live/workspace.sh DIR build live.main --release -o ../vexxeld-live
-# Serve: vexxeld's own options, and the compiler.
+PATH=~/blood-live:$PATH sh live/workspace.sh DIR pkg fetch
+PATH=~/blood-live:$PATH sh live/workspace.sh DIR build live.main --release -o ../vexxeld-live
+# Serve: vexxeld's own options, and the compiler, both ways it is used.
 data=${TMPDIR:-/tmp}/vexxel-server   # outside the checkout: it holds the key
-DIR/vexxeld-live serve --data "$data" --compiler ~/live-compiler/blood
+DIR/vexxeld-live serve --data "$data" --compiler ~/live-compiler/blood --procs ~/live-compiler
 ```
 
 The server also needs what a Wasm build needs: `clang` and `wasm-ld`.

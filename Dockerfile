@@ -2,7 +2,7 @@
 # (collector and read API), and the sample apps.
 # The image that holds the compiler; see `live-compiler` below. A `FROM` sees only what is declared
 # before the first one.
-ARG LIVE_COMPILER
+ARG LIVE_COMPILER=ghcr.io/donvargax/blood-live-edit:302c7e76fb27a9a3367e65b987b285d8b8bc8104@sha256:3e757e09d2d82b83a3effa37f111e49ee126302dd3aa765294b781c99fe2b89f
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS base
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libc6-dev libgcc-13-dev && \
     rm -rf /var/lib/apt/lists/*
@@ -19,8 +19,9 @@ ENV PATH=/opt/llvm/bin:$PATH
 
 # The one compiler: it builds the server, checks and tries the live way's edits, and builds each
 # native app. An image with it under /opt/blood-suspend: `blood`, `share`, `std-store`, `src`,
-# `v1/pkgs/native` and its licenses. No published image is named here yet, so the build needs
-# `--build-arg LIVE_COMPILER=IMAGE`.
+# `v1/pkgs/native` and its licenses. It is the `live-edit` branch of github.com/donvargax/blood,
+# published by its commit, and workspace.blood pins the Blood version it forks. LIVE_COMPILER above
+# names it; `--build-arg LIVE_COMPILER=IMAGE` takes another with the same layout.
 FROM ${LIVE_COMPILER} AS live-compiler
 
 # It, with what a build needs beside LLVM.
