@@ -18,20 +18,21 @@ The image does all of this itself (see the [Dockerfile](../Dockerfile)). By hand
 from the checkout, with Docker to copy the compiler out of its image:
 
 ```sh
-# LLVM, once: a 2 GB download. See the top of each script for what it needs.
-sh native/llvm.sh ~/live-llvm && export PATH=~/live-llvm/bin:$PATH
-# The compiler, from the image the Dockerfile names.
+# A new folder, outside the checkout, for all that follows.
+work=$(mktemp -d)
+# LLVM: a 2 GB download. See the top of each script for what it needs.
+sh native/llvm.sh "$work/llvm" && export PATH="$work/llvm/bin:$PATH"
+# The compiler, from the image the Dockerfile names, by way of a container that never starts.
 image=$(sed -n 's/^ARG LIVE_COMPILER=//p' Dockerfile)
-docker create --name live-compiler "$image" true && docker cp live-compiler:/opt/blood-suspend ~/blood-live
-docker rm live-compiler
+id=$(docker create "$image" true) && { docker cp "$id":/opt/blood-suspend "$work/compiler"; docker rm "$id"; }
 # What the server is given: the compiler with its packages patched for apps that run as processes.
-COMPILER=~/blood-live sh native/procs.sh ~/live-compiler
-# The server with the live way, built by the same compiler. DIR is any scratch folder.
-PATH=~/blood-live:$PATH sh live/workspace.sh DIR pkg fetch
-PATH=~/blood-live:$PATH sh live/workspace.sh DIR build live.main --release -o ../vexxeld-live
-# Serve: vexxeld's own options, and the compiler, both ways it is used.
-data=${TMPDIR:-/tmp}/vexxel-server   # outside the checkout: it holds the key
-DIR/vexxeld-live serve --data "$data" --compiler ~/live-compiler/blood --procs ~/live-compiler
+COMPILER="$work/compiler" sh native/procs.sh "$work/procs"
+# The server with the live way, built by the same compiler.
+PATH="$work/compiler:$PATH" sh live/workspace.sh "$work/server" pkg fetch
+PATH="$work/compiler:$PATH" sh live/workspace.sh "$work/server" build live.main --release -o ../vexxeld-live
+# Serve: vexxeld's own options, and the compiler, both ways it is used. The data folder holds the key.
+echo "data folder: $work/data"
+"$work/server/vexxeld-live" serve --data "$work/data" --compiler "$work/procs/blood" --procs "$work/procs"
 ```
 
 The server also needs what a Wasm build needs: `clang` and `wasm-ld`.
@@ -47,7 +48,7 @@ Every act is `POST /control/more/{op}` on the control door, over HTTPS with the 
 From the repository's folder, with a server started as above:
 
 ```sh
-data=${TMPDIR:-/tmp}/vexxel-server
+data=/the/data/folder   # the one the server printed above
 { printf 'Authorization: Bearer '; cat "$data/key"; } > "$data/header"
 live() { curl --cacert "$data/tls/ca.pem" -H @"$data/header" --data-binary "$2" "https://127.0.0.1:8081/control/more/$1"; }
 live import '{"app":"","file":"","label":"","dir":"'"$PWD"'/live/examples/greet"}'
