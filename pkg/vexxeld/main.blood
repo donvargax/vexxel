@@ -210,7 +210,7 @@ priv fn tell(ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>
 
 /// The control door's loop. Its requests are answered on this task, one at a time, except what
 /// a worker lane around it takes.
-priv fn serve_control(move server: http.BoundServer, move secured: tls.TlsServer, watched: http.ServerHandle, stop: std.sync.WaitFlag) needs { http.Exchange, http.WorkerLane, http.SseHub, http.Ticker, http.PipeLane, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, http.RouteConflict } {
+priv fn serve_control(move server: http.BoundServer, move secured: tls.Server, watched: http.ServerHandle, stop: std.sync.WaitFlag) needs { tls.Tls, http.Exchange, http.WorkerLane, http.SseHub, http.Ticker, http.PipeLane, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, http.RouteConflict } {
     scope {
         let shut = fork { shut_on(stop, watched) }
         defer std.tasks.Task.cancel(move shut)
@@ -223,20 +223,20 @@ priv fn serve_control(move server: http.BoundServer, move secured: tls.TlsServer
 /// them gets a worker for each. More tries than that wait, however many unless `--max-tries` is
 /// given: the pool has no value for "none" (0 refuses every request), so it is given the largest
 /// there is.
-priv fn run_control(o: Options, site: Site, ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>>, stop: std.sync.WaitFlag) needs { Hostnames, Source, apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+priv fn run_control(o: Options, site: Site, ready: std.sync.WaitFlag, port: std.sync.Shared<std.sync.Mutex<u64>>, stop: std.sync.WaitFlag) needs { tls.Tls, Hostnames, Source, apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     try {
         let tries: u64 = Source.tries_at_once()
         // Made before the door is bound; with no tries to take it is never run.
         let pool = http.WorkerPool.new(http.WorkerConfig { workers: std.num.max<u64>(tries, 1), offload: http.OffloadOptions { max_in_flight: o.max_tries ?? std.u64.MAX }, max_response_bytes: std.u32.MAX.to_u64() })?
         defer pool.release()
         let files: CertFiles = CertFiles { cert: o.tls_cert.clone(), key: o.tls_key.clone(), host: o.host.clone() }
-        let secured: tls.TlsServer = control_tls(site.data, files)?
+        let secured: tls.Server = control_tls(site.data, files)?
         let (server, door) = try { http.BoundServer.bind(http.ServerConfig {
             addr: o.control_at.host, port: o.control_at.port,
             config: door_config(),
         })? } catch {
             e => {
-                secured.close()
+                tls.Tls.close_server(move secured)
                 fail e
             },
         }
@@ -303,7 +303,7 @@ priv fn run_relay(o: Options, site: Site, control_port: u64, stop: std.sync.Wait
 }
 
 /// The public door with its lanes and the helpers that make apps' file syncs.
-priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.WaitFlag, https: HttpsDoor) needs { apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Watch, Stats, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.WaitFlag, https: HttpsDoor) needs { tls.Tls, apps.Runner, apps.Gate, apps.Meter, apps.NativeHost, Watch, Stats, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     for lane in 0u64..apps.LANES {
         if !apps.NativeHost.open_lane(lane) { fail std.sys.io(std.sys.IoKind.Invalid, "a serving thread") }
     }
@@ -359,7 +359,7 @@ priv fn run_public(o: Options, site: Site, control_port: u64, stop: std.sync.Wai
     }
 }
 
-priv fn serve(o: Options, site: Site) needs { std.sys.Process, Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Runner, apps.Gate, apps.Meter, Watch, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+priv fn serve(o: Options, site: Site) needs { tls.Tls, std.sys.Process, Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Runner, apps.Gate, apps.Meter, Watch, Stats, Readings, std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     std.sys.Fs.make_dir_all("${site.data}/apps")?
     first_key(site.data)?
     // Before either door is open: no request is the first to read an app. One that cannot be read
@@ -388,7 +388,7 @@ priv fn serve(o: Options, site: Site) needs { std.sys.Process, Hostnames, apps.D
 }
 
 /// The dashboard's numbers, from `--devour-api` when one is given.
-priv fn read_and_serve(o: Options, site: Site) needs { std.sys.Process, Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Runner, apps.Gate, apps.Meter, Watch, Stats, std.Log, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+priv fn read_and_serve(o: Options, site: Site) needs { tls.Tls, std.sys.Process, Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Runner, apps.Gate, apps.Meter, Watch, Stats, std.Log, http.Client, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     if o.devour_api.is_empty() {
         provide { NoReadings } { serve(o, site)? }
     } else {
@@ -397,7 +397,7 @@ priv fn read_and_serve(o: Options, site: Site) needs { std.sys.Process, Hostname
 }
 
 /// With `--native`, apps may be native too.
-priv fn run_apps(o: Options, site: Site) needs { Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Meter, apps.Gate, Watch, Stats, std.Log, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+priv fn run_apps(o: Options, site: Site) needs { tls.Tls, Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Meter, apps.Gate, Watch, Stats, std.Log, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     let env: Vec<str> = []
     for (key, value) in std.sys.Env.vars() { env.push("$key=$value") }
     // `--procs` wins over `--native`, which the image always gives.
@@ -426,7 +426,7 @@ priv fn run_apps(o: Options, site: Site) needs { Hostnames, apps.Descriptors, ap
 }
 
 /// With a collector, `std.Log` goes into a ring that a forked task sends to it every 200 ms.
-priv fn observe(o: Options, site: Site) needs { Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Meter, apps.Gate, Watch, Stats, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
+priv fn observe(o: Options, site: Site) needs { tls.Tls, Hostnames, apps.Descriptors, apps.NativeHost, Source, apps.Meter, apps.Gate, Watch, Stats, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict } {
     if o.devour.is_empty() {
         provide { std.Log.Null } {
             run_apps(o, site)?
@@ -476,7 +476,7 @@ priv fn replace_key(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Random, std.s
     }
 }
 
-pub fn start(args: Vec<str>) -> u8 needs { Hostnames, apps.Descriptors, apps.NativeHost, Source, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } {
+pub fn start(args: Vec<str>) -> u8 needs { tls.Tls, Hostnames, apps.Descriptors, apps.NativeHost, Source, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Signals } {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         std.sys.Stdio.eprintln(USAGE)
         return 0
@@ -513,19 +513,4 @@ pub fn start(args: Vec<str>) -> u8 needs { Hostnames, apps.Descriptors, apps.Nat
             1
         },
     }
-}
-
-pub fn main() -> u8 {
-    let args: Vec<str> = provide { std.sys.Host } { std.os.args() }
-    // The one outgoing call is telemetry, to the collector the operator named: plain HTTP to a
-    // private address is what Devour on the same machine or network speaks.
-    provide { std.Unsafe } { provide {
-        std.sys.Host,
-        std.tasks.Tasks = std.tasks.PoolTasks,
-        http.DnsLookup,
-        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
-        NoSource,
-        NoHostnames,
-        apps.Native,
-    } { provide { apps.LoadedHost, apps.LinuxDescriptors } { start(args) } } }
 }

@@ -117,8 +117,9 @@ pub shareable service NativeHost {
 
 /// What the server and a library agree on: the exports, the record of a request and the shim. The
 /// number is in a library's name, so one built for another is not loaded, but built again. Raise it
-/// when any of them changes.
-priv const INTERFACE: u64 = 3
+/// when any of them changes, and when a fix to the patched runtime has to reach apps already built,
+/// which each have the runtime inside.
+priv const INTERFACE: u64 = 6
 
 priv fn library_of(data: str, app: str, id: str, kind: str) -> str { "${app_dir(data, app)}/native/$id.$kind" }
 
@@ -127,7 +128,7 @@ pub fn warnings_of(library: str) -> str { "$library.warning" }
 
 /// Runs Wasm modules as `WasmRunner` does, and native ones through `NativeCompiler` and
 /// `NativeHost`. `data` is the server's data folder.
-pub layer NativeRunner(data: str): Runner needs { NativeCompiler, NativeHost, std.sys.Fs, std.sys.Clock, std.Log } {
+pub layer NativeRunner(data: str): Runner needs { NativeCompiler, NativeHost, std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log } {
     fn check(app: str, module: [u8]) -> Option<str> {
         if !is_native(module) { return wasm_check(module) }
         if files_of(module) is .None { return .Some("the app's source is not packed as this server takes it") }
@@ -196,6 +197,7 @@ pub layer PatchedCompiler(toolchain: str, data: str, env: Vec<str>): NativeCompi
             clear(work)
             defer clear(work)
             std.sys.Fs.make_dir_all("$work/app")?
+            if seed_cache(toolchain, "$data/native/cache", work)? is .Some(why) { return .Some(why) }
             // Copies, not links: the compiler takes no linked package.
             let copy: std.sys.Command = std.sys.command("cp")
             for arg in ["-R", "$toolchain/repo/std", "$toolchain/repo/pkg", "$work"] { copy.args.push(arg.clone()) }
@@ -234,6 +236,23 @@ pub layer PatchedCompiler(toolchain: str, data: str, env: Vec<str>): NativeCompi
     }
 }
 
+/// Gives the apps' Blood cache at `cache` each AWS-LC archive `toolchain` ships that it lacks, so
+/// that an app that links one builds with no network: a cache new or from an earlier version. Each is
+/// copied under `work` first and moved into place whole.
+priv fn seed_cache(toolchain: str, cache: str, work: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let into: str = "$cache/v1/pkgs/native"
+    std.sys.Fs.make_dir_all(into)?
+    for entry in std.sys.Fs.list("$toolchain/v1/pkgs/native")? {
+        if std.sys.Fs.exists("$into/${entry.name}")? { continue }
+        let copy: std.sys.Command = std.sys.command("cp")
+        for arg in ["-R", "$toolchain/v1/pkgs/native/${entry.name}", "$work/seed"] { copy.args.push(arg.clone()) }
+        let copied: std.sys.Output = std.sys.Process.run_status(copy)?
+        if copied.status != .Code(0) { return .Some("the server could not build: ${copied.stderr}") }
+        std.sys.Fs.rename("$work/seed", "$into/${entry.name}")?
+    }
+    .None
+}
+
 /// What to tell the deployer of the waits in the library just built (`waits.blood`). The compiler is
 /// asked for the program's LLVM text only when the library has a function value that can suspend.
 priv fn waits_of(toolchain: str, work: str, program: str, env: Vec<str>, library: str, files: Vec<SourceFile>) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
@@ -244,7 +263,7 @@ priv fn waits_of(toolchain: str, work: str, program: str, env: Vec<str>, library
     }
     if !has_waiting_value(std.sys.Fs.read(library)?, packages) { return [] }
     let command: std.sys.Command = std.sys.command("$toolchain/blood")
-    for arg in ["--db", "$work/db", "build", program.clone(), "--emit", "ir", "--release", "--symbols", "-o", "$work/ir"] { command.args.push(arg.clone()) }
+    for arg in ["--db", "$work/db", "build", program.clone(), "--emit", "ir", "--release", "-o", "$work/ir"] { command.args.push(arg.clone()) }
     command.cwd = work.clone()
     command.env = .Some(env.clone())
     let out: std.sys.Output = std.sys.Process.run_status(command)?
@@ -387,17 +406,21 @@ priv fn lay_out(work: str, files: Vec<SourceFile>, hosted: bool) -> Result<str, 
     .Ok(at)
 }
 
+/// Dependencies on `.Blood` packages by name alone: those are the ones shipped here.
+priv fn shipped_here(manifest: str) -> str { manifest.replace("source: .Blood, ", "").replace(", source: .Blood", "") }
+
 /// A standalone package file as a member's: the file without its grants, its `toolchain` line and
-/// its `source: .Blood`s, and what its `grants` list holds.
+/// its `source: .Blood`s, and what its `grants` list holds. A grant keeps its source, which Blood
+/// asks of each one.
 priv fn without_root_fields(manifest: str) -> (str, str) {
     let lines: Vec<str> = []
     for line in manifest.split("\n") {
         if !line.trim().starts_with("toolchain:") { lines.push(line.clone()) }
     }
-    let kept: str = std.text.join(lines, "\n").replace("source: .Blood, ", "").replace(", source: .Blood", "")
+    let kept: str = std.text.join(lines, "\n")
     let (from, to) = field_span(kept, "grants:")
-    if from == to { return (kept, "") }
-    let rest: str = "${kept[0..from]}${kept[to..kept.len()]}"
+    if from == to { return (shipped_here(kept), "") }
+    let rest: str = shipped_here("${kept[0..from]}${kept[to..kept.len()]}")
     let field: str = kept[from..to].clone()
     let open: u64 = std.bytes.find_byte(std.bytes.of_str(field).view_of(), 0, field.len(), '[')
     (rest, field[open + 1..field.len() - 1].trim().clone())

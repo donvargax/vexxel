@@ -370,8 +370,13 @@ This is an internal build, and much of what the platform is meant to be is not t
 - **One key for everyone.** No accounts, roles or keys per person or agent, so nothing says who did
   what, and replacing the key cuts everyone off. Whoever holds it controls the server.
 - **No limit on guesses** at the key (it is 32 random bytes).
-- **The TLS is Blood's own, pre-alpha and unaudited**, and anyone who reaches the control port
-  talks to it before the key is checked. Blood itself is pre-alpha.
+- **The TLS is unaudited.** The server's HTTPS doors and `vexxel` use AWS-LC through Blood's
+  `tls.awslc`, and nobody has audited those bindings or Blood's TLS package around them: Blood's
+  documentation says not to use its TLS in production. Anyone who reaches the control port talks to
+  it before the key is checked. Blood itself is pre-alpha.
+- **No new traffic keys on a long connection.** `tls.awslc` leaves renewing them to the program, and
+  neither Blood's HTTP library nor Vexxel does. A connection that carries millions of TLS records
+  keeps its first keys.
 - **A self-made certificate protects only a client that checks it** (by `ca.pem` or the
   fingerprint): one that does not can be fooled by someone who alters the traffic.
 - **No certificate renewal**, and no Let's Encrypt yet. A made certificate lasts a year. To renew the
@@ -416,6 +421,9 @@ blood pkg fetch
 blood build vexxeld.main -o vexxeld
 blood build vexxel.main -o vexxel
 ```
+
+Both link AWS-LC, so the build needs `clang`, and `blood pkg fetch` downloads a pinned, checksummed
+archive of it once.
 
 Start a server with a data folder outside the repository, and leave it running:
 
@@ -476,8 +484,8 @@ above, where `hello` answers `hi` again and `$second` still holds the other vers
 ## Set up
 
 You need [mise](https://mise.jdx.dev) and [Blood](https://github.com/anomalyco/blood);
-`workspace.blood` pins the compiler. Building apps to Wasm also needs LLVM's `wasm-ld` (the
-`lld` package). Then:
+`workspace.blood` pins the compiler. Building the server and the command needs `clang`, for
+AWS-LC's C shim, and building apps to Wasm also needs LLVM's `wasm-ld` (the `lld` package). Then:
 
 ```sh
 mise trust && mise install
@@ -785,15 +793,16 @@ new code ([how](live/README.md#native-apps)).
 Outside the image, make the compiler's folder once, then start the server with it. The compiler is
 [the fork](https://github.com/donvargax/blood) at the commit that the [Dockerfile](Dockerfile) names.
 Building it takes about 9 GiB of memory and ten minutes, and needs a checkout of the fork at that commit
-and Blood v0.0.25's toolchain. With Docker, `/opt/blood-suspend` of the fork's image is the same
+and Blood v0.0.27's toolchain. With Docker, `/opt/blood-suspend` of the fork's image is the same
 folder ready-built, and takes the place of `../blood-suspend` below. `--data` and `--native` must be
 absolute paths, and LLVM must stay first on the server's `PATH`:
 
 ```sh
-sh native/llvm.sh "$PWD/../vexxel-llvm"   # LLVM 23.1.4: a 2 GB download
+sh native/llvm.sh "$PWD/../vexxel-llvm"   # LLVM 23.1.8: a 2 GB download
 export PATH="$PWD/../vexxel-llvm/bin:$PATH"
-BLOOD_SRC=/path/to/fork STOCK=$HOME/.blood/toolchains/v0.0.25 sh native/compiler.sh "$PWD/../blood-suspend"
+BLOOD_SRC=/path/to/fork STOCK=$HOME/.blood/toolchains/v0.0.27 sh native/compiler.sh "$PWD/../blood-suspend"
 COMPILER=$PWD/../blood-suspend sh native/build.sh "$PWD/../vexxel-native"
+../blood-suspend/blood build vexxeld.main --release -o vexxeld   # the server, by the same compiler
 ./vexxeld serve --data "${TMPDIR:-/tmp}/vexxel-native-try" --native "$(cd ../vexxel-native && pwd)"
 ./vexxel deploy path/to/app --native --app todo
 ```
@@ -855,6 +864,17 @@ running version keeps answering.
 - An app gets no command-line arguments, and has no program file of its own to start again.
 - Relative paths are the app's folder, `DATA/apps/APP/files`, only while `main` sets up: open the
   database there. Its files are not copied before a deploy, and a rollback leaves them as they are.
+- A SQLite database that `main` opens by a relative name, with `sql.sqlite.Open` or `bsqlite`, keeps
+  that folder for as long as the app runs. This covers database paths only. A database first opened
+  while a request is served is not covered: a relative name there is looked up in `/`, not in the
+  app's folder.
+- **If writes fail after a restart, on 0.4.0 or 0.5.0.** Writes answer 500 (the todo sample says
+  `Error.Busy`, then `Error.Transaction`), reads answer only until the first failed write, and
+  restarting does not help. The app reopened its database by its relative name outside its folder.
+  Upgrade the server: when it starts it builds the app again from its stored source, and the rows in
+  the database are there. If that source does not build on the new compiler, the app answers 503
+  until you deploy one that does; for the todo sample that is `examples/todobackend` of the release
+  you upgrade to. Writes that were answered 500 were not saved.
 - The app may be one standalone package or a local workspace with one program in it, deployed
   unchanged: its `grants` apply, its `toolchain` pin is ignored, and its `.Blood` packages are the
   ones Vexxel ships.
@@ -868,6 +888,67 @@ running version keeps answering.
   done. An older version is built again when it is rolled back to.
 
 What may improve these is in the [roadmap](ROADMAP.md).
+
+#### From Blood 0.0.25 to 0.0.28
+
+This is the step from Vexxel 0.5.0. Native apps are compiled from source by the server, so after the
+upgrade each one is built again when the server starts, one after another, and no door opens until
+they are done: allow some minutes for each. Wasm apps are not built again. The builds need no network
+for AWS-LC: the server copies the archive the image ships into its data folder's Blood cache.
+
+The rebuild is automatic, but it compiles the source you deployed, unchanged. **Before you upgrade,
+try each native app's source, with a copy of its data, on a copy of the server**, keep both, and plan
+to change and deploy again. A source written for 0.0.25 often needs a change, and one that compiles
+can behave differently (the constant in a pattern, below). An app that no longer compiles answers 503
+until its source is changed and deployed again.
+
+To get the compiler's reason, deploy the source to the upgraded copy (`vexxel deploy DIR --native
+--app NAME`): the refusal prints it. What the server says about a build that fails as it starts is not
+on its console or in `docker logs`: it goes to Devour when the server has `--devour`, as the image's
+does, and is discarded otherwise.
+
+What we met in our own apps and probes, and what Blood's notes say:
+
+- `sql.sqlite` also needs the `.Random` capability in its `Dep`.
+- A package the source names, such as `html`, must be listed in `deps`, even when another
+  dependency already brings it in.
+- A grant in a package's `grants` needs a `source`, such as `source: .Blood`.
+- An HTTP client, or anything else that needs `tls.Tls`, has to provide a TLS layer itself, also
+  when it only calls plain HTTP: add the `tls` package (capability `.Fs`) to `deps` and provide one
+  layer, once, in `main`. With `tls` in `deps`, remove a grant to `["http", "tls"]`.
+  - Plain HTTP only: `tls.Disabled`, which refuses every HTTPS call.
+  - HTTPS: `tls.awslc.Live` with `tls.awslc.Sys`, over AWS-LC, as the server itself now uses, or
+    `tls.Unaudited`, written in Blood. The first also needs `Dep { name: "tls.awslc", source:
+    .Blood, allow_ffi: true, caps: [.Fs, .Random] }`, and it does not renew traffic keys by itself:
+    a very long connection has to call `update_keys`. The image carries its archive for x86-64
+    Linux, the one system that runs native apps, with AWS-LC's licences beside it in
+    `/opt/vexxel/compiler/v1`.
+  - **Neither is audited.** Blood's TLS documentation says not to use it in production, and its
+    0.0.28 notes say the same of its crypto and TLS packages and their bindings, the AWS-LC ones
+    included.
+- **This one compiles and behaves differently.** In a struct or variant pattern (`match`, `is`,
+  `let`, `catch`), `{ CONST }` now binds a new local called `CONST`, so it matches any value. Write
+  `{ CONST: CONST }` to match the constant. `blood rewrite` did not change this in code we tried,
+  so search your patterns by hand. This is about patterns only, not about building a value.
+- `crypto.openssl` and `tls.openssl` are gone. Use `crypto.awslc` and `tls.awslc` (Blood's 0.0.28
+  notes; `blood guide upgrading`).
+- `log.otlp` and `log.internal` are gone. The `otel` package and `log.SpanTracker.IdGenerator` take
+  their place.
+
+**A [live store](live/README.md) can keep serving and refuse every edit.** Before you upgrade, keep
+a copy of its data, check its whole workspace, `workspace.blood`'s grants included, and on a copy of
+the upgraded server `try` a real change and `publish` it. A Wasm app that still answers shows
+nothing about this. In a trial with 0.5.0's `live/testdata/notes`, whose grants have no `source`,
+the stored `greet` kept serving, but `try` and `publish` of changes to `greet` or `notes` answered
+409 `Grant needs a field source`, leaving the revision, definitions and serving IDs as they were.
+`deploy` from the store failed too (500 for `greet`, 400 for `notes`). The live API
+[cannot edit manifests](live/README.md#known-limits), and no supported way to migrate such a store
+has been shown. If you are blocked, keep the server that works and its data.
+
+A version built before the upgrade is built from its source again when it is rolled back to, so the
+same applies to it. **`vexxel rollback` can say `rolled back` and exit 0 while the app is down**: it
+warns `blood build failed` and the app answers 503. After a rollback or a redeploy, read the warning
+and send the app a real request. A new version id does not show that the app is healthy.
 
 #### Requests that wait
 
@@ -1134,6 +1215,12 @@ Linux. Their source files went unchanged to the server's deploy endpoint, not th
 a promise that an app works. Blood's own samples are [covered below](#bloods-own-samples) and bundled
 under `examples/todobackend` and `examples/llm-gateway`.
 
+**These results are from a build with Blood 0.0.25.** None of the community apps has been tried on
+0.0.28, and a source written for 0.0.25 may need [the changes above](#from-blood-0025-to-0028).
+`examples/llm-gateway` is kept as that 0.0.25 source, and does not compile on 0.0.28: `blood check`,
+with this image's compiler and patched packages, refuses `http.PipeLane.Live` at `src/main.blood:216`
+for want of `tls.Tls`.
+
 The five community apps are their authors' work, under their own licences, and are not part of this
 repository. We found no licence file in Notes Server or dag.blood. The script below fetches them,
 and Blood for its samples, at the commits tried. It runs none of their code. Give it a new folder
@@ -1252,7 +1339,8 @@ both on the Blood version `workspace.blood` pins:
 | The same, `cd` on macOS and Windows | Type check (of the server's packages too) and scenario tests' freshness. Then the `vexxel` command is built and [run on what needs no server](.github/scripts/cli-test.sh), and its package's tests run except those tagged `binary`: the in-process deploy and trust scenarios, the fake control door, the warnings and the builder. Tests tagged `linux` are skipped, and on Windows `posix` too. The server is not built. No test of `pkg/apps` or `pkg/vexxeld`, the Linux server's packages, runs, in-process ones included; `pkg/wasm` and `pkg/packed` have no test files. |
 | Push to `main`, `release`, after every other job passed | Linux: when a commit calls for a release, publishes the image the `image` job tested, tags the commit and writes the release ([Releases](#releases)). |
 
-A fake test starts no process. The pull request's `ci` job selects only fake tests. Its separate
+A fake test is one tagged neither `binary` nor `native-compiler`: it starts no program of this
+repository. The pull request's `ci` job selects only fake tests. Its separate
 `image` job builds and runs programs. Tag a fake test `@tag("smoke")`
 or its scenario `@smoke` to run it on every pull request. With no fake tests tagged, or when
 manifests or the lock file change, a pull request runs every fake test.

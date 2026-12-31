@@ -13,6 +13,10 @@ for p in "$root"/pkg/vexxeld "$root"/pkg/apps "$root"/pkg/wasm "$root"/pkg/packe
     mkdir -p "$ws/pkg/${p##*/}"
     cp -R "$p/." "$ws/pkg/${p##*/}/"
 done
+# The server's own program and tests stay out: as a dependency of `live` it is no program root and
+# holds only what `live` grants it.
+rm -f "$ws"/pkg/vexxeld/entry.blood "$ws"/pkg/vexxeld/*_tests.blood
+sed -i.bak '/^ *entry: "vexxeld.main"$/d' "$ws/pkg/vexxeld/package.blood" && rm "$ws/pkg/vexxeld/package.blood.bak"
 cp "$root/workspace.blood" "$ws/"
 [ ! -f "$live/package.lock" ] || cp "$live/package.lock" "$ws/"
 [ $# = 0 ] || { cd "$ws" && blood "$@"; }

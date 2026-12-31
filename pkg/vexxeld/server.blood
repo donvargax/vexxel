@@ -65,15 +65,15 @@ priv fn reply(p: Published) -> http.Response {
 }
 
 /// One deploy of one app, for any route that makes one.
-pub fn publish(site: Site, app: str, module: [u8]) -> Published needs { Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+pub fn publish(site: Site, app: str, module: [u8]) -> Published needs { std.sys.Random, Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     outcome(app, "deployed", apps.deploy(site.data, app, module, apps.limits_of(site.limits, app))?)
 }
 
-pub fn deploy(site: Site, app: str, module: [u8]) -> http.Response needs { Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+pub fn deploy(site: Site, app: str, module: [u8]) -> http.Response needs { std.sys.Random, Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     reply(publish(site, app, module)?)
 }
 
-pub fn rollback(site: Site, app: str) -> http.Response needs { Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+pub fn rollback(site: Site, app: str) -> http.Response needs { std.sys.Random, Hostnames, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     reply(outcome(app, "rolled back", apps.rollback(site.data, app)?))
 }
 
@@ -311,7 +311,7 @@ pub fn serve_app(site: Site, app: str, path: str, request: Vec<u8>) -> http.Resp
 }
 
 /// An act of the server's `Source`, then the deploys it asks for, a line of JSON each.
-priv fn more(site: Site, op: str, body: [u8]) -> http.Response needs { Hostnames, Source, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+priv fn more(site: Site, op: str, body: [u8]) -> http.Response needs { std.sys.Random, Hostnames, Source, apps.Runner, apps.Gate, std.Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let done: Done = Source.act(op, std.text.from_utf8_lossy(body))
     let out: str = done.body.clone()
     let status: u16 = done.status
@@ -341,7 +341,7 @@ priv fn more(site: Site, op: str, body: [u8]) -> http.Response needs { Hostnames
     http.Response.text(status, out)
 }
 
-priv fn control_act(site: Site, req_path: str, app: str, body: [u8]) -> http.Response needs { Hostnames, Source, apps.Runner, apps.Gate, Watch, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn control_act(site: Site, req_path: str, app: str, body: [u8]) -> http.Response needs { std.sys.Random, Hostnames, Source, apps.Runner, apps.Gate, Watch, Stats, std.Log, std.sys.Fs, std.sys.Clock } {
     try {
         if req_path == "/metrics" {
             tell_all_ready(site)
@@ -397,7 +397,7 @@ priv fn read_page(site: Site, path: str, theme: str, req: http.Request) -> http.
 
 /// One control request. The sign-in form is the only thing served without the key. `/control`
 /// takes it in the header only; the reading pages also take the browser's cookie.
-priv fn operate(site: Site, mut req: http.Request) -> http.Response needs { Hostnames, Source, apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
+priv fn operate(site: Site, mut req: http.Request) -> http.Response needs { std.sys.Random, Hostnames, Source, apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     let path: str = std.text.from_utf8_slice(req.path()) ?? ""
     let theme: str = theme_of(req)
     if path == "/login" && http.unmatched_response(req) is .None {
@@ -417,7 +417,7 @@ priv fn operate(site: Site, mut req: http.Request) -> http.Response needs { Host
 /// The most a route that takes an upload reads: what Blood's HTTP server can address.
 priv const BODY_MAX: u64 = std.u32.MAX.to_u64()
 
-pub layer Control(site: Site): http.Exchange needs { Hostnames, Source, apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
+pub layer Control(site: Site): http.Exchange needs { std.sys.Random, Hostnames, Source, apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Get, "/metrics", 0, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
         b.add_with_plan(.Get, "/control/apps", 1, http.BodyPlan.Buffer { max_bytes: .Some(4096) })?
@@ -443,7 +443,7 @@ pub layer Control(site: Site): http.Exchange needs { Hostnames, Source, apps.Run
 }
 
 /// `POST /control/more/try` on a worker task, signed in as every other control request.
-pub layer TryLane(site: Site): http.WorkerHandler needs { Hostnames, Source, apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
+pub layer TryLane(site: Site): http.WorkerHandler needs { std.sys.Random, Hostnames, Source, apps.Runner, apps.Gate, Watch, Stats, Readings, std.Log, std.sys.Fs, std.sys.Clock } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         http.Outcome.Reply(operate(site, mut req))
     }

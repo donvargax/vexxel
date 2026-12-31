@@ -14,20 +14,18 @@ FROM base AS llvm
 COPY --from=llvm-download /opt/llvm /opt/llvm
 ENV PATH=/opt/llvm/bin:$PATH
 
-# The stock compiler workspace.blood pins, so a new pin needs no change here.
+# The compiler that builds the server and the apps: it makes state machines and has the live way's
+# commands. It is the `suspend` branch of github.com/donvargax/blood, published by its commit, and
+# workspace.blood pins the Blood version it forks. native/compiler.sh builds the same from source.
+FROM ghcr.io/donvargax/blood-suspend:2e5f21673289568ced8b2d16540c0132cd5ce9ca@sha256:d1cb9db402fc66b9fcaaa37ae43bc68882de4a2c16b792ca14e8e37780b5a6a2 AS suspend
+
+# The fork, with what a build needs beside LLVM.
 FROM llvm AS toolchain
 RUN apt-get update && apt-get install -y --no-install-recommends curl git
-COPY workspace.blood ./
-RUN version=$(sed -n 's/^ *toolchain: *"\([^"]*\)".*/\1/p' workspace.blood) && mkdir /opt/blood && \
-    curl -sSfL "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz" | tar -xz -C /opt/blood
-
-# The compiler that makes state machines and has the live way's commands: the `suspend` branch of
-# github.com/donvargax/blood, published by its commit. native/compiler.sh builds the same from source.
-FROM ghcr.io/donvargax/blood-suspend:467d0cdbca0228ca41e3e22d305bea4a467859d2@sha256:571ef735a2532cb2de24c53adf0453a38bceed59b9aa3132b9014d07681fe1e9 AS suspend
+COPY --from=suspend /opt/blood-suspend /opt/blood-suspend
 
 # What native apps need beside it: a few seconds, so any change to native/ may build it again.
 FROM toolchain AS compiler
-COPY --from=suspend /opt/blood-suspend /opt/blood-suspend
 COPY native /src/native
 RUN COMPILER=/opt/blood-suspend sh /src/native/build.sh /opt/vexxel/compiler
 
@@ -42,7 +40,7 @@ RUN version=$(sed -n 's/^ *toolchain: *"\([^"]*\)".*/\1/p' workspace.blood) && m
     STOCK=/opt/blood BLOOD_SRC=/src/blood sh /src/native/procs.sh /opt/vexxel/procs
 
 FROM toolchain AS build
-ENV PATH=/opt/blood:$PATH
+ENV PATH=/opt/blood-suspend:$PATH
 WORKDIR /src
 COPY . .
 RUN mkdir /out && blood pkg fetch && \

@@ -1,13 +1,13 @@
 #!/bin/sh
-# Puts the clang and lld that the server and the compiler build apps with in OUT/bin: LLVM 23.1.4, the
-# release the compiler's author tested with, from LLVM's own release on GitHub. Ubuntu 24.04's LLVM 20
+# Puts the clang and lld that the server and the compiler build apps with in OUT/bin: LLVM 23.1.8, from
+# LLVM's own release on GitHub. The compiler warns that 23.1.4 miscompiles some loops. Ubuntu 24.04's LLVM 20
 # does not take what the compiler writes for a function that can pause ("Intrinsic has incorrect
 # return type! ptr @llvm.coro.end"). x86-64 Linux. Downloads 2 GB, unpacks 0.5 GB of it.
 #
 # usage: sh native/llvm.sh OUT      (needs curl, tar and xz)
 set -eu
-version=23.1.4
-sum=25d814fda50d5fb0084b42be09605d8b1595d49d5e2e03a3345d7e112ff6f9f3
+version=23.1.8
+sum=086f7f95f2273575072ad9adaabb5336eaa81ea3a9636543c08ef956de4e3d9e
 name=LLVM-$version-Linux-X64
 mkdir -p "$1"
 out=$(cd "$1" && pwd)

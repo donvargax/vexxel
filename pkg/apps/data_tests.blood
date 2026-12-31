@@ -101,7 +101,7 @@ priv fn expected(m: Model) -> (str, Option<File>) {
     ("there is no copy it can read", .None)
 }
 
-priv fn column_of(path: str, column: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn column_of(path: str, column: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let out: Vec<str> = []
     provide { sql.sqlite.Open(path, sql.sqlite.OpenOptions { trusted: true }) } {
         for row in rows_of("SELECT $column FROM notes ORDER BY id", [])? { out.push(row[0].clone()) }
@@ -112,13 +112,13 @@ priv fn column_of(path: str, column: str) -> Vec<str> needs { std.sys.Fs, std.sy
 priv fn same(got: Vec<str>, want: Vec<str>) -> bool { std.text.join(got, "|") == std.text.join(want, "|") }
 
 /// The file's notes are the model's, in the columns the model says it has.
-priv fn file_is(path: str, f: File) -> bool needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn file_is(path: str, f: File) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     if f.body && !same(column_of(path, "body")?, f.bodies) { return false }
     if f.text && !same(column_of(path, "text")?, f.texts) { return false }
     true
 }
 
-priv fn switched(m: Model, s: Switched) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+priv fn switched(m: Model, s: Switched) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     assert s.id == hex(std.bytes.of_str("${m.served[m.served.len() - 1]}"))
     let (says, offer) = expected(m)
     if says.is_empty() { assert s.warning.is_empty() } else { assert s.warning.contains(says) }
@@ -128,7 +128,7 @@ priv fn switched(m: Model, s: Switched) needs { std.sys.Fs, std.sys.Clock } fail
     }
 }
 
-priv fn step(mut m: Model, choice: u64, n: u64) needs { Runner, Gate, std.sys.Fs, std.sys.Clock } fails { sql.Error, std.sys.IoError, std.json.Bad, std.Malformed } {
+priv fn step(mut m: Model, choice: u64, n: u64) needs { Runner, Gate, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error, std.sys.IoError, std.json.Bad, std.Malformed } {
     if choice < 3 {
         let version: u64 = choice + 1
         let before: u64 = m.copies.len()
