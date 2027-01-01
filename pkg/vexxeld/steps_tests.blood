@@ -1332,9 +1332,9 @@ priv fn native_source_with(says: str, body: str, main: str) -> Vec<u8> {
 }
 
 /// Records what the comparison cannot observe in this mode and lets the scenario go on, so that
-/// what follows is still asked. `observed_all` then fails it: it cannot pass. Only `run.sh` wires
-/// that in (`mode`).
-fn unseen(what: str) needs { Driver } fails { bdd.Failed } {
+/// what follows is still asked. `observed_all` (`.github/modes/unseen_tests.blood`) then fails it:
+/// it cannot pass. Only `run.sh` wires that in (`mode`).
+fn unseen(what: str) needs { Driver } {
     let had: str = Driver.kept("unseen")
     if !had.contains("$what;") { Driver.keep("unseen", "$had $what;") }
 }
@@ -1345,17 +1345,8 @@ fn not_told(path: str, got: Answer, status: u64, text: str) -> bool needs { Driv
     if status != 200 || got.status != 200 || !got.body.starts_with("unavailable: ") { return false }
     // Anywhere else those words are an ordinary answer, and have to be the expected one.
     if Driver.mode()? != "wasm" { return false }
-    unseen("$path with '$text' (${got.body})")?
+    unseen("$path with '$text' (${got.body})")
     true
-}
-
-pub fn unseen_note() -> str needs { Driver } {
-    let had: str = Driver.kept("unseen")
-    if had.is_empty() { "" } else { " [not observed:$had]" }
-}
-
-pub fn observed_all() needs { Driver } fails { bdd.Failed } {
-    if !Driver.kept("unseen").is_empty() { fail bdd.Failed { msg: "everything else held" } }
 }
 
 /// Fails a step whose app no Wasm app can stand for, in the comparison's Wasm mode.
@@ -3118,7 +3109,7 @@ priv fn last_reply() -> Deployed needs { Driver } fails { bdd.Failed } {
 /// @step the reply warns of {string}
 pub fn warns(text: str) needs { Driver } fails { bdd.Failed } {
     if Driver.kept("uncompiled") == "yes" {
-        unseen("the warning of $text")?
+        unseen("the warning of $text")
         return
     }
     bdd.expect_contains("warning", last_reply()?.warning, text)?

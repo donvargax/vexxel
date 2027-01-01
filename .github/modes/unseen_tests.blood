@@ -1,0 +1,13 @@
+/// How a scenario of the comparison ends when a step could not observe something (`unseen` in
+/// `steps_tests.blood`). `run.sh` copies this into pkg/vexxeld and calls both from the copy of the
+/// generated tests; the committed tests have no use for them.
+namespace vexxeld
+
+pub fn unseen_note() -> str needs { Driver } {
+    let had: str = Driver.kept("unseen")
+    if had.is_empty() { "" } else { " [not observed:$had]" }
+}
+
+pub fn observed_all() needs { Driver } fails { bdd.Failed } {
+    if !Driver.kept("unseen").is_empty() { fail bdd.Failed { msg: "everything else held" } }
+}

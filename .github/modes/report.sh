@@ -7,7 +7,8 @@
 #   pass     every step held
 #   FAIL     the server did not do what a step expects of it. FAIL (wording): the step that failed
 #            expects a text that only one way of running apps says.
-#   NO-APP   no app of this mode's kind can do what the scenario needs, so it was not asked
+#   NO-APP   a gap in the test's apps: none of this mode's kind can do what the scenario needs, so
+#            the product was not asked
 #   UNSEEN   every step that could be observed held; something could not be observed
 #   FIXTURE  the test's app did not build, or the test lacked what it needs: nothing was asked
 #   INFRA    the setup failed, so nothing was compared
@@ -77,6 +78,7 @@ echo '| Scenario | Wasm | In-process native | Child |'
 echo '|---|---|---|---|'
 : > "$work/failed"
 : > "$work/unasked"
+: > "$work/gaps"
 while read -r id kind; do
     row="| $id |"
     for mode in wasm native child; do
@@ -85,6 +87,7 @@ while read -r id kind; do
         while IFS=$'\t' read -r one name text; do
             case $one in
                 FAIL | FIXTURE | 'FAIL (wording)') into=$work/failed ;;
+                NO-APP) into=$work/gaps ;;
                 *) into=$work/unasked ;;
             esac
             echo "- $name, $mode, $one: $text" >> "$into"
@@ -97,7 +100,17 @@ echo '### What did not pass'
 echo
 cat "$work/failed"
 echo
+echo '### Fixture gaps (NO-APP): not product failures, and not passes'
+echo
+echo 'No app of the mode can be written to do what these need (a Wasm app has no way to listen, wait,'
+echo 'sleep, hold a lock, read a clock or call out), so a stand-in refuses and the test fails at that'
+echo 'step. The product was not asked, there or in the steps after it. Each needs the owner'"'"'s decision.'
+echo
+cat "$work/gaps"
+echo
 echo '### Exceptions asked for, none approved'
+echo
+echo 'Besides the fixture gaps above:'
 echo
 cat "$work/unasked"
 echo
