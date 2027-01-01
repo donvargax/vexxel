@@ -854,8 +854,14 @@ docker volume rm vexxel-procs-data
 - A version that builds, and whose process ends before it listens, is refused (`start.failed`), and
   the old version is started again. A first deploy that fails so leaves no app. Deploying the version
   that is served starts it again if its process has ended, and fails the same way if it cannot
-  start. A version that neither listens nor ends is not detected: the deploy stays open and the app's
-  requests wait. Killing that process, or restarting the server, brings the old version back.
+  start.
+- The server does not yet check that a process which listens also answers. If a new version listens
+  and then does not serve, roll it back (`vexxel rollback`).
+- A version that neither listens nor ends is not detected, and has no deadline: the publish or deploy
+  stays open and the app's requests wait. A rollback can be stuck behind that open call, so do not
+  count on it. End the new version's process (the call is then refused with `start.failed` and the
+  old version starts again), or restart the server (the old version is still the one deployed, and
+  starts at its next request). A live publish's change stays saved in the store either way.
 - One that ends is started again at the next request. A request it had not begun to answer gets
   503. A reply it had begun is cut short: the client has its status already, and can tell by the
   missing bytes only when the reply gave a length or was chunked. There is no growing delay before
