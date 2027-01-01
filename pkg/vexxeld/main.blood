@@ -6,7 +6,7 @@
 /// `.github/scripts/fetch-devour.sh` in `DEVOUR_BIN`.
 namespace vexxeld
 
-priv const USAGE: str = "usage: vexxeld serve --data DIR [options]\n       vexxeld key --data DIR\n\n  --data DIR           where apps, their storage, the key and the certificate are kept\n  --public HOST:PORT   the apps' plain HTTP door, each under /APP/ (127.0.0.1:8080)\n  --https HOST:PORT    each app at the root of its own hostname, https://APP.localhost\n                       (--public's address, port 443); off serves no hostnames\n  --https-fallback PORT  tried when that port cannot be had, before any free one\n                       (8443)\n  --domain NAME        serve https://APP.NAME too\n  --certificate-days N  how long the hostnames' certificates are good for, from the\n                       day their authority is made (365)\n  --control HOST:PORT  deploys and the dashboard, HTTPS with the key (127.0.0.1:8081)\n  --host NAME          the name or address the made certificate is for (the --control\n                       address, or 127.0.0.1 when that is 0.0.0.0)\n  --tls-cert FILE      your certificate chain, PEM, in place of the made one\n  --tls-key FILE       its private key, PEM and not encrypted\n  --devour URL         send logs, traces and counters to the OTLP/HTTP collector there\n  --devour-api URL     where `devour web` answers, for the dashboard's numbers\n  --limits FILE        JSON with each app's limits and checks\n  --max-tries N        the most `try` requests taken at once, those waiting included;\n                       0 takes none (no limit when not given)\n  --native DIR         take native apps too, built with the compiler native/build.sh\n                       put in DIR; DIR and --data must be absolute\n  --procs DIR          run each native app as a child process of the server, built\n                       with the toolchain native/procs.sh put in DIR (absolute,\n                       as --data); native apps are then served on --public only,\n                       without per-app limits. Not with --native\n\nkey writes a new shared key to DIR/key; the old one stops working at once. The key is\nnever printed: read it from that file.\n\nHOST is an IPv4 address. Port 0 takes a free one.\nExit codes: 0 done, 1 could not serve or write, 80 a bad command line.\n\nexample: vexxeld serve --data ./data --devour http://127.0.0.1:4318"
+priv const USAGE: str = "usage: vexxeld serve --data DIR [options]\n       vexxeld key --data DIR\n\n  --data DIR           where apps, their storage, the key and the certificate are kept\n  --public HOST:PORT   the apps' plain HTTP door, each under /APP/ (127.0.0.1:8080)\n  --https HOST:PORT    each app at the root of its own hostname, https://APP.localhost\n                       (--public's address, port 443); off serves no hostnames\n  --https-fallback PORT  tried when that port cannot be had, before any free one\n                       (8443)\n  --domain NAME        serve https://APP.NAME too\n  --certificate-days N  how long the hostnames' certificates are good for, from the\n                       day their authority is made (365)\n  --control HOST:PORT  deploys and the dashboard, HTTPS with the key (127.0.0.1:8081)\n  --host NAME          the name or address the made certificate is for (the --control\n                       address, or 127.0.0.1 when that is 0.0.0.0)\n  --tls-cert FILE      your certificate chain, PEM, in place of the made one\n  --tls-key FILE       its private key, PEM and not encrypted\n  --devour URL         send logs, traces and counters to the OTLP/HTTP collector there\n  --devour-api URL     where `devour web` answers, for the dashboard's numbers\n  --limits FILE        JSON with each app's limits and checks\n  --max-tries N        the most `try` requests taken at once, those waiting included;\n                       0 takes none (no limit when not given)\n  --native DIR         take native apps too, built with the compiler native/build.sh\n                       put in DIR; DIR and --data must be absolute\n  --procs DIR          run each native app as a child process of the server, built\n                       with the toolchain native/procs.sh put in DIR (absolute,\n                       as --data); native apps are then served on --public only,\n                       without per-app limits. Not with --native\n  --stop-grace-seconds N\n                       with --procs, how long a native app asked to stop\n                       (SIGTERM) has to save before it is killed; 0 kills\n                       it at once (5)\n\nkey writes a new shared key to DIR/key; the old one stops working at once. The key is\nnever printed: read it from that file.\n\nHOST is an IPv4 address. Port 0 takes a free one.\nExit codes: 0 done, 1 could not serve or write, 80 a bad command line.\n\nexample: vexxeld serve --data ./data --devour http://127.0.0.1:4318"
 
 @derive(Copy)
 pub struct Address { pub host: u32, pub port: u16 }
@@ -22,6 +22,8 @@ pub struct Options {
     /// The toolchain that builds native apps as programs of their own; "" serves them in this
     /// process.
     pub procs: str = "",
+    /// `--stop-grace-seconds`: how long a child process asked to stop is given before it is killed.
+    pub stop_grace_s: u64 = 5,
     /// These are the lanes behind `apps.relay`: they tell it their port and print no line.
     pub behind: bool = false,
     pub host: str,
@@ -120,6 +122,8 @@ priv fn options(args: Vec<str>) -> Options fails { Bad } {
             o.native = value
         } else if flag == "--procs" {
             o.procs = value
+        } else if flag == "--stop-grace-seconds" {
+            o.stop_grace_s = whole_number(flag, value)?
         } else if flag == "--host" {
             o.host = value
         } else if flag == "--tls-cert" {
@@ -331,7 +335,7 @@ priv fn run_relay(o: Options, site: Site, control_port: u64, stop: std.sync.Wait
                 let checking = fork { check_children(site.clone(), stop) }
                 defer std.tasks.Task.join(move checking)
                 defer stop.notify_all()
-                apps.relay(site.data, apps.program_name(stamp.trim()), inner.to_u16(), move listener, stop)?
+                apps.relay(site.data, apps.program_name(stamp.trim()), inner.to_u16(), o.stop_grace_s, move listener, stop)?
             } else {
                 std.sys.Net.close_quiet(move listener)
             }

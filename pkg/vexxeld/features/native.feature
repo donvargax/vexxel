@@ -235,3 +235,12 @@ Feature: Native apps are built from their source and served by version
     When "hello" is deployed to "alpha"
     And a native app that makes two calls at once is deployed to "twice"
     Then "alpha" answers while "twice" is asked to call it twice at once
+
+  @ID-NATIVE-23 @only-in-process
+  Scenario: What a native app holds only in memory is there after it is replaced
+    Given a running server
+    When a native app that saves what it holds when it stops, and says "one", is deployed to "web"
+    Then "/web/hold/apricot" answers 200 with "one holds apricot"
+    And "/web/saved" answers 200 with "one found nothing"
+    When a native app that saves what it holds when it stops, and says "two", is deployed to "web"
+    Then "/web/saved" answers 200 with "two found apricot"

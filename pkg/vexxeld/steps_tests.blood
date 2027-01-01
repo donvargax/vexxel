@@ -1158,6 +1158,22 @@ priv fn fake_checked(folder: str, request: [u8]) -> apps.Reply needs { std.sys.F
     apps.Reply { status, head: "Content-Type: text/plain\r\n", body: std.bytes.of_str(said), fault: "" }
 }
 
+/// The fake's `NATIVE_SAVING`: a note held is found saved only by another version of the app.
+priv fn fake_saving(says: str, folder: str, asked: str) -> apps.Reply needs { std.sys.Fs } {
+    let parts: Vec<str> = asked.split("/")
+    let last: str = parts[parts.len() - 1].clone()
+    try {
+        let said: str = "$says holds $last"
+        if last == "saved" {
+            let held: Vec<str> = if std.sys.Fs.exists("$folder/held")? { std.sys.Fs.read_text("$folder/held")?.split(" ") } else { Vec.new<str>() }
+            said = "$says found ${if held.len() == 2 && held[0] != says { held[1].clone() } else { "nothing" }}"
+        } else {
+            std.sys.write_text("$folder/held", "$says $last")?
+        }
+        apps.Reply { status: 200, head: "Content-Type: text/plain\r\n", body: std.bytes.of_str(said), fault: "" }
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } => apps.no_reply("no folder") }
+}
+
 /// What the fake host's app answers.
 priv fn faked(library: str, folder: str, request: [u8]) -> apps.Reply needs { std.sys.Fs } {
     let says: str = ""
@@ -1171,6 +1187,8 @@ priv fn faked(library: str, folder: str, request: [u8]) -> apps.Reply needs { st
     } catch { std.sys.IoError { .. } | std.Malformed { .. } => { return apps.no_reply("no library") } }
     let words: Vec<str> = std.text.from_utf8_lossy(request).split(" ")
     let asked: str = if words.len() > 1 { words[1].clone() } else { "" }
+    let saving: bool = try { std.sys.Fs.read_text(library)?.contains("\n// saves when it stops\n") } catch { std.sys.IoError { .. } | std.Malformed { .. } => false }
+    if saving { return fake_saving(says, folder, asked) }
     if asked == "/boom" { return apps.no_reply("the app's code trapped") }
     if asked == "/echo" {
         let at: u64 = 0
@@ -1384,6 +1402,57 @@ pub fn native_deployed(says: str, app: str) needs { Driver } fails { bdd.Failed 
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
     Driver.keep("reply", got.body)
+}
+
+/// An app that holds the last note it was given in memory alone, and saves it once the signal that
+/// asks it to stop ends its serving. `WORD` is what it says.
+priv const NATIVE_SAVING: str = r###"namespace demo.web
+
+// says WORD
+// saves when it stops
+pub layer Api(held: std.sync.Shared<std.sync.Mutex<str>>): http.Exchange needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/*path", 0u32)?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let parts: Vec<str> = std.text.from_utf8_lossy(req.path()).split("/")
+        let last: str = parts[parts.len() - 1].clone()
+        let said: str = "WORD holds $last"
+        if last == "saved" {
+            let found: str = try { std.sys.Fs.read_text("saved")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "nothing" }
+            said = "WORD found $found"
+        } else {
+            std.sync.Shared.with_mutex<str, ()>(held, |mut note: str| -> () { note = last.clone() })
+        }
+        http.Outcome.Reply(http.Response.text(200u16, move said))
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let held = std.sync.Shared.new_mutex<str>("")
+            defer std.sync.Shared.release_mutex(move held)
+            let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term])?
+            defer { std.sys.Signals.close(move signals) ?? () }
+            let (server, door) = http.BoundServer.bind(http.ServerConfig { port: 18191 })?
+            defer door.release()
+            provide { http.SseHub.None, http.WorkerLane.None, Api(held), http.Ticker.None, http.PipeLane.None } {
+                server.run_on_signals(signals)?
+            }
+            let note: str = std.sync.Shared.with_mutex<str, str>(held, |mut n: str| -> str { n.clone() })
+            if !note.is_empty() { std.sys.write_text("saved", note)? }
+            0u8
+        } catch { _ => 1u8 }
+    }
+}
+"###
+
+/// @step a native app that saves what it holds when it stops, and says {string}, is deployed to {string}
+pub fn native_saving(says: str, app: str) needs { Driver } fails { bdd.Failed } {
+    native_only("hold a note in memory from one request to the next until it is replaced")?
+    deploys(app, native_module(NATIVE_PACKAGE, NATIVE_SAVING.replace("WORD", says)))?
 }
 
 /// A wait that an ordinary route reaches through a function value.

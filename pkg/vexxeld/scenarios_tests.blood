@@ -4222,6 +4222,55 @@ test "ID-NATIVE-22 Another app answers while a native app makes its two calls on
     std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
 }
 
+fn sc_id_native_23(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
+    bdd_at = "pkg/vexxeld/features/native.feature:241: a running server"
+    a_server()?
+    bdd_at = "pkg/vexxeld/features/native.feature:242: a native app that saves what it holds when it stops, and says \"one\", is deployed to \"web\""
+    native_saving("one", "web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:243: \"/web/hold/apricot\" answers 200 with \"one holds apricot\""
+    answers("/web/hold/apricot", 200, "one holds apricot")?
+    bdd_at = "pkg/vexxeld/features/native.feature:244: \"/web/saved\" answers 200 with \"one found nothing\""
+    answers("/web/saved", 200, "one found nothing")?
+    bdd_at = "pkg/vexxeld/features/native.feature:245: a native app that saves what it holds when it stops, and says \"two\", is deployed to \"web\""
+    native_saving("two", "web")?
+    bdd_at = "pkg/vexxeld/features/native.feature:246: \"/web/saved\" answers 200 with \"two found apricot\""
+    answers("/web/saved", 200, "two found apricot")?
+}
+
+@tag("id-native-23", "only-in-process", "in-process")
+test "ID-NATIVE-23 What a native app holds only in memory is there after it is replaced [in-process]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host } {
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let buf = log.Ring.Buffer.new(4096)
+            defer log.Ring.Buffer.close(move buf)
+            provide { std.Log.Null } {
+                provide { SeededIds } {
+                    provide { log.Ring(buf) } {
+                        provide { std.sys.MemFs, apps.Meters, apps.Gates, Counters, Watches, MemorySink(true) } {
+                            provide { FakeCompiler, FakeHost } {
+                                provide { apps.NativeRunner("/data") } {
+                                    provide { InProcess(buf, guests) } {
+                                        let bdd_at: str = ""
+                                        try { sc_id_native_23(mut bdd_at)? } catch {
+                                            bdd.Failed { msg } => {
+                                                bdd_failure = "$bdd_at: $msg"
+                                                let _ = dbg(bdd_failure.clone())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}
+
 fn sc_id_serve_01(mut bdd_at: str) needs { Driver } fails { bdd.Failed } {
     bdd_at = "pkg/vexxeld/features/serve.feature:5: a running server"
     a_server()?

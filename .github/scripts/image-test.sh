@@ -32,6 +32,8 @@ scratch=$(mktemp -d)
 finish() {
     status=$?
     if [ "$status" != 0 ]; then docker logs vexxel >&2 || true; fi
+    # `gap`'s two loops, when the script ends while they still ask.
+    [ -z "${probes:-}" ] || kill $probes 2>/dev/null || true
     docker rm -f vexxel >/dev/null 2>&1 || true
     docker volume rm vexxel-data vexxel-procs-data >/dev/null 2>&1 || true
     rm -f hello.wasm
@@ -226,3 +228,95 @@ succeeded "$(publish "$(op stream/main.blood 'priv fn number' 'priv fn number(te
 ended=0
 wait "$stream" || ended=$?
 is "the stream cut by a switch, curl's exit code" "$ended" 18
+# --- child stop ---
+# A switch and a server stop ask a process to stop, with SIGTERM, and give it time to save.
+# `gap` publishes CHANGE while `web` and another app are each asked one request after another, both
+# at once: `waited` is the longest `web` request in ms, what a client sees of the switch, `other` the
+# longest of the other app, and `during` how many of those began and ended while `web`'s longest was
+# open. The times are printed, not judged: what the server did is read from the app and the log.
+asking() { # PATH FILE: a line of start and end in ms for each request, until the switch is over
+    local from last=0
+    while [ "$last" = 0 ]; do
+        [ ! -e "$scratch/switched" ] || last=1
+        from=$(date +%s%3N)
+        curl -fsS -o /dev/null "$public$1" # an HTTP error is no answer: it fails the test
+        echo "$from $(date +%s%3N)"
+        sleep 0.05
+    done > "$2"
+}
+gap() { # CHANGE
+    rm -f "$scratch/switched"
+    asking /web/ana "$scratch/web.times" &
+    local web_asking=$!
+    asking /stream/slow/0 "$scratch/other.times" &
+    local other_asking=$!
+    probes="$web_asking $other_asking"
+    succeeded "$(publish "$1")"
+    touch "$scratch/switched"
+    wait "$web_asking"
+    wait "$other_asking"
+    probes=
+    read -r waited other during < <(awk '
+        NR == FNR { if ($2 - $1 >= longest) { longest = $2 - $1; from = $1; to = $2 }; next }
+        { if ($2 - $1 > other) other = $2 - $1; if ($1 >= from && $2 <= to) during++ }
+        END { print longest + 0, other + 0, during + 0 }' "$scratch/web.times" "$scratch/other.times")
+}
+said() { grep -qE "$1" <<< "$(docker logs vexxel 2>&1)" || { echo "the server did not say: $1" >&2; exit 1; }; }
+word() { op greeting/lib.blood 'pub fn word' "pub fn word() -> str { \\\"$1\\\" }"; }
+# `web` with a lock, so that no two of it run at once, and `BEFORE`, then `SERVE`.
+main_with() { # BEFORE SERVE
+    op web/main.blood 'pub fn main' "pub fn main() -> u8 {\\n    provide { std.sys.Host } {\\n        provide { Web } {\\n            try {\\n                let .Some(held) = std.sys.Fs.try_lock_path(\\\"only-one\\\")? else { return 1u8 }\\n                defer std.sys.Fs.Lock.release(move held)\\n                $1\\n                $2\\n                0u8\\n            } catch { _ => 1u8 }\\n        }\\n    }\\n}"
+}
+# The store keeps the `main` that did not start: a rollback moves the deployment alone. Put a valid
+# one back, or the next publish builds that one again.
+succeeded "$(publish "$locking")"
+is "with a program that starts again" "$(web)" 'hey, ana'
+gap "$(word ho)"
+echo "switch from an app with nothing to save: a client waited ${waited} ms"
+# This one holds what it has to save until it is asked to stop, and takes a second to write it.
+signals='let signals = std.sys.Signals.open([std.sys.Signal.Term])?\n                defer std.sys.Signals.close(move signals) ?? ()'
+saves='let listener = http.listen_on(http.LOOPBACK, 3000u16)?\n                defer std.sys.Net.close(move listener) ?? ()\n                http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?\n                std.sys.Clock.sleep(std.time.millis(1000))\n                std.sys.write_text(\"saved-${std.sys.Process.pid()}\", \"saved\")?'
+succeeded "$(publish "$(main_with "$signals" "$saves")")"
+saved() { # PID: what that process wrote when it was asked to stop
+    docker cp "vexxel:/data/vexxel/apps/web/files/saved-$1" "$scratch/saved" && cat "$scratch/saved"
+}
+pid=$(header_of x-child-pid)
+gap "$(word yo)"
+is "what the replaced process saved" "$(saved "$pid")" saved
+said "child $pid ended when asked to stop, after [0-9]+ ms: exit code 0"
+is "served by the new one" "$(web)" 'yo, ana'
+echo "switch from an app that saves for 1000 ms: a client waited ${waited} ms"
+pid=$(header_of x-child-pid)
+control_api -o /dev/null -X POST "https://$control/control/apps/web/rollback"
+is "served after a rollback" "$(web)" 'ho, ana'
+is "what the rolled back process saved" "$(saved "$pid")" saved
+# A server stop asks each process too, and waits for it. The store's program still saves, and one
+# more publish puts it in place of the version rolled back to.
+succeeded "$(publish "$(word hi)")"
+pid=$(header_of x-child-pid)
+docker stop vexxel >/dev/null
+is "the stopped server's exit code" "$(docker inspect -f '{{.State.ExitCode}}' vexxel)" 0
+is "what the process saved at the server's stop" "$(saved "$pid")" saved
+docker start vexxel >/dev/null
+control_api --retry 120 --retry-delay 1 --retry-all-errors -o /dev/null "https://$control/control/apps"
+is "served after the stop" "$(web)" 'hi, ana'
+# One that takes the signal and never reads it does not hold up a switch beyond the time given.
+ignores=$(main_with "$signals" 'http.serve(3000)?')
+succeeded "$(publish "$ignores")"
+pid=$(header_of x-child-pid)
+gap "$(word yes)"
+is "served after an app that ignores the request" "$(web)" 'yes, ana'
+said "child $pid did not stop within 5 s and is killed"
+[ "$during" -gt 0 ] || { echo "another app answered nothing while web waited ${waited} ms" >&2; exit 1; }
+echo "switch from an app that ignores the request: a client waited ${waited} ms, another app answered $during times meanwhile, at most ${other} ms"
+# The operator sets the time, on the same data.
+docker rm -f vexxel >/dev/null
+docker run -d --name vexxel -p "127.0.0.1:${VEXXEL_PORT:-8080}:8080" -p "127.0.0.1:${VEXXEL_CONTROL_PORT:-8081}:8081" \
+    -v vexxel-procs-data:/data vexxel:local --stop-grace-seconds 1 >/dev/null
+control_api --retry 120 --retry-delay 1 --retry-all-errors -o /dev/null "https://$control/control/apps"
+is "served with another grace" "$(web)" 'yes, ana'
+pid=$(header_of x-child-pid)
+gap "$(word aye)"
+said "child $pid did not stop within 1 s and is killed"
+echo "with --stop-grace-seconds 1: a client waited ${waited} ms"
+# --- end of child stop ---
