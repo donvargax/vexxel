@@ -7,11 +7,15 @@
 /// Children are started by this loop's thread through `dies_with_server` (procs.blood), so none
 /// is left when the server dies, however and whenever it dies.
 ///
+/// A child the relay has done with is asked to stop with `SIGTERM`, so that it can save, and killed
+/// only if it has not ended after `--stop-grace-seconds` (`ask_to_stop`, `reap`). The loop waits
+/// for none of them: the app's requests wait, and every other app is served.
+///
 /// An app has one process at a time, so that what only one process can hold, a lock on a file say,
 /// is free for the next version. A deploy or a rollback asks for the switch through `Gate`
-/// (`Switch`, gate.blood). Requests that come then wait. The old process is killed once it has no
+/// (`Switch`, gate.blood). Requests that come then wait. The old process is asked to stop once it has no
 /// request without a reply and no reply of a stated length left to send; a reply of no stated
-/// length is a stream, and is cut short. Then the new one is started. When it ends before it
+/// length is a stream, and is cut short. Once it has ended the new one is started. When it ends before it
 /// listens, the old one is started again. Nothing puts an end to one that does neither, unless the
 /// app has a startup check.
 ///
@@ -19,7 +23,8 @@
 /// while its checks say so, ended when they order it, and rested before each restart as a native
 /// app in the server's process is. An order that ends the new process of a switch lets the switch
 /// go on: a failed check does not bring back the version before.
-/// No fake test starts a child: `.github/scripts/image-test.sh` ("child switch") runs the switch.
+/// No fake test starts a child: `.github/scripts/image-test.sh` ("child switch", "child stop") runs
+/// the switch and the stop.
 ///
 /// Flow of a connection: `HEAD` (the request's head) -> `WAIT` (the child to listen) -> `DIAL` ->
 /// `RELAY` -> `DRAIN` (the reply is out; the client closes).
@@ -33,6 +38,8 @@ priv const WAIT: u8 = 1
 priv const DIAL: u8 = 2
 priv const RELAY: u8 = 3
 priv const DRAIN: u8 = 4
+
+priv const SIGTERM: i32 = 15
 
 priv const LISTENER: u64 = 18446744073709000000u64
 
@@ -57,6 +64,8 @@ priv struct Child {
     id: str,
     /// How many replies to ordinary requests it has begun.
     answered: u64,
+    /// 0 until it is asked to stop; then when it is killed if it still runs.
+    kill_at: u64,
 }
 
 /// A checked app with no process until `until_ns`, and how often its version `id` was restarted.
@@ -108,7 +117,10 @@ priv struct Relay {
     /// The lanes' port on loopback.
     inner: u16,
     poll: std.sys.Poller,
-    listener: std.os.Fd,
+    /// `.None` once the server is stopping.
+    listener: Option<std.os.Fd>,
+    /// How long a child asked to stop is given; 0 kills it at once.
+    grace_ns: u64,
     conns: Vec<Option<Conn>>,
     free: Vec<u64>,
     /// Slots closed in this turn, free from the next, so a stale event finds no new connection.
@@ -310,7 +322,7 @@ priv fn start_child(data: str, app: str, library: str) -> Result<Child, str> nee
         let child: std.sys.IoChild = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
         let pid: u32 = std.sys.IoChild.pid(child)
         let now: u64 = std.sys.Clock.now()
-        .Ok(Child { library: library.clone(), app: app.clone(), pid, io: move child, port: 0, conns: 0, retired: false, began: now, look_at: now, look_ns: 1000000, id: version_of(library), answered: 0 })
+        .Ok(Child { library: library.clone(), app: app.clone(), pid, io: move child, port: 0, conns: 0, retired: false, began: now, look_at: now, look_ns: 1000000, id: version_of(library), answered: 0, kill_at: 0 })
     } catch {
         std.sys.IoError { path, .. } => .Err("the server could not start the app: cannot use $path"),
     }
@@ -337,7 +349,7 @@ priv fn empty_child(move old: Option<Child>) needs { std.sys.Process } {
 }
 
 priv fn ended(move child: Child) needs { std.sys.Process } {
-    let Child { library: _, app: _, pid: _, io, port: _, conns: _, retired: _, began: _, look_at: _, look_ns: _, id: _, answered: _ } = move child
+    let Child { library: _, app: _, pid: _, io, port: _, conns: _, retired: _, began: _, look_at: _, look_ns: _, id: _, answered: _, kill_at: _ } = move child
     std.sys.IoChild.abort(move io)
 }
 
@@ -346,9 +358,7 @@ priv fn drop_child(mut r: Relay, slot: u64) needs { std.sys.Process, std.sys.Std
     let old: Option<Child> = std.mem.replace<Option<Child>>(mut r.children[slot], .None)
     match move old {
         .Some(child) => {
-            let _ = r.by_library.remove(child.library)
-            let waiting: Vec<u64> = std.mem.replace<Vec<u64>>(mut r.starting, Vec.new<u64>())
-            for at in waiting { if at != slot { r.starting.push(at) } }
+            forget(mut r, slot, child.library)
             std.sys.Stdio.eprintln("vexxeld: child ${child.pid} was stopped")
             ended(move child)
         },
@@ -356,18 +366,113 @@ priv fn drop_child(mut r: Relay, slot: u64) needs { std.sys.Process, std.sys.Std
     }
 }
 
-/// Whether the child in `slot` has exited.
-priv fn exited(mut r: Relay, slot: u64) -> bool needs { std.sys.Process } {
-    if slot >= r.children.len() { return true }
+/// Takes the child in `slot` out of what new requests and starts are given.
+priv fn forget(mut r: Relay, slot: u64, library: str) {
+    if r.by_library.lookup(library) is .Some(at) && at == slot { let _ = r.by_library.remove(library) }
+    let waiting: Vec<u64> = std.mem.replace<Vec<u64>>(mut r.starting, Vec.new<u64>())
+    for at in waiting { if at != slot { r.starting.push(at) } }
+}
+
+/// How the child in `slot` ended; `.None` while it runs.
+priv fn ending(mut r: Relay, slot: u64) -> Option<std.sys.Exit> needs { std.sys.Process } {
+    if slot >= r.children.len() { return .Some(std.sys.Exit.Unknown) }
     let old: Option<Child> = std.mem.replace<Option<Child>>(mut r.children[slot], .None)
     match move old {
         .Some(child) => {
             let gone: Option<std.sys.Exit> = child.io.try_wait() catch { std.sys.IoError { .. } => .None }
             let back: Option<Child> = std.mem.replace<Option<Child>>(mut r.children[slot], .Some(move child))
             empty_child(move back)
-            gone is .Some(_)
+            gone
         },
-        .None => true,
+        .None => .Some(std.sys.Exit.Unknown),
+    }
+}
+
+/// Whether the child in `slot` has exited.
+priv fn exited(mut r: Relay, slot: u64) -> bool needs { std.sys.Process } { ending(mut r, slot) is .Some(_) }
+
+/// Whether a child of `app` was asked to stop and is still there. No other is started until it has
+/// gone.
+priv fn stopping(r: Relay, app: str) -> bool {
+    for slot in 0u64..r.children.len() {
+        if r.children[slot] is .Some(child) && child.app == app && child.kill_at != 0 { return true }
+    }
+    false
+}
+
+/// Asks the child in `slot` to stop, so that it can save first, and cuts its streams short; `reap`
+/// kills it if it does not end in time. One that has ended, or has no time to end, is dropped now.
+priv fn ask_to_stop(mut r: Relay, slot: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let (pid, library, asked): (u32, str, bool) = match r.children[slot] { .Some(child) => (child.pid, child.library.clone(), child.kill_at != 0), .None => return }
+    if asked { return }
+    if r.grace_ns == 0 || exited(mut r, slot) {
+        drop_child(mut r, slot)
+        return
+    }
+    forget(mut r, slot, library)
+    match move std.mem.replace<Option<Child>>(mut r.children[slot], .None) {
+        .Some(child) => {
+            child.kill_at = std.u64.saturating_add(std.sys.Clock.now(), r.grace_ns)
+            empty_child(std.mem.replace<Option<Child>>(mut r.children[slot], .Some(move child)))
+        },
+        .None => (),
+    }
+    // One that ended since is reaped like any other.
+    std.sys.Process.kill(pid.to_u64(), SIGTERM) ?? ()
+    for at in 0u64..r.conns.len() {
+        let stream: bool = match r.conns[at] { .Some(c) => c.pid == pid && c.child is .Some(_) && c.head_done && !c.sized && !c.up_eof, .None => false }
+        if !stream { continue }
+        match move std.mem.replace<Option<Conn>>(mut r.conns[at], .None) {
+            .Some(c) => close_conn(mut r, at, move c),
+            .None => (),
+        }
+    }
+}
+
+/// Drops each child that was asked to stop and has ended, and kills those whose time is over. The
+/// requests that waited for an app's last one are then given the version served.
+priv fn reap(mut r: Relay) needs { Children, Gate, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    for slot in 0u64..r.children.len() {
+        let (app, pid, kill_at): (str, u32, u64) = match r.children[slot] { .Some(child) => (child.app.clone(), child.pid, child.kill_at), .None => ("", 0u32, 0u64) }
+        if kill_at == 0 { continue }
+        match ending(mut r, slot) {
+            .Some(how) => {
+                let left: u64 = std.u64.saturating_sub(kill_at, std.sys.Clock.now())
+                let after: str = match how {
+                    .Code { code } => "exit code $code",
+                    .Signal { number } => "signal $number",
+                    .Unknown => "unknown",
+                }
+                std.sys.Stdio.eprintln("vexxeld: child $pid ended when asked to stop, after ${(r.grace_ns - std.num.min<u64>(left, r.grace_ns)) / 1000000} ms: $after")
+            },
+            .None => {
+                if std.sys.Clock.now() < kill_at { continue }
+                std.sys.Stdio.eprintln("vexxeld: child $pid did not stop within ${r.grace_ns / 1000000000} s and is killed")
+            },
+        }
+        drop_child(mut r, slot)
+        if !stopping(r, app) && !switch_holds(r, app) { released(mut r, app) }
+    }
+}
+
+/// Takes no more connections, closes those there are, and stops every child, all at once.
+priv fn shut(mut r: Relay) needs { Children, Gate, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    match move std.mem.replace<Option<std.os.Fd>>(mut r.listener, .None) {
+        .Some(fd) => std.sys.Net.close_quiet(move fd),
+        .None => (),
+    }
+    for at in 0u64..r.conns.len() {
+        match move std.mem.replace<Option<Conn>>(mut r.conns[at], .None) {
+            .Some(c) => close_conn(mut r, at, move c),
+            .None => (),
+        }
+    }
+    for slot in 0u64..r.children.len() { ask_to_stop(mut r, slot) }
+    loop {
+        reap(mut r)
+        let left: bool = for slot in 0u64..r.children.len() { if r.children[slot] is .Some(_) { break true } } else { false }
+        if !left { break }
+        std.sys.Clock.sleep(std.time.millis(1))
     }
 }
 
@@ -444,7 +549,7 @@ priv fn switch_holds(r: Relay, app: str) -> bool {
 priv fn owing(r: Relay, app: str, library: str) -> bool {
     let other: bool = false
     for slot in 0u64..r.children.len() {
-        if r.children[slot] is .Some(child) && child.app == app && child.library != library { other = true }
+        if r.children[slot] is .Some(child) && child.app == app && child.library != library && child.kill_at == 0 { other = true }
     }
     if !other { return false }
     for at in 0u64..r.conns.len() {
@@ -453,9 +558,9 @@ priv fn owing(r: Relay, app: str, library: str) -> bool {
     false
 }
 
-/// Kills and reaps the child in `slot`. Requests that waited for it to listen wait for the switch
-/// instead.
-priv fn stop_child(mut r: Relay, slot: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } {
+/// Asks the child in `slot` to stop (`ask_to_stop`). Requests that waited for it to listen wait for
+/// the switch, or for it to have gone, instead.
+priv fn stop_child(mut r: Relay, slot: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let pid: u32 = match r.children[slot] { .Some(child) => child.pid, .None => return }
     for at in 0u64..r.conns.len() {
         match move std.mem.replace<Option<Conn>>(mut r.conns[at], .None) {
@@ -469,11 +574,11 @@ priv fn stop_child(mut r: Relay, slot: u64) needs { std.sys.Net, std.sys.Poll, s
             .None => (),
         }
     }
-    drop_child(mut r, slot)
+    ask_to_stop(mut r, slot)
 }
 
 /// Stops each child of `app` that does not run `library`.
-priv fn stop_others(mut r: Relay, app: str, library: str) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } {
+priv fn stop_others(mut r: Relay, app: str, library: str) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     for slot in 0u64..r.children.len() {
         let other: bool = match r.children[slot] { .Some(child) => child.app == app && child.library != library, .None => false }
         if other { stop_child(mut r, slot) }
@@ -520,7 +625,7 @@ priv fn supervise(mut r: Relay) needs { Gate, Children, std.sys.Fs, std.sys.Proc
         let order: Option<Stop> = Children.ordered(app)
         for slot in 0u64..r.children.len() {
             let found: Option<(u32, str, str, u64, bool)> = match r.children[slot] {
-                .Some(child) => if child.app == app { .Some((child.pid, child.id.clone(), child.library.clone(), child.began, child.port != 0)) } else { .None },
+                .Some(child) => if child.app == app && child.kill_at == 0 { .Some((child.pid, child.id.clone(), child.library.clone(), child.began, child.port != 0)) } else { .None },
                 .None => .None,
             }
             let .Some((pid, id, library, began, listens)) = found else { continue }
@@ -537,7 +642,7 @@ priv fn supervise(mut r: Relay) needs { Gate, Children, std.sys.Fs, std.sys.Proc
                 stop_child(mut r, slot)
             }
         }
-        if switch_holds(r, app) { continue }
+        if switch_holds(r, app) || stopping(r, app) { continue }
         match current(r.data, r.program, app) {
             .Child { id, library } => {
                 if r.by_library.lookup(library) is .Some(_) { continue }
@@ -559,7 +664,7 @@ priv fn report(r: Relay) needs { Gate, Children, std.sys.Clock } {
     for app in r.checked {
         let seen: Seen = Seen { running: .None, resting_ns: 0, why: "" }
         for slot in 0u64..r.children.len() {
-            if r.children[slot] is .Some(child) && child.app == app && !child.retired {
+            if r.children[slot] is .Some(child) && child.app == app && !child.retired && child.kill_at == 0 {
                 let waiting: u64 = 0
                 for at in 0u64..r.conns.len() {
                     if r.conns[at] is .Some(c) && c.child is .Some(on) && on == slot && (c.phase == DIAL || c.phase == RELAY) && !c.head_done { waiting += 1 }
@@ -595,10 +700,14 @@ priv fn switching(mut r: Relay) needs { Children, Gate, std.sys.Fs, std.sys.Proc
     if !started {
         if owing(r, s.app, s.library) { return }
         let before: str = match current(r.data, r.program, s.app) { .Child { id: _, library } => library.clone(), _ => "" }
-        let ran: str = if before != s.library && r.by_library.lookup(before) is .Some(_) { before.clone() } else { "" }
+        // A turn before this one may have asked it to stop already.
+        let ran: str = if before != s.library && r.by_library.lookup(before) is .Some(_) { before.clone() } else { old.clone() }
         stop_others(mut r, s.app, s.library)
         // The version asked for may have a child that ended with no request to find that out.
         if r.by_library.lookup(s.library) is .Some(slot) && exited(mut r, slot) { stop_child(mut r, slot) }
+        // Its turn comes once what was asked to stop has gone; what ran is remembered until then.
+        r.hold = .Some(Hold { app: s.app.clone(), old: ran.clone(), started: false })
+        if stopping(r, s.app) { return }
         r.hold = .Some(Hold { app: s.app.clone(), old: ran.clone(), started: true })
         if child_of(mut r, s.app, s.library) is .Err(why) { not_started(mut r, s, ran, why) }
         return
@@ -696,6 +805,12 @@ priv fn attach(mut r: Relay, mut c: Conn) needs { Children, Gate, std.sys.Fs, st
                     return
                 }
             }
+            if stopping(r, c.app) {
+                c.child = .None
+                c.pid = 0
+                c.phase = WAIT
+                return
+            }
             match child_of(mut r, c.app, library) {
                 .Ok(slot) => {
                     c.id = id.clone()
@@ -756,7 +871,9 @@ priv fn child_failed(mut r: Relay, mut c: Conn, resend: bool) needs { Children, 
     counted_off(mut r, mut c)
     if slot is .Some(at) {
         let same: bool = at < r.children.len() && (match r.children[at] { .Some(child) => child.pid == pid, .None => false })
-        if dead && same {
+        // One that was asked to stop did not crash.
+        let asked: bool = at < r.children.len() && (match r.children[at] { .Some(child) => child.kill_at != 0, .None => false })
+        if dead && same && !asked {
             let ran: Option<(str, str, u64)> = match r.children[at] { .Some(child) => .Some((child.id.clone(), child.library.clone(), child.began)), .None => .None }
             if checked && ran is .Some((id, library, began)) && !switch_starts(r, c.app, library) {
                 rest(mut r, c.app, id, began, "the app crashed", .None)
@@ -949,7 +1066,7 @@ priv fn empty_conn(mut r: Relay, slot: u64, move old: Option<Conn>) needs { std.
 
 priv fn accept(mut r: Relay) needs { Children, Gate, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     try {
-        let client: std.os.Fd = std.sys.Net.accept_nonblocking(r.listener)?
+        let client: std.os.Fd = match r.listener { .Some(at) => std.sys.Net.accept_nonblocking(at)?, .None => return }
         try { std.sys.Net.set_nonblocking(client, true)? } catch {
             std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("vexxeld: a connection may hold up the others: ${kind.message()}"),
         }
@@ -1030,21 +1147,22 @@ priv fn look(mut r: Relay) -> Option<u64> needs { Children, Gate, std.sys.Fs, st
     next
 }
 
-priv fn swept(mut r: Relay) needs { std.sys.Process, std.sys.Stdio } {
+priv fn swept(mut r: Relay) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     if !r.retiring { return }
     let left: bool = false
     for slot in 0u64..r.children.len() {
-        let over: bool = match r.children[slot] { .Some(child) => child.retired && child.conns == 0, .None => false }
-        if over { drop_child(mut r, slot) }
-        else if r.children[slot] is .Some(child) && child.retired { left = true }
+        let over: bool = match r.children[slot] { .Some(child) => child.retired && child.conns == 0 && child.kill_at == 0, .None => false }
+        if over { ask_to_stop(mut r, slot) }
+        else if r.children[slot] is .Some(child) && child.retired && child.kill_at == 0 { left = true }
     }
     r.retiring = left
 }
 
-/// Serves the apps of `data` on `listener` until `stop`, then kills every child. `program` ends a
-/// built program's name, and `inner` is the lanes' port. Run it on a
+/// Serves the apps of `data` on `listener` until `stop`, then stops every child. `program` ends a
+/// built program's name, `inner` is the lanes' port, and a child asked to stop is given `grace_s`
+/// seconds. Run it on a
 /// thread that lasts as long as the server: a child is killed when the thread that started it ends.
-pub fn relay(data: str, program: str, inner: u16, move listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Children, Gate, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn relay(data: str, program: str, inner: u16, grace_s: u64, move listener: std.os.Fd, stop: std.sync.WaitFlag) needs { Children, Gate, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
     try { std.sys.Net.set_nonblocking(listener, true)? } catch {
         std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("vexxeld: the public door may wait on one connection: ${kind.message()}"),
     }
@@ -1058,16 +1176,18 @@ pub fn relay(data: str, program: str, inner: u16, move listener: std.os.Fd, stop
     try { std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))? } catch {
         std.sys.IoError { .. } => std.sys.Stdio.eprintln("vexxeld: cannot watch the public door"),
     }
-    let r: Relay = Relay { data: data.clone(), program: program.clone(), inner, poll, listener: move listener, conns: Vec.new_linear<Option<Conn>>(), free: Vec.new<u64>(), freed: Vec.new<u64>(), children: Vec.new_linear<Option<Child>>(), by_library: Map.new<str, u64>(), starting: Vec.new<u64>(), retiring: false, hold: .None, checked: Children.checked(), rests: Map.new<str, Rested>() }
+    let r: Relay = Relay { data: data.clone(), program: program.clone(), inner, poll, listener: .Some(move listener), grace_ns: std.u64.saturating_mul(grace_s, 1000000000), conns: Vec.new_linear<Option<Conn>>(), free: Vec.new<u64>(), freed: Vec.new<u64>(), children: Vec.new_linear<Option<Child>>(), by_library: Map.new<str, u64>(), starting: Vec.new<u64>(), retiring: false, hold: .None, checked: Children.checked(), rests: Map.new<str, Rested>() }
     let events: Vec<std.sys.PollEvent> = []
     while !stop.wait_timeout(0) {
+        reap(mut r)
         switching(mut r)
         supervise(mut r)
         report(r)
         let look_in: Option<u64> = look(mut r)
         events.clear()
-        // A switch moves on between events too.
-        let most: u64 = if r.hold is .Some(_) { 1000000 } else { 100000000 }
+        // A switch moves on between events too, and so does a stop.
+        let asked: bool = for slot in 0u64..r.children.len() { if r.children[slot] is .Some(child) && child.kill_at != 0 { break true } } else { false }
+        let most: u64 = if r.hold is .Some(_) || asked { 1000000 } else { 100000000 }
         let limit: u64 = std.num.min<u64>(look_in ?? most, most)
         try { let _ = std.sys.Poll.wait(mut r.poll, mut events, .Some(limit))? } catch {
             std.sys.IoError { .. } => {
@@ -1088,11 +1208,13 @@ pub fn relay(data: str, program: str, inner: u16, move listener: std.os.Fd, stop
         r.freed.clear()
     }
     Gate.switch_to(.Some(Switch { app: "", library: "", phase: .Stopped, why: "" }))
+    shut(mut r)
     finished(move r)
 }
 
+/// What is left once `shut` has closed the connections and stopped the children.
 priv fn finished(move r: Relay) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } {
-    let Relay { data: _, program: _, inner: _, poll, listener, conns, free: _, freed: _, children, by_library: _, starting: _, retiring: _, hold: _, checked: _, rests: _ } = move r
+    let Relay { data: _, program: _, inner: _, poll, listener, grace_ns: _, conns, free: _, freed: _, children, by_library: _, starting: _, retiring: _, hold: _, checked: _, rests: _ } = move r
     for c in move conns {
         match move c {
             .Some(one) => {
@@ -1104,7 +1226,7 @@ priv fn finished(move r: Relay) needs { std.sys.Net, std.sys.Poll, std.sys.Proce
         }
     }
     for child in move children { empty_child(move child) }
-    std.sys.Net.close_quiet(move listener)
+    if move listener is .Some(fd) { std.sys.Net.close_quiet(move fd) }
     try { std.sys.Poll.close(mut poll)? } catch {
         std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("vexxeld: cannot close the public door's poller: ${kind.message()}"),
     }

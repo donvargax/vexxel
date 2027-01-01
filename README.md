@@ -869,8 +869,8 @@ docker volume rm vexxel-procs-data
   refused.
 - The old process is first left to finish each request it has not answered, and each reply that
   states its length. A reply that does not, such as a stream or an upgraded connection, is cut
-  short. The process is then killed, not asked to stop: what it holds only in memory is lost, so an
-  app has to have saved what it answered for. A request that never ends holds up the switch.
+  short. The process is then asked to stop, as below. A request that never ends holds
+  up the switch.
 - A version that does not build is refused (`module.invalid`) while the old process runs on,
   untouched.
 - A version that builds, and whose process ends before it listens, is refused (`start.failed`), and
@@ -892,7 +892,25 @@ docker volume rm vexxel-procs-data
   503. A reply it had begun is cut short: the client has its status already, and can tell by the
   missing bytes only when the reply gave a length or was chunked. There is no growing delay before
   the next start, unlike an app in the server's process, unless the app has [checks](#checks).
-- It is killed when the server ends, however the server ends. Processes it starts itself are not.
+- It ends with the server. A server stopped with `SIGTERM` or `SIGINT` asks it to stop first; one
+  that dies any other way takes it along at once. Processes it starts itself are not ended.
+
+**Stopping a process.** Before a switch, a rollback, a restart that a [check](#checks) orders and a server stop, the server
+sends the process `SIGTERM` and gives it time to end by itself, so that it can save what it holds in
+memory. A program takes the signal as it does anywhere: open it with `std.sys.Signals.open` before
+any thread starts, serve with `http.serve_on_signals` or `run_on_signals`, and save once that
+returns.
+
+- The time is 5 seconds; `--stop-grace-seconds N` sets another, and 0 kills at once. In the image,
+  options go after its name: `docker run ... $image --stop-grace-seconds 30`.
+- A process that has not ended by then is killed, and the switch goes on. What it had only in
+  memory is lost, so an app must still save what it cannot lose before it answers for it.
+- The app's requests wait meanwhile, so a switch takes as much longer as the old process takes to
+  stop. Other apps are served as usual.
+- A program that takes no signals ends at once, as `SIGTERM` does by default. One that opens the
+  signal and never reads it, or that takes too long, makes every switch of it take the whole time.
+- A server stop asks all processes at once. `docker stop` kills a container after 10 seconds unless
+  `-t` gives it longer, so with a grace near that or above it, stop with `docker stop -t`.
 
 **What works.** Live editing, try and publish; `vexxel deploy --native` and `vexxel rollback`;
 requests to one app overlap as they would without Vexxel; request and reply bytes are passed on as
