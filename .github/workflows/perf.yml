@@ -1,5 +1,5 @@
 # Speed and resource use of the server, main beside the change, on every pull request and push to
-# main: the job's summary has the figures. It only reports. No step fails the job, so nothing here
+# main, with the child app also built by the suspend compiler: the job's summary has the figures. It only reports. No step fails the job, so nothing here
 # can fail a build or block a merge; what could not be measured is said in the summary. It runs no
 # tests (ci.yml does).
 #

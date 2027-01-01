@@ -7,6 +7,8 @@
 #   relay-*, direct-*        a native app as a process of its own: through the server (--procs), and
 #                            the same program run by itself and asked on its own port. The two take
 #                            turns to go first.
+#   the suspend side         relay-* and direct-* again, with the app built by the state-machine
+#                            compiler, under the candidate's server. It takes turns with the others.
 #
 # A step is named before it starts, so that the log of a run that stops moving says where. The
 # quick request of a waiting load has until that load ends: one not answered by then is given up
@@ -62,16 +64,25 @@ stop() {
 }
 trap stop EXIT
 
+# SIDE: the side whose server, command and LLVM it uses. The suspend side has a toolchain of its
+# own for apps and nothing else.
+server_side() {
+    if [ "$1" = suspend ]; then echo candidate; else echo "$1"; fi
+}
+
 # SIDE MODE: a fresh server process. MODE is inside (apps in the server) or child.
 start() {
     dir=$out/$1
     data=$dir/data-$2
-    local program=$dir/vexxeld args=(--native "$dir/native") log=$dir/server-$2.log
+    mkdir -p "$dir"
+    local from=$out/$(server_side "$1")
+    local program=$from/vexxeld args=(--native "$from/native") log=$dir/server-$2.log
     if [ "$2" = child ]; then
-        program=$dir/vexxeld-live
-        args=(--compiler "$dir/procs/blood" --procs "$dir/procs")
+        # The live compiler is the shipping one; only the apps' toolchain is this side's.
+        program=$from/vexxeld-live
+        args=(--compiler "$from/procs/blood" --procs "$dir/procs")
     fi
-    PATH=$dir/llvm/bin:$PATH "$program" serve --public "$public" --control "$control" --data "$data" \
+    PATH=$from/llvm/bin:$PATH "$program" serve --public "$public" --control "$control" --data "$data" \
         --limits "$out/limits.json" "${args[@]}" >"$log" 2>&1 &
     server=$!
     # Until it answers, for as long as it runs.
@@ -92,9 +103,10 @@ control_curl() {
 
 # APP FOLDER: a native app, built by the server.
 deploy_native() {
-    [ -x "$dir/vexxel" ] || return 1
+    local command=$out/$(server_side "${dir##*/}")/vexxel
+    [ -x "$command" ] || return 1
     VEXXEL_SERVER=https://$control VEXXEL_KEY_FILE=$data/key VEXXEL_CA=$data/tls/ca.pem \
-        "$dir/vexxel" deploy "$kit/apps/$2" --native --app "$1"
+        "$command" deploy "$kit/apps/$2" --native --app "$1"
 }
 
 deploy() {
@@ -114,11 +126,12 @@ deploy() {
 }
 
 # Deploy once on each side: a native build takes minutes, and a restart finds it built.
-for side in base candidate; do
+for side in base candidate suspend; do
     for mode in inside child; do
         scenarios="native waiting"
         [ "$mode" = child ] || scenarios="native wasm waiting"
         [ -d "$out/$side" ] || continue
+        [ "$side" != suspend ] || [ "$mode" = child ] || continue
         echo "deploying: $side ($mode)"
         say "starting the server"
         if ! start "$side" "$mode"; then echo "$side: the server did not start ($mode)" >>"$out/problems"; continue; fi
@@ -151,6 +164,7 @@ listening_port() {
 
 ticks() { awk '{print $14 + $15}' "/proc/$1/stat"; }
 peak() { awk '/^VmHWM:/{print $2}' "/proc/$1/status"; }
+threads() { awk '/^Threads:/{print $2}' "/proc/$1/status"; }
 
 # WHY: the quick request of the load that is running gave no figure.
 unanswered() {
@@ -173,7 +187,7 @@ measure() {
     esac
     local url=http://$public/$name/$path quick=http://$public/$name/fast
     local threads=$((clients < 4 ? clients : 4)) child= port program
-    local before= app_before= probe= answer
+    local before= app_before= probe= answer server_threads= app_threads=
     mkdir "$run"
     if [ "$route" = direct ]; then
         # The program the server built, in the folder the server runs it in, with no server.
@@ -219,9 +233,12 @@ measure() {
     say "loading"
     wrk -t"$threads" -c"$clients" -d"${SECONDS_LOAD}s" --latency --timeout 30s -H "$close" "$url" >"$run/wrk.log" 2>&1 &
     load=$!
+    # Halfway through: the threads of each process. One that has ended has none to count.
+    sleep $((SECONDS_LOAD / 2))
+    [ -z "$server" ] || server_threads=$(threads "$server") || :
+    [ -z "$child" ] || app_threads=$(threads "$child") || :
     if [ "$kind" = waiting ]; then
         # One quick request while the others wait, beside the script: it may never be answered.
-        sleep $((SECONDS_LOAD / 2))
         say "quick request"
         curl -sS --fail -H "$close" -o /dev/null -w '%{time_total}' "$quick" >"$run/probe" 2>"$run/probe.log" &
         asked=$!
@@ -251,15 +268,18 @@ measure() {
             echo "app_ticks=$(($(ticks "$child") - app_before))"
             echo "app_peak_kib=$(peak "$child")"
         fi
+        [ -z "$server_threads" ] || echo "threads=$server_threads"
+        [ -z "$app_threads" ] || echo "app_threads=$app_threads"
+        [ "$kind" != waiting ] || echo "asked=1"
         [ -z "$probe" ] || echo "probe_s=$probe"
     } >"$run/meta"
 }
 
 for round in $(seq "$ROUNDS"); do
-    sides="base candidate"
+    sides="base candidate suspend"
     routes="relay direct"
     if [ $((round % 2)) = 0 ]; then
-        sides="candidate base"
+        sides="suspend candidate base"
         routes="direct relay"
     fi
     pairs=(native wasm waiting)
@@ -269,6 +289,8 @@ for round in $(seq "$ROUNDS"); do
     for pair in "${pairs[@]}"; do
         for side in $sides; do
             [ -d "$out/$side" ] || continue
+            # The suspend side has child apps only.
+            case $side:$pair in suspend:native | suspend:wasm | suspend:waiting) continue ;; esac
             for scenario in $pair; do
                 echo "round $round: $scenario, $side"
                 if ! measure "$side" "$scenario" "$round"; then
