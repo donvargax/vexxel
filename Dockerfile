@@ -2,7 +2,7 @@
 # (collector and read API), and the sample apps.
 # The image that holds the compiler; see `live-compiler` below. A `FROM` sees only what is declared
 # before the first one.
-ARG LIVE_COMPILER=ghcr.io/donvargax/blood-live-edit:302c7e76fb27a9a3367e65b987b285d8b8bc8104@sha256:3e757e09d2d82b83a3effa37f111e49ee126302dd3aa765294b781c99fe2b89f
+ARG LIVE_COMPILER=ghcr.io/donvargax/blood-live-edit:b088780f5c055c14f16cb7c603fce3cd6aeca95d@sha256:c0c58b91701c91ae6ec6abfd14e0a9a79543341b91ac8bd738fa1de859470411
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS base
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libc6-dev libgcc-13-dev && \
     rm -rf /var/lib/apt/lists/*

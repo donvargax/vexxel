@@ -8,8 +8,11 @@
 #   native-compiler.sh memory LABEL  prints the job's peak memory so far, where the kernel says
 #
 # key and build need the stock `blood`; build needs curl, git and xz too, and a C library's headers.
+# The fork is built by the stock Blood it forks, which may be older than the one workspace.blood
+# pins: `blood` installs that one under ~/.blood.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+base=0.0.28 # the Blood version the fork in native/suspend.pin is a fork of
 commit() {
   local found
   found=$(sed -n 's|^ghcr\.io/donvargax/blood-suspend:\([0-9a-f]\{40\}\)@.*|\1|p' native/suspend.pin)
@@ -28,7 +31,8 @@ case ${1:-} in
     ;;
   build)
     at=$(commit)
-    stock=$(dirname "$(command -v blood)")
+    blood toolchain install "$base"
+    stock=$HOME/.blood/toolchains/v$base
     src=$(mktemp -d)
     plain=$(mktemp -d)
     trap 'rm -rf "$src" "$plain"' EXIT

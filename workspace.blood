@@ -3,7 +3,7 @@
 Workspace {
     members: ["pkg/*"]
     // The compiler, for every machine and CI. After changing it, run `blood pkg update`.
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
     // What the server's HTTP library needs beyond what it is given.
     grants: [
         // Blood's SQLite, behind the apps' databases.
