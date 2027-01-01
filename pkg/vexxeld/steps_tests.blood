@@ -1343,6 +1343,8 @@ fn unseen(what: str) needs { Driver } fails { bdd.Failed } {
 /// was wanted; it is then recorded.
 fn not_told(path: str, got: Answer, status: u64, text: str) -> bool needs { Driver } fails { bdd.Failed } {
     if status != 200 || got.status != 200 || !got.body.starts_with("unavailable: ") { return false }
+    // Anywhere else those words are an ordinary answer, and have to be the expected one.
+    if Driver.mode()? != "wasm" { return false }
     unseen("$path with '$text' (${got.body})")?
     true
 }
