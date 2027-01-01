@@ -32,6 +32,8 @@ scratch=$(mktemp -d)
 finish() {
     status=$?
     if [ "$status" != 0 ]; then docker logs vexxel >&2 || true; fi
+    # `gap`'s two loops, when the script ends while they still ask.
+    [ -z "${probes:-}" ] || kill $probes 2>/dev/null || true
     docker rm -f vexxel >/dev/null 2>&1 || true
     docker volume rm vexxel-data vexxel-procs-data >/dev/null 2>&1 || true
     rm -f hello.wasm
@@ -248,10 +250,12 @@ gap() { # CHANGE
     local web_asking=$!
     asking /stream/slow/0 "$scratch/other.times" &
     local other_asking=$!
+    probes="$web_asking $other_asking"
     succeeded "$(publish "$1")"
     touch "$scratch/switched"
     wait "$web_asking"
     wait "$other_asking"
+    probes=
     read -r waited other during < <(awk '
         NR == FNR { if ($2 - $1 >= longest) { longest = $2 - $1; from = $1; to = $2 }; next }
         { if ($2 - $1 > other) other = $2 - $1; if ($1 >= from && $2 <= to) during++ }
@@ -263,6 +267,10 @@ word() { op greeting/lib.blood 'pub fn word' "pub fn word() -> str { \\\"$1\\\" 
 main_with() { # BEFORE SERVE
     op web/main.blood 'pub fn main' "pub fn main() -> u8 {\\n    provide { std.sys.Host } {\\n        provide { Web } {\\n            try {\\n                let .Some(held) = std.sys.Fs.try_lock_path(\\\"only-one\\\")? else { return 1u8 }\\n                defer std.sys.Fs.Lock.release(move held)\\n                $1\\n                $2\\n                0u8\\n            } catch { _ => 1u8 }\\n        }\\n    }\\n}"
 }
+# The store keeps the `main` that did not start: a rollback moves the deployment alone. Put a valid
+# one back, or the next publish builds that one again.
+succeeded "$(publish "$locking")"
+is "with a program that starts again" "$(web)" 'hey, ana'
 gap "$(word ho)"
 echo "switch from an app with nothing to save: a client waited ${waited} ms"
 # This one holds what it has to save until it is asked to stop, and takes a second to write it.
@@ -282,8 +290,8 @@ pid=$(header_of x-child-pid)
 control_api -o /dev/null -X POST "https://$control/control/apps/web/rollback"
 is "served after a rollback" "$(web)" 'ho, ana'
 is "what the rolled back process saved" "$(saved "$pid")" saved
-# A server stop asks each process too, and waits for it. The version served saves: publish one more.
-succeeded "$(publish "$(main_with "$signals" "$saves")")"
+# A server stop asks each process too, and waits for it. The store's program still saves, and one
+# more publish puts it in place of the version rolled back to.
 succeeded "$(publish "$(word hi)")"
 pid=$(header_of x-child-pid)
 docker stop vexxel >/dev/null
