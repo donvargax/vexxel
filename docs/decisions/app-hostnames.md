@@ -33,28 +33,32 @@ for no IP address. When the domains change, the server makes a new authority.
 
 ## Threat model
 
-Approved on 29 December 2026. Vexxel 0.6.0 has both guards. In its image only Wasm apps are served
-at a hostname over HTTPS; a [native app](native-apps.md) is not.
+This model was approved on 29 December 2026. Vexxel 0.6.0 has both guards. In its image only Wasm
+apps are served at a hostname over HTTPS. A [native app](native-apps.md) is not.
 
-**Protected:** what the user's browser trusts, and the traffic to the apps.
+### What is protected
 
-**Attackers:**
+The guards protect what the user's browser trusts and the traffic to the apps.
 
-1. Someone on the network between the user and the server.
-2. Someone who gets the authority's private key, from a copied data volume or backup, or through a
-   hosted native app, which runs with the server user's access and can read its files.
+### Who attacks
 
-**What the key is worth:** once a browser trusts the authority, its key can forge any website that
-the authority is good for. The first guard bounds which those are.
+One attacker is on the network between the user and the server. Another gets the authority's private
+key, either from a copied data volume or backup, or through a hosted native app, which runs with the
+server user's access and can read its files.
 
-**Guards:**
+Once a browser trusts the authority, its key can forge any website that the authority is good for.
+The first guard bounds which websites those are.
 
-1. The authority is limited to Vexxel's own names: `localhost` and the configured domain.
+### Guards
+
+1. The authority is good only for names under `localhost` and the configured domain, and for no IP
+   address.
 2. Trust is added only by an explicit `vexxel trust`, never automatically. The command says what it
    adds and how to undo it.
 
-**Accepted for now:** a native app can read the key, there is no renewal, and plain HTTP is still
-served.
+### Accepted for now
+
+A native app can read the key, there is no renewal, and plain HTTP is still served.
 
 ## Held by
 
