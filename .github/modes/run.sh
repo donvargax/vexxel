@@ -4,7 +4,7 @@
 # server's flag and each app's packaging differ (steps_tests.blood).
 #
 # usage: run.sh wasm|native|child OUT
-#   OUT/test.log          what `blood test` said
+#   OUT/test.json         what `blood test` found, one entry a scenario
 #   OUT/infrastructure    why nothing could be compared, when the setup failed
 # Exit 0 when the scenarios ran, whatever they found; 3 when they could not run.
 set -euo pipefail
@@ -14,7 +14,7 @@ out=$(cd "$2" && pwd)
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-rm -f "$out/infrastructure" "$out/test.log"
+rm -f "$out/infrastructure" "$out/test.json" "$out/test.log"
 step() {
     local name=$1
     shift
@@ -52,7 +52,12 @@ step scenarios-compile blood test pkg/vexxeld --tag binary --list
 echo "== scenarios ($mode)"
 # No cached verdicts: the modes differ only in the environment. The timeout is full-tests.sh's for
 # native builds, the same in every mode.
-rc=0
 BLOOD_NO_VERDICT_CACHE=1 BLOOD_TEST_TIMEOUT_MS=${BLOOD_TEST_TIMEOUT_MS:-1800000} \
-    blood test pkg/vexxeld --tag binary 2>&1 | tee "$out/test.log" || rc=${PIPESTATUS[0]}
-echo "$rc" >"$out/exit"
+    blood test pkg/vexxeld --tag binary --format=json >"$out/test.json" 2>"$out/test.log" || true
+if ! jq -e '.picked > 0 and (.refusals | length) == 0' "$out/test.json" >/dev/null; then
+    tail -n 40 "$out/test.log"
+    echo "blood test ran no scenario" >"$out/infrastructure"
+    echo "INFRASTRUCTURE FAILURE ($mode): blood test ran no scenario" >&2
+    exit 3
+fi
+jq -r '"\(.passed) passed, \(.failed) failed of \(.picked) picked"' "$out/test.json"

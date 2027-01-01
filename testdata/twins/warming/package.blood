@@ -5,7 +5,7 @@ Package {
     toolchain: "0.0.28"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "log", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
     ]
     grants: [
         Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }

@@ -36,8 +36,11 @@ pub layer Web: http.App needs { sql.Db } {
             }
             if path == "list" {
                 let rows: Vec<Vec<str>> = []
-                for found in sql"SELECT body FROM notes ORDER BY id".all<str>()? {
-                    rows.push([found.clone()])
+                match sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Query, "SELECT body FROM notes ORDER BY id", [], 0)? {
+                    .Rows { rows: found } => {
+                        for r in found.items { rows.push([(r.vals[0].as_str() ?? "").to_owned()]) }
+                    },
+                    _ => {},
                 }
                 return http.Response.json(200u16, Answer { changes: 0, rows })
             }
@@ -48,7 +51,7 @@ pub layer Web: http.App needs { sql.Db } {
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        provide { log.Stderr(log.Stderr.Config {}), std.tasks.PoolTasks, tls.Disabled } {
+        provide { std.Log.Null } { provide { log.Stderr(log.Stderr.Config {}), std.tasks.PoolTasks, tls.Disabled } {
             try {
                 provide { sql.sqlite.Open("notes.db", .{}) } {
                     sql.Db.exec_script("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL DEFAULT '')")?
@@ -60,6 +63,6 @@ pub fn main() -> u8 {
                 }
                 0u8
             } catch { _ => 1u8 }
-        }
+        } }
     }
 }

@@ -123,7 +123,7 @@ pub fn guest_bytes(name: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails
 /// scenarios in all three; the mode decides only the server's flag and how each app is packed.
 priv fn mode() -> str needs { std.sys.Env } fails { bdd.Failed } {
     let asked: str = std.sys.Env.var("VEXXEL_MODE") ?? "wasm"
-    if !["wasm", "native", "child"].contains(asked) { fail bdd.Failed { msg: "VEXXEL_MODE is wasm, native or child, not $asked" } }
+    if asked != "wasm" && asked != "native" && asked != "child" { fail bdd.Failed { msg: "VEXXEL_MODE is wasm, native or child, not $asked" } }
     asked
 }
 

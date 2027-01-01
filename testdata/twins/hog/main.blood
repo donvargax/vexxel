@@ -38,13 +38,13 @@ pub layer Web: http.App needs { std.Log } {
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        provide { log.Stderr(log.Stderr.Config {}) } {
+        provide { std.Log.Null } { provide { log.Stderr(log.Stderr.Config {}) } {
             provide { Web } {
                 try {
                     http.serve(3000)?
                     0u8
                 } catch { _ => 1u8 }
             }
-        }
+        } }
     }
 }

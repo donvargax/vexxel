@@ -1,0 +1,69 @@
+# Every built scenario of pkg/vexxeld against the server in each of the three modes an app can run
+# in: Wasm, native inside the server's process, and native as a child process. The same tests and
+# expectations in all three (.github/modes). It reports: a failing scenario fails no job, and no
+# release waits for this workflow. A job fails only when its setup did (infrastructure).
+name: Modes
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: modes-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  mode:
+    name: ${{ matrix.mode }} (reports only)
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [wasm, native, child]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tools image
+        run: bash .github/modes/image.sh vexxel-modes
+      - name: Scenarios (${{ matrix.mode }})
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          docker run --rm -e GITHUB_TOKEN -v "$PWD:/src" -v "$RUNNER_TEMP/out:/out" -w /src \
+              vexxel-modes bash .github/modes/run.sh ${{ matrix.mode }} /out
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: modes-${{ matrix.mode }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
+          overwrite: true
+
+  report:
+    name: report
+    needs: mode
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: modes-*
+          path: ${{ runner.temp }}/modes
+      - run: |
+          mkdir -p "$RUNNER_TEMP/results"
+          for mode in wasm native child; do
+              [ ! -d "$RUNNER_TEMP/modes/modes-$mode" ] || cp -R "$RUNNER_TEMP/modes/modes-$mode" "$RUNNER_TEMP/results/$mode"
+          done
+          bash .github/modes/report.sh "$RUNNER_TEMP/results" | tee "$RUNNER_TEMP/modes.md" >> "$GITHUB_STEP_SUMMARY"
+          if grep -qE '\| (FAIL|FIXTURE|INFRA) ' "$RUNNER_TEMP/modes.md"; then
+              echo "::warning title=Modes::Not every scenario passes in every mode; see the report job's summary."
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: modes-report
+          path: ${{ runner.temp }}/modes.md
