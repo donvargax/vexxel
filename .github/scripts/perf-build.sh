@@ -1,19 +1,17 @@
 #!/usr/bin/env bash
-# Builds what perf-measure.sh runs for one side of the comparison, from the checkout it is run in:
-# the server and the vexxel command of that revision, the Wasm app with that revision's Blood, and
-# the native compiler the job made for it (NATIVE_DIR, moved aside so that the other side can make
-# its own). What fails is written to OUT/SIDE/problems, and the rest is still built.
+# Builds what perf-measure.sh runs for one side, from the checkout it is run in, inside the tool
+# image of that checkout (perf.Dockerfile). What fails is written to OUT/SIDE/problems, and the
+# rest is still built.
 #
-# The server is built as that revision's image builds it: by the native compiler where its Dockerfile
-# says so, else by the stock one.
+#   vexxeld, native/   the server and the compiler for apps inside it (--native)
+#   vexxeld-live, procs/  the server and toolchain the image ships, for apps as processes (--procs)
+#   vexxel, page.wasm  the command and the Wasm app
 #
-# usage: perf-build.sh KIT OUT SIDE    KIT holds apps/, the same apps for both sides
-#   NATIVE_DIR       the compiler's folder, when NATIVE_READY is "success"
-#   NATIVE_LLVM_BIN  the clang and lld it builds apps with; perf-measure.sh puts them first on PATH
+# usage: perf-build.sh OUT SIDE    the apps are those beside this script, the same for both sides
 set -euo pipefail
-kit=$(cd "${1:?usage: perf-build.sh KIT OUT SIDE}" && pwd)
-mkdir -p "${2:?}"
-out=$(cd "$2" && pwd)/${3:?}
+kit=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "${1:?usage: perf-build.sh OUT SIDE}"
+out=$(cd "$1" && pwd)/${2:?}
 mkdir "$out"
 
 # NAME COMMAND...: the command's output goes to OUT/SIDE/NAME.log.
@@ -27,23 +25,17 @@ step() {
     fi
 }
 step packages blood pkg fetch
-server() {
-    local compiler=blood path=$PATH
-    if grep -q '^ENV PATH=/opt/blood-suspend:' Dockerfile; then
-        compiler=${NATIVE_DIR:?no native compiler}/blood
-        path=${NATIVE_LLVM_BIN:+$NATIVE_LLVM_BIN:}$PATH
-    fi
-    PATH=$path "$compiler" build vexxeld.main --release -o "$out/vexxeld"
-}
-step server server
+step server blood build vexxeld.main --release -o "$out/vexxeld"
 step command blood build vexxel.main --release -o "$out/vexxel"
 wasm_app() { (cd "$kit/apps/page" && BLOOD_CPU=-mno-simd128 blood build page.main --target wasm32-wasip1 -o "$out/page.wasm"); }
 step wasm-app wasm_app
-if [ "${NATIVE_READY:-}" = success ] && [ -x "${NATIVE_DIR:-}/blood" ]; then
-    # The server is given the compiler at the path it was built at: perf-measure.sh moves it back.
-    echo "$NATIVE_DIR" >"$out/native-home"
-    echo "${NATIVE_LLVM_BIN:-}" >"$out/native-llvm"
-    mv "$NATIVE_DIR" "$out/native"
-else
-    echo native-compiler >>"$out/problems"
-fi
+# The server builds apps with this side's LLVM, also when the other side's image measures it.
+step llvm cp -R /opt/llvm "$out/llvm"
+step native-compiler env COMPILER=/opt/blood-suspend sh native/build.sh "$out/native"
+step child-toolchain env COMPILER=/opt/blood-live sh native/procs.sh "$out/procs"
+child_server() {
+    local path=/opt/blood-live:$PATH
+    PATH=$path sh live/workspace.sh "$out/live" pkg fetch &&
+        PATH=$path sh live/workspace.sh "$out/live" build live.main --release -o "$out/vexxeld-live"
+}
+step child-server child_server

@@ -1358,27 +1358,78 @@ The jobs run on GitHub's runners.
 
 ### Speed and memory
 
-`.github/workflows/perf.yml` runs on every pull request and every push to `main`. One job builds
-`main` (for a push, the commit before it) and the change, loads each server in turn with
-[wrk](https://github.com/wg/wrk), and writes both side by side in the run's summary: open the
-**Performance** check of a pull request, then **Summary**.
+`.github/workflows/perf.yml` runs on every pull request and every push to `main`. It runs
+[`.github/scripts/perf.sh`](.github/scripts/perf.sh), which builds `main` (for a push, the commit
+before it) and the change, loads each in turn with [wrk](https://github.com/wg/wrk), and writes both
+side by side in the run's summary: open the **Performance** check of a pull request, then
+**Summary**.
+
+A native app is measured in both ways of running it. As a [process of its own](#native-apps), the
+way the image ships, each load is sent twice: through Vexxel, and straight to the same built program,
+run by itself and asked on its own port. The two use the same program and the same data, and take
+turns to go first. Inside the server's process (`--native`), `main` is compared with the change.
 
 | Load | Clients | What answers |
 | --- | ---: | --- |
-| Native app | 16 | `examples/todobackend`, reading one row from SQLite |
+| Native app, child process | 16 and 256 | `examples/todobackend`, reading one row from SQLite |
+| Waiting route, child process | 1,000 | `testdata/perf-waits`, a 3 s wait on a worker route, with one quick request meanwhile |
+| Native app, inside the server | 16 | `examples/todobackend` |
+| Waiting route, inside the server | 1,000 | `testdata/perf-waits` |
 | Wasm app | 16 | `testdata/page`, a small HTML page |
-| Waiting route | 1,000 | `testdata/perf-waits`, a 3 s wait on a worker route, with one quick request meanwhile |
 
-For each it shows requests a second, median and 99th percentile latency, the server process's peak
-memory and CPU, and failed requests. Each load runs 3 rounds of 16 s after 5 s of warm-up, the two
-sides taking turns, and a cell is the median with the lowest and highest round. The 3 s wait caps the
-waiting route at about 333 requests a second, so read its latency over 3,000 ms, memory and CPU.
+For each it shows requests a second, median and 99th percentile latency, peak memory and CPU, and
+failed requests. Memory and CPU of the Vexxel server and of the app's process are separate rows: for
+a child process the server's rows are what Vexxel adds. The live compiler is a third process and is
+not counted. Each load runs 3 rounds of 16 s after 5 s of warm-up, and a cell is the median with the
+lowest and highest round. Every request has its own connection, as on Vexxel's plain door. The 3 s
+wait caps the waiting route at about 333 requests a second, so read its latency over 3,000 ms, memory
+and CPU. A round in which no request completed shows as such, with 0 requests a
+second and no latency. The quick request sent during a waiting load has until that load ends; one not answered by
+then is listed under what was not measured.
 
 **It only reports.** Nothing fails a build or blocks a merge on these figures; what could not be
 measured is said in the summary. Shared runners are noisy: two runs of one commit differ, and the
 spread within a run or across a few repeats does not establish a general noise floor. Do not read a
-small change as real. The server measured is `vexxeld`, built with `--release`, not the image's live
-build.
+small change as real. The load runs on the same machine as what it loads. The server for child
+processes is built as the image builds it (`live.main`). The server for apps inside it and for Wasm
+is `vexxeld`, built with `--release`.
+
+#### Run it yourself
+
+You need an x86-64 Linux machine with bash, git, GNU tar and Docker or Podman, and a network: the
+compilers and LLVM that the checkout pins are downloaded into container images. Nothing else has to
+be installed, no port of the machine is used, and nothing is written into the checkout. From the
+root of one checkout:
+
+```sh
+bash .github/scripts/perf.sh
+```
+
+The last lines name `report.md`, a Markdown report you can share as it is; it says the machine and
+that it was run by hand, not in CI. Beside it are every round's wrk output and the logs. The run
+builds two compilers' toolchains and then loads: the default rounds come to about 10 minutes of
+loading for one checkout and twice that for two. To compare with another checkout, as CI does:
+
+```sh
+git worktree add --detach ../vexxel-main origin/main
+bash .github/scripts/perf.sh --base ../vexxel-main
+```
+
+Where Podman has no systemd user session to use, as under WSL or a bare SSH login, it warns that it
+falls back to `cgroupfs`. To ask for `cgroupfs` for one run, without changing your settings:
+
+```sh
+conf=$(mktemp)
+printf '[engine]\ncgroup_manager="cgroupfs"\n' >"$conf"
+CONTAINERS_CONF=$conf PERF_ENGINE=podman bash .github/scripts/perf.sh
+```
+
+While `CONTAINERS_CONF` is set, Podman reads that file in place of your `containers.conf`.
+
+`--out DIR` chooses where the results go. `PERF_CPUS=8-11` pins the run to those CPUs,
+`PERF_ENGINE=podman` picks Podman when both are there, and `ROUNDS`, `SECONDS_LOAD` and the other
+settings at the top of [perf-measure.sh](.github/scripts/perf-measure.sh) change the loads. The tool
+images stay for the next run; `docker images vexxel-perf-tools` (or `podman images`) lists them.
 
 ## Licence
 

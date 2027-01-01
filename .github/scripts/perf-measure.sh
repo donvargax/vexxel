@@ -1,78 +1,99 @@
 #!/usr/bin/env bash
-# Puts the same load on the server of each side built by perf-build.sh, one server at a time, the
-# sides taking turns to go first. It judges nothing: it writes what wrk and /proc say under
-# OUT/results, for perf-report.sh. Linux only; needs wrk and curl.
+# Puts the same load on each side built by perf-build.sh, one server at a time, the sides taking
+# turns to go first. It judges nothing: it writes what wrk and /proc say under OUT/results, for
+# perf-report.sh. Linux only; needs wrk, curl and jq.
+#
+#   native, wasm, waiting    apps inside the server (--native) and a Wasm app
+#   relay-*, direct-*        a native app as a process of its own: through the server (--procs), and
+#                            the same program run by itself and asked on its own port. The two take
+#                            turns to go first.
+#
+# A step is named before it starts, so that the log of a run that stops moving says where. The
+# quick request of a waiting load has until that load ends: one not answered by then is given up
+# and reported. Processes are stopped with SIGKILL, as the server stops an app: how they shut down
+# is not measured here.
+#
+# Every request asks for the connection to close, as the server's plain door carries one request on
+# each connection.
 #
 # usage: perf-measure.sh KIT OUT
 #
-# ROUNDS, SECONDS_WARM, SECONDS_LOAD, CLIENTS and WAITING_CLIENTS set the load. A waiting request
-# takes 3 s, so the waiting route's requests finish in batches: SECONDS_LOAD is kept away from a
-# multiple of 3, where a few milliseconds would add or drop a whole batch from the count.
+# ROUNDS, SECONDS_WARM, SECONDS_LOAD, CLIENTS, BUSY_CLIENTS and WAITING_CLIENTS set the load;
+# ROUNDS=0 deploys every app and loads none. A waiting request takes 3 s, so the waiting route's
+# requests finish in batches: SECONDS_LOAD is kept away from a multiple of 3, where a few
+# milliseconds would add or drop a whole batch from the count.
 set -euo pipefail
 kit=$(cd "${1:?usage: perf-measure.sh KIT OUT}" && pwd)
 out=$(cd "${2:?}" && pwd)
 results=$out/results
 mkdir -p "$results"
 export ROUNDS=${ROUNDS:-3} SECONDS_WARM=${SECONDS_WARM:-5} SECONDS_LOAD=${SECONDS_LOAD:-16}
-export CLIENTS=${CLIENTS:-16} WAITING_CLIENTS=${WAITING_CLIENTS:-1000}
+export CLIENTS=${CLIENTS:-16} BUSY_CLIENTS=${BUSY_CLIENTS:-256} WAITING_CLIENTS=${WAITING_CLIENTS:-1000}
 public=127.0.0.1:${PERF_PORT:-18080}
 control=127.0.0.1:${PERF_CONTROL_PORT:-18081}
+close='Connection: close'
 ulimit -Sn "$(ulimit -Hn)"
 # The Wasm app's own rate limit would refuse most of the load.
 echo '{"apps":{"page":{"fuel_per_sec":1000000000000}}}' >"$out/limits.json"
-printf 'ROUNDS=%s\nSECONDS_WARM=%s\nSECONDS_LOAD=%s\nCLIENTS=%s\nWAITING_CLIENTS=%s\n' \
-    "$ROUNDS" "$SECONDS_WARM" "$SECONDS_LOAD" "$CLIENTS" "$WAITING_CLIENTS" >"$results/settings"
+for name in ROUNDS SECONDS_WARM SECONDS_LOAD CLIENTS BUSY_CLIENTS WAITING_CLIENTS; do
+    echo "$name=${!name}"
+done >"$results/settings"
 
 server=
+app=
+load=
+asked=
 dir=
-# Stops the server this script started, by its pid.
+data=
+say() { echo "  $(date -u +%T) $*"; }
+
+# Stops what this script started, by pid. A child of the server dies with it, and so does the
+# server's compiler, whose socket closes.
 stop() {
-    [ -n "$server" ] || return 0
-    kill -TERM "$server" 2>/dev/null || :
-    wait "$server" 2>/dev/null || :
+    local pid
+    for pid in $asked $load $app $server; do
+        kill -KILL "$pid" 2>/dev/null || :
+        wait "$pid" 2>/dev/null || :
+    done
+    asked=
+    load=
+    app=
     server=
-    if [ -d "$dir/native-home-in-use" ]; then
-        mv "$(cat "$dir/native-home")" "$dir/native"
-        rmdir "$dir/native-home-in-use"
-    fi
 }
 trap stop EXIT
 
-# SIDE: a fresh server process over that side's data folder.
+# SIDE MODE: a fresh server process. MODE is inside (apps in the server) or child.
 start() {
     dir=$out/$1
-    local native=() path=$PATH llvm
-    if [ -d "$dir/native" ]; then
-        mv "$dir/native" "$(cat "$dir/native-home")"
-        mkdir "$dir/native-home-in-use"
-        native=(--native "$(cat "$dir/native-home")")
-        # Each side's compiler has an LLVM of its own.
-        llvm=$(cat "$dir/native-llvm" 2>/dev/null) || llvm=
-        path=${llvm:+$llvm:}$path
+    data=$dir/data-$2
+    local program=$dir/vexxeld args=(--native "$dir/native") log=$dir/server-$2.log
+    if [ "$2" = child ]; then
+        program=$dir/vexxeld-live
+        args=(--compiler "$dir/procs/blood" --procs "$dir/procs")
     fi
-    PATH=$path "$dir/vexxeld" serve --public "$public" --control "$control" --data "$dir/data" \
-        --limits "$out/limits.json" ${native[@]+"${native[@]}"} >"$dir/server.log" 2>&1 &
+    PATH=$dir/llvm/bin:$PATH "$program" serve --public "$public" --control "$control" --data "$data" \
+        --limits "$out/limits.json" "${args[@]}" >"$log" 2>&1 &
     server=$!
     # Until it answers, for as long as it runs.
     while kill -0 "$server" 2>/dev/null; do
         if curl -s -o /dev/null "http://$public/"; then return 0; fi
         sleep 0.1
     done
-    tail -n 20 "$dir/server.log"
+    tail -n 20 "$log"
     stop
     return 1
 }
 
-# The control door, with that side's key.
+# The control door, with that server's key.
 control_curl() {
-    { printf 'Authorization: Bearer '; cat "$dir/data/key"; } >"$dir/header"
-    curl -sS --cacert "$dir/data/tls/ca.pem" -H @"$dir/header" "$@"
+    { printf 'Authorization: Bearer '; cat "$data/key"; } >"$data/header"
+    curl -sS --cacert "$data/tls/ca.pem" -H @"$data/header" "$@"
 }
 
 # APP FOLDER: a native app, built by the server.
 deploy_native() {
-    [ -d "$dir/native-home-in-use" ] && [ -x "$dir/vexxel" ] || return 1
-    VEXXEL_SERVER=https://$control VEXXEL_KEY_FILE=$dir/data/key VEXXEL_CA=$dir/data/tls/ca.pem \
+    [ -x "$dir/vexxel" ] || return 1
+    VEXXEL_SERVER=https://$control VEXXEL_KEY_FILE=$data/key VEXXEL_CA=$data/tls/ca.pem \
         "$dir/vexxel" deploy "$kit/apps/$2" --native --app "$1"
 }
 
@@ -92,76 +113,171 @@ deploy() {
     esac
 }
 
-url_of() {
-    case $1 in
-        native) echo "http://$public/todo/todos" ;;
-        wasm) echo "http://$public/page/x" ;;
-        waiting) echo "http://$public/waits/sleep" ;;
-    esac
-}
-
-scenarios="native wasm waiting"
 # Deploy once on each side: a native build takes minutes, and a restart finds it built.
 for side in base candidate; do
-    [ -x "$out/$side/vexxeld" ] || continue
-    if ! start "$side"; then echo "$side: the server did not start" >>"$out/problems"; continue; fi
-    for scenario in $scenarios; do
-        if deploy "$scenario" >"$dir/deploy-$scenario.log" 2>&1; then
-            : >"$dir/deployed-$scenario"
-        else
-            echo "$side: the $scenario app was not deployed" >>"$out/problems"
-            tail -n 20 "$dir/deploy-$scenario.log"
-        fi
+    for mode in inside child; do
+        scenarios="native waiting"
+        [ "$mode" = child ] || scenarios="native wasm waiting"
+        [ -d "$out/$side" ] || continue
+        echo "deploying: $side ($mode)"
+        say "starting the server"
+        if ! start "$side" "$mode"; then echo "$side: the server did not start ($mode)" >>"$out/problems"; continue; fi
+        for scenario in $scenarios; do
+            say "deploying $scenario"
+            if deploy "$scenario" >"$dir/deploy-$mode-$scenario.log" 2>&1; then
+                : >"$dir/deployed-$mode-$scenario"
+            else
+                echo "$side: the $scenario app was not deployed ($mode)" >>"$out/problems"
+                tail -n 20 "$dir/deploy-$mode-$scenario.log"
+            fi
+        done
+        say "stopping"
+        stop
     done
-    stop
 done
+
+# PID: the port of the first TCP socket it listens on, from /proc.
+listening_port() {
+    local fd link held=' ' hex
+    for fd in "/proc/$1/fd"/*; do
+        link=$(readlink "$fd" 2>/dev/null) || continue
+        case $link in
+            'socket:['*) link=${link#'socket:['}; held+="${link%']'} " ;;
+        esac
+    done
+    hex=$(awk -v held="$held" '$4 == "0A" && index(held, " " $10 " ") { split($2, a, ":"); print a[2]; exit }' /proc/net/tcp)
+    [ -n "$hex" ] && echo $((16#$hex))
+}
+
+ticks() { awk '{print $14 + $15}' "/proc/$1/stat"; }
+peak() { awk '/^VmHWM:/{print $2}' "/proc/$1/status"; }
+
+# WHY: the quick request of the load that is running gave no figure.
+unanswered() {
+    say "the quick request $1"
+    echo "$side: in round $round of the $scenario load, the quick request $1" >>"$out/problems"
+}
 
 # SIDE SCENARIO ROUND
 measure() {
-    local side=$1 scenario=$2 run=$results/$2.$1.$3
-    local clients=$CLIENTS url threads before after load probe=
-    [ -f "$out/$side/deployed-$scenario" ] || return 0
-    [ "$scenario" != waiting ] || clients=$WAITING_CLIENTS
-    url=$(url_of "$scenario")
-    threads=$((clients < 4 ? clients : 4))
+    local side=$1 scenario=$2 round=$3 run=$results/$2.$1.$3
+    local kind=${scenario#*-} route=inside mode=inside clients=$CLIENTS
+    case $scenario in relay-* | direct-*) route=${scenario%-*} mode=child ;; esac
+    case $kind in busy) clients=$BUSY_CLIENTS ;; waiting) clients=$WAITING_CLIENTS ;; esac
+    local deployed=$kind name=todo path=todos
+    [ "$kind" != busy ] || deployed=native
+    [ -f "$out/$side/deployed-$mode-$deployed" ] || return 0
+    case $kind in
+        waiting) name=waits path=sleep ;;
+        wasm) name=page path=x ;;
+    esac
+    local url=http://$public/$name/$path quick=http://$public/$name/fast
+    local threads=$((clients < 4 ? clients : 4)) child= port program
+    local before= app_before= probe= answer
     mkdir "$run"
-    start "$side" || return 1
+    if [ "$route" = direct ]; then
+        # The program the server built, in the folder the server runs it in, with no server.
+        dir=$out/$side
+        data=$dir/data-child
+        program=("$data/apps/$name/native/"*.proc)
+        say "starting the app"
+        (cd "$data/apps/$name/files" && exec "${program[0]}") >"$dir/direct.log" 2>&1 &
+        app=$!
+        while ! port=$(listening_port "$app"); do
+            kill -0 "$app" 2>/dev/null || { tail -n 20 "$dir/direct.log"; return 1; }
+            sleep 0.1
+        done
+        url=http://127.0.0.1:$port/$path
+        quick=http://127.0.0.1:$port/fast
+        child=$app
+    else
+        say "starting the server"
+        start "$side" "$mode" || return 1
+    fi
     # The app answers before it is loaded; this also runs a native app's `main`.
     local first=$url
-    [ "$scenario" != waiting ] || first=http://$public/waits/fast
-    curl -sS --fail -o "$run/first" "$first" || return 1
-    wrk -t"$threads" -c"$clients" -d"${SECONDS_WARM}s" --timeout 30s "$url" >"$run/warm.log" 2>&1 || return 1
+    [ "$kind" != waiting ] || first=$quick
+    say "first request"
+    curl -sS --fail -H "$close" -D "$run/headers" -o "$run/first" "$first" || return 1
+    if [ "$route" = relay ]; then
+        child=$(tr -d '\r' <"$run/headers" | sed -n 's/^x-child-pid: //ip')
+        [ -n "$child" ] || { echo "no x-child-pid: the app is not a process of its own"; return 1; }
+    fi
+    if [ "$route" = direct ]; then
+        # Like the server's door, the app must end each connection.
+        say "checking that the app closes connections"
+        if curl -sS -v -H "$close" -o /dev/null -o /dev/null "$first" "$first" 2>&1 | grep -qi 're-\?using'; then
+            echo "$side: run directly, the $kind app kept a connection open" >>"$out/problems"
+        fi
+    fi
+    say "warming up"
+    wrk -t"$threads" -c"$clients" -d"${SECONDS_WARM}s" --timeout 30s -H "$close" "$url" >"$run/warm.log" 2>&1 || return 1
     # Let the warm-up's last waits end.
-    [ "$scenario" != waiting ] || sleep 3.5
-    before=$(awk '{print $14 + $15}' "/proc/$server/stat") || return 1
-    wrk -t"$threads" -c"$clients" -d"${SECONDS_LOAD}s" --latency --timeout 30s "$url" >"$run/wrk.log" 2>&1 &
+    [ "$kind" != waiting ] || sleep 3.5
+    [ -z "$server" ] || before=$(ticks "$server") || return 1
+    [ -z "$child" ] || app_before=$(ticks "$child") || return 1
+    say "loading"
+    wrk -t"$threads" -c"$clients" -d"${SECONDS_LOAD}s" --latency --timeout 30s -H "$close" "$url" >"$run/wrk.log" 2>&1 &
     load=$!
-    if [ "$scenario" = waiting ]; then
-        # One quick request while the others wait.
+    if [ "$kind" = waiting ]; then
+        # One quick request while the others wait, beside the script: it may never be answered.
         sleep $((SECONDS_LOAD / 2))
-        probe=$(curl -sS --fail -o /dev/null -w '%{time_total}' "http://$public/waits/fast") || probe=
+        say "quick request"
+        curl -sS --fail -H "$close" -o /dev/null -w '%{time_total}' "$quick" >"$run/probe" 2>"$run/probe.log" &
+        asked=$!
     fi
     wait "$load" || return 1
-    after=$(awk '{print $14 + $15}' "/proc/$server/stat") || return 1
+    load=
+    if [ -n "$asked" ]; then
+        # The load is over. A request still unanswered is given up; the kill changes nothing for
+        # one that has ended, and its own exit status is what wait gives.
+        kill -KILL "$asked" 2>/dev/null || :
+        answer=0
+        wait "$asked" 2>/dev/null || answer=$?
+        asked=
+        case $answer in
+            0) probe=$(<"$run/probe") ;;
+            137) unanswered "got no answer before the load ended" ;;
+            *) unanswered "failed, curl exit $answer: $(tail -n 1 "$run/probe.log")" ;;
+        esac
+    fi
     {
-        echo "ticks=$((after - before))"
         echo "hz=$(getconf CLK_TCK)"
-        echo "peak_kib=$(awk '/^VmHWM:/{print $2}' "/proc/$server/status")"
+        if [ -n "$server" ]; then
+            echo "ticks=$(($(ticks "$server") - before))"
+            echo "peak_kib=$(peak "$server")"
+        fi
+        if [ -n "$child" ]; then
+            echo "app_ticks=$(($(ticks "$child") - app_before))"
+            echo "app_peak_kib=$(peak "$child")"
+        fi
         [ -z "$probe" ] || echo "probe_s=$probe"
     } >"$run/meta"
 }
 
 for round in $(seq "$ROUNDS"); do
-    order="base candidate"
-    [ $((round % 2)) = 1 ] || order="candidate base"
-    for scenario in $scenarios; do
-        for side in $order; do
-            echo "round $round: $scenario, $side"
-            if ! measure "$side" "$scenario" "$round"; then
-                echo "$side: the $scenario load failed in round $round" >>"$out/problems"
-                tail -n 20 "$out/$side/server.log" || :
-            fi
-            stop
+    sides="base candidate"
+    routes="relay direct"
+    if [ $((round % 2)) = 0 ]; then
+        sides="candidate base"
+        routes="direct relay"
+    fi
+    pairs=(native wasm waiting)
+    for kind in native busy waiting; do
+        pairs+=("$(for route in $routes; do printf '%s-%s ' "$route" "$kind"; done)")
+    done
+    for pair in "${pairs[@]}"; do
+        for side in $sides; do
+            [ -d "$out/$side" ] || continue
+            for scenario in $pair; do
+                echo "round $round: $scenario, $side"
+                if ! measure "$side" "$scenario" "$round"; then
+                    echo "$side: the $scenario load failed in round $round" >>"$out/problems"
+                    tail -n 20 "$out/$side"/server-*.log "$out/$side"/direct.log 2>/dev/null || :
+                fi
+                say "stopping"
+                stop
+            done
         done
     done
 done
