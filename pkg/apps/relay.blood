@@ -13,6 +13,7 @@
 /// request without a reply and no reply of a stated length left to send; a reply of no stated
 /// length is a stream, and is cut short. Then the new one is started. When it ends before it
 /// listens, the old one is started again. Nothing puts an end to one that does neither.
+/// No fake test starts a child: `.github/scripts/image-test.sh` ("child switch") runs the switch.
 ///
 /// Flow of a connection: `HEAD` (the request's head) -> `WAIT` (the child to listen) -> `DIAL` ->
 /// `RELAY` -> `DRAIN` (the reply is out; the client closes).
