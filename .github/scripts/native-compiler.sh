@@ -31,7 +31,7 @@ case ${1:-} in
     ;;
   build)
     at=$(commit)
-    BLOOD_TOOLCHAIN=$base blood version
+    blood toolchain install "$base"
     stock=$HOME/.blood/toolchains/v$base
     src=$(mktemp -d)
     plain=$(mktemp -d)
