@@ -102,6 +102,11 @@ The quick start uses ports 8080 and 8081 on `127.0.0.1`. If either is taken, pic
 example `export VEXXEL_PORT=18080 VEXXEL_CONTROL_PORT=18081`, and use them wherever this page names
 8080 or 8081.
 
+> [!WARNING]
+> **Have a `vexxel-data` volume from an image on Blood 0.0.28? Do not start a newer image on it.**
+> On Blood 0.0.29 the server exits as it starts, and live edits have to be exported with the old
+> image first: [upgrade a live store](docs/upgrading.md#a-server-with-a-live-store-from-blood-0028-to-0029).
+
 <!-- quick-start -->
 ```sh
 port=${VEXXEL_PORT:-8080} control=${VEXXEL_CONTROL_PORT:-8081}
@@ -789,6 +794,9 @@ store, where it is changed, tried and published as any other app ([how](live/REA
 The sample has a web app to change live (`web`) and a plain-socket program that streams (`stream`).
 After the [quick start](#quick-start), in the same shell, start a server on a data volume of its own:
 a live store holds one workspace, and the quick start's already holds `greet`.
+
+The same break applies to `vexxel-procs-data` from an image on Blood 0.0.28
+([upgrade a live store](docs/upgrading.md#a-server-with-a-live-store-from-blood-0028-to-0029)).
 
 <!-- child-processes -->
 ```sh
