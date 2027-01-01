@@ -8,6 +8,11 @@
 #                            the same program run by itself and asked on its own port. The two take
 #                            turns to go first.
 #
+# A step is named before it starts, so that the log of a run that stops moving says where. The
+# quick request of a waiting load has until that load ends: one not answered by then is given up
+# and reported. Processes are stopped with SIGKILL, as the server stops an app: how they shut down
+# is not measured here.
+#
 # Every request asks for the connection to close, as the server's plain door carries one request on
 # each connection.
 #
@@ -36,15 +41,22 @@ done >"$results/settings"
 
 server=
 app=
+load=
+asked=
 dir=
 data=
-# Stops what this script started, by pid. A child of the server dies with it.
+say() { echo "  $(date -u +%T) $*"; }
+
+# Stops what this script started, by pid. A child of the server dies with it, and so does the
+# server's compiler, whose socket closes.
 stop() {
     local pid
-    for pid in $app $server; do
-        kill -TERM "$pid" 2>/dev/null || :
+    for pid in $asked $load $app $server; do
+        kill -KILL "$pid" 2>/dev/null || :
         wait "$pid" 2>/dev/null || :
     done
+    asked=
+    load=
     app=
     server=
 }
@@ -107,8 +119,11 @@ for side in base candidate; do
         scenarios="native waiting"
         [ "$mode" = child ] || scenarios="native wasm waiting"
         [ -d "$out/$side" ] || continue
+        echo "deploying: $side ($mode)"
+        say "starting the server"
         if ! start "$side" "$mode"; then echo "$side: the server did not start ($mode)" >>"$out/problems"; continue; fi
         for scenario in $scenarios; do
+            say "deploying $scenario"
             if deploy "$scenario" >"$dir/deploy-$mode-$scenario.log" 2>&1; then
                 : >"$dir/deployed-$mode-$scenario"
             else
@@ -116,6 +131,7 @@ for side in base candidate; do
                 tail -n 20 "$dir/deploy-$mode-$scenario.log"
             fi
         done
+        say "stopping"
         stop
     done
 done
@@ -136,9 +152,15 @@ listening_port() {
 ticks() { awk '{print $14 + $15}' "/proc/$1/stat"; }
 peak() { awk '/^VmHWM:/{print $2}' "/proc/$1/status"; }
 
+# WHY: the quick request of the load that is running gave no figure.
+unanswered() {
+    say "the quick request $1"
+    echo "$side: in round $round of the $scenario load, the quick request $1" >>"$out/problems"
+}
+
 # SIDE SCENARIO ROUND
 measure() {
-    local side=$1 scenario=$2 run=$results/$2.$1.$3
+    local side=$1 scenario=$2 round=$3 run=$results/$2.$1.$3
     local kind=${scenario#*-} route=inside mode=inside clients=$CLIENTS
     case $scenario in relay-* | direct-*) route=${scenario%-*} mode=child ;; esac
     case $kind in busy) clients=$BUSY_CLIENTS ;; waiting) clients=$WAITING_CLIENTS ;; esac
@@ -151,13 +173,14 @@ measure() {
     esac
     local url=http://$public/$name/$path quick=http://$public/$name/fast
     local threads=$((clients < 4 ? clients : 4)) child= port program
-    local before= app_before= load probe=
+    local before= app_before= probe= answer
     mkdir "$run"
     if [ "$route" = direct ]; then
         # The program the server built, in the folder the server runs it in, with no server.
         dir=$out/$side
         data=$dir/data-child
         program=("$data/apps/$name/native/"*.proc)
+        say "starting the app"
         (cd "$data/apps/$name/files" && exec "${program[0]}") >"$dir/direct.log" 2>&1 &
         app=$!
         while ! port=$(listening_port "$app"); do
@@ -168,11 +191,13 @@ measure() {
         quick=http://127.0.0.1:$port/fast
         child=$app
     else
+        say "starting the server"
         start "$side" "$mode" || return 1
     fi
     # The app answers before it is loaded; this also runs a native app's `main`.
     local first=$url
     [ "$kind" != waiting ] || first=$quick
+    say "first request"
     curl -sS --fail -H "$close" -D "$run/headers" -o "$run/first" "$first" || return 1
     if [ "$route" = relay ]; then
         child=$(tr -d '\r' <"$run/headers" | sed -n 's/^x-child-pid: //ip')
@@ -180,23 +205,42 @@ measure() {
     fi
     if [ "$route" = direct ]; then
         # Like the server's door, the app must end each connection.
+        say "checking that the app closes connections"
         if curl -sS -v -H "$close" -o /dev/null -o /dev/null "$first" "$first" 2>&1 | grep -qi 're-\?using'; then
             echo "$side: run directly, the $kind app kept a connection open" >>"$out/problems"
         fi
     fi
+    say "warming up"
     wrk -t"$threads" -c"$clients" -d"${SECONDS_WARM}s" --timeout 30s -H "$close" "$url" >"$run/warm.log" 2>&1 || return 1
     # Let the warm-up's last waits end.
     [ "$kind" != waiting ] || sleep 3.5
     [ -z "$server" ] || before=$(ticks "$server") || return 1
     [ -z "$child" ] || app_before=$(ticks "$child") || return 1
+    say "loading"
     wrk -t"$threads" -c"$clients" -d"${SECONDS_LOAD}s" --latency --timeout 30s -H "$close" "$url" >"$run/wrk.log" 2>&1 &
     load=$!
     if [ "$kind" = waiting ]; then
-        # One quick request while the others wait.
+        # One quick request while the others wait, beside the script: it may never be answered.
         sleep $((SECONDS_LOAD / 2))
-        probe=$(curl -sS --fail -H "$close" -o /dev/null -w '%{time_total}' "$quick") || probe=
+        say "quick request"
+        curl -sS --fail -H "$close" -o /dev/null -w '%{time_total}' "$quick" >"$run/probe" 2>"$run/probe.log" &
+        asked=$!
     fi
     wait "$load" || return 1
+    load=
+    if [ -n "$asked" ]; then
+        # The load is over. A request still unanswered is given up; the kill changes nothing for
+        # one that has ended, and its own exit status is what wait gives.
+        kill -KILL "$asked" 2>/dev/null || :
+        answer=0
+        wait "$asked" 2>/dev/null || answer=$?
+        asked=
+        case $answer in
+            0) probe=$(<"$run/probe") ;;
+            137) unanswered "got no answer before the load ended" ;;
+            *) unanswered "failed, curl exit $answer: $(tail -n 1 "$run/probe.log")" ;;
+        esac
+    fi
     {
         echo "hz=$(getconf CLK_TCK)"
         if [ -n "$server" ]; then
@@ -231,6 +275,7 @@ for round in $(seq "$ROUNDS"); do
                     echo "$side: the $scenario load failed in round $round" >>"$out/problems"
                     tail -n 20 "$out/$side"/server-*.log "$out/$side"/direct.log 2>/dev/null || :
                 fi
+                say "stopping"
                 stop
             done
         done

@@ -1383,7 +1383,8 @@ a child process the server's rows are what Vexxel adds. The live compiler is a t
 not counted. Each load runs 3 rounds of 16 s after 5 s of warm-up, and a cell is the median with the
 lowest and highest round. Every request has its own connection, as on Vexxel's plain door. The 3 s
 wait caps the waiting route at about 333 requests a second, so read its latency over 3,000 ms, memory
-and CPU.
+and CPU. The quick request sent during a waiting load has until that load ends; one not answered by
+then is listed under what was not measured.
 
 **It only reports.** Nothing fails a build or blocks a merge on these figures; what could not be
 measured is said in the summary. Shared runners are noisy: two runs of one commit differ, and the
