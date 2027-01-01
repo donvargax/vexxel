@@ -1,0 +1,52 @@
+/// The native twin of `examples/echo`.
+namespace echo
+
+/// Every method the public door forwards, at the root and at any path under it.
+priv fn every_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    let id: u32 = 0u32
+    for method in [http.Method.Get, http.Method.Head, http.Method.Post, http.Method.Put, http.Method.Delete, http.Method.Patch, http.Method.Options, http.Method.Trace, http.Method.Query] {
+        // No two routes may share an id, though no handler here reads one.
+        b.add(method, "/", id)?
+        b.add(method, "/*path", id + 1u32)?
+        id += 2u32
+    }
+}
+
+/// What follows the app's name, as a Wasm app's `request_read` gives it.
+priv fn asked(req: http.Request) -> str {
+    let path: str = std.text.from_utf8_lossy(req.path())
+    if path.starts_with("/") { path[1..path.len()].clone() } else { path }
+}
+
+pub layer Web: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { every_route(mut b)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let path: str = asked(req)
+        if path == "interim" { return http.Response.text(101u16, "still 200") }
+        if path == "headers" {
+            let span = req.head.headers
+            return http.Response.text(200u16, std.text.from_utf8_lossy(req.rx.view_of()[span.off..span.off + span.len]))
+        }
+        let method: str = http.method_name(req.method()).clone()
+        let query: str = std.text.from_utf8_lossy(req.query())
+        let name: str = (req.header("x-name") ?? "(none)").clone()
+        let body: str = std.text.from_utf8_lossy(req.body_bytes())
+        let res: http.Response = http.Response.text(201u16, "$method path=$path query=$query name=$name body=$body")
+        res.headers = "x-echo: $method\r\nset-cookie: a=1\r\nset-cookie: b=2\r\n"
+        res
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { std.Log.Null } { provide { log.Stderr(log.Stderr.Config {}) } {
+            provide { Web } {
+                try {
+                    http.serve(3000)?
+                    0u8
+                } catch { _ => 1u8 }
+            }
+        } }
+    }
+}

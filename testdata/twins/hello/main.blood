@@ -1,0 +1,52 @@
+/// The native twin of `examples/hello`.
+namespace hello
+
+/// Every method the public door forwards, at the root and at any path under it.
+priv fn every_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    let id: u32 = 0u32
+    for method in [http.Method.Get, http.Method.Head, http.Method.Post, http.Method.Put, http.Method.Delete, http.Method.Patch, http.Method.Options, http.Method.Trace, http.Method.Query] {
+        // No two routes may share an id, though no handler here reads one.
+        b.add(method, "/", id)?
+        b.add(method, "/*path", id + 1u32)?
+        id += 2u32
+    }
+}
+
+/// What follows the app's name, as a Wasm app's `request_read` gives it.
+priv fn asked(req: http.Request) -> str {
+    let path: str = std.text.from_utf8_lossy(req.path())
+    if path.starts_with("/") { path[1..path.len()].clone() } else { path }
+}
+
+pub layer Web: http.App needs { std.Log, std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { every_route(mut b)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let path: str = asked(req)
+        {
+            let span = std.Log.span("count visit")
+            let had: u64 = try { std.sys.Fs.read("visits")?.len() } catch { std.sys.IoError { .. } => 0u64 }
+            try { std.sys.Fs.write("visits", Vec.filled<u8>(had + 1, 1u8))? } catch { std.sys.IoError { .. } => {} }
+            span.end_with(.Unset, [])
+        }
+        let said: str = if path.is_empty() { "hi" } else { "hi $path" }
+        std.Log.info(said)
+        // It names no type, as the Wasm app names none.
+        let res: http.Response = http.Response.text(200u16, move said)
+        res.content_type = ""
+        res
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { std.Log.Null } { provide { log.Stderr(log.Stderr.Config {}) } {
+            provide { Web } {
+                try {
+                    http.serve(3000)?
+                    0u8
+                } catch { _ => 1u8 }
+            }
+        } }
+    }
+}

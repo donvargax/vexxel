@@ -1,0 +1,50 @@
+/// The comparison's check of its own apps, copied into pkg/vexxeld by run.sh and run with the
+/// scenarios: every app packed for this mode deploys and answers. Where one does not, a scenario
+/// that fails with it says nothing about the mode.
+namespace vexxeld
+
+priv fn fixtures_deploy(asked: str) needs { Driver } fails { bdd.Failed } {
+    // Each app, the path asked of it and the status that shows it is there.
+    let apps: Vec<(str, str, u64)> = [("hello", "", 200), ("echo", "", 201), ("page", "", 200), ("hog", "", 200), ("warming", "", 200), ("notes1", "list", 200), ("notes2", "list", 200), ("notes3", "list", 200), ("notesbad", "list", 200)]
+    if asked == "wasm" {
+        let more: Vec<(str, str, u64)> = [("says-one", "x", 200), ("says-two", "x", 200), ("says-three", "x", 200), ("says-large", "x", 200), ("checked", "starts", 200), ("setup-fails", "", 500), ("notes-log", "all", 200)]
+        for one in more { apps.push(one.clone()) }
+    }
+    Driver.start(false)?
+    let wrong: Vec<str> = []
+    for (name, path, status) in apps {
+        let deployed: Answer = Driver.send(true, true, "/control/apps/fx-$name/deploy", Driver.guest(name)?)?
+        if deployed.status != 200 {
+            wrong.push("$name does not deploy: ${deployed.status} ${deployed.body}")
+            continue
+        }
+        let got: Answer = Driver.send(false, false, "/fx-$name/$path", Vec.new<u8>())?
+        if got.status != status { wrong.push("$name does not answer: ${got.status} ${got.body}") }
+    }
+    if !wrong.is_empty() { fail bdd.Failed { msg: std.text.join(wrong, "; ") } }
+}
+
+@tag("id-fixture-00", "binary")
+test "ID-FIXTURE-00 Every app of this mode deploys and answers [binary]" {
+    let bdd_failure: str = ""
+    if true {
+        provide { std.sys.Host, http.DnsLookup, tls.awslc.Sys } {
+            let bin: str = env_of("VEXXELD_BIN")?
+            let asked: str = env_of("VEXXEL_MODE")?
+            let guests: Map<str, Vec<u8>> = all_guests()?
+            let folder = std.r#test.TempDir.with_prefix("vexxel")?
+            let root: str = folder.path()
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let run = new_running()
+            defer std.sync.Shared.release_mutex(move run)
+            defer stop_built(run)
+            provide { Built(bin, "", root, guests, run) } {
+                if false { let _ = main() }
+                try { fixtures_deploy(asked)? } catch {
+                    bdd.Failed { msg } => { bdd_failure = msg.clone() }
+                }
+            }
+        }
+    }
+    std.test.assert_msg(bdd_failure.is_empty(), bdd_failure)
+}

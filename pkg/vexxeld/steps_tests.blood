@@ -18,6 +18,9 @@ pub service Driver {
     fn start(collector: bool) fails { bdd.Failed }
     /// Native apps are a process of their own from now on, as with `--procs`.
     fn as_processes() fails { bdd.Failed }
+    /// The mode of a comparison of the three (`.github/modes`): `wasm`, `native` or `child`; empty
+    /// outside one, where each scenario packs its apps as it says.
+    fn mode() -> str fails { bdd.Failed }
     /// Every start from now on gives the server's runtime one thread (`BLOOD_THREADS=1`).
     fn one_runtime_thread() fails { bdd.Failed }
     /// Starts it with these options too.
@@ -118,9 +121,33 @@ pub fn guest_bytes(name: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails
     }
 }
 
+/// The mode the built program's scenarios are compared in: `VEXXEL_MODE` is `wasm`,
+/// `native` (inside the server's process) or `child`. `.github/modes/run.sh` runs the same
+/// scenarios in all three; the mode decides only the server's flag and how each app is packed.
+priv fn mode() -> str needs { std.sys.Env } fails { bdd.Failed } {
+    let asked: str = std.sys.Env.var("VEXXEL_MODE") ?? ""
+    if asked != "" && asked != "wasm" && asked != "native" && asked != "child" { fail bdd.Failed { msg: "VEXXEL_MODE is wasm, native or child, not $asked" } }
+    asked
+}
+
+/// The native twin of the guest `name`, in `TWINS_DIR` (`testdata/twins`), packed as a deploy
+/// sends it.
+priv fn twin_module(name: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails { bdd.Failed } {
+    let dir: str = "${env_of("TWINS_DIR")?}/$name"
+    native_module(file_text("$dir/package.blood")?, file_text("$dir/main.blood")?)
+}
+
 pub fn all_guests() -> Map<str, Vec<u8>> needs { std.sys.Env, std.sys.Fs } fails { bdd.Failed } {
+    let asked: str = mode()?
+    let native: bool = asked == "native" || asked == "child"
     let out: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>()
-    for name in ["hello", "echo", "hog", "page", "warming", "notes1", "notes2", "notes3", "notesbad"] { out.insert(name.clone(), guest_bytes(name)?) }
+    for name in ["hello", "echo", "hog", "page", "warming", "notes1", "notes2", "notes3", "notesbad"] {
+        out.insert(name.clone(), if native { twin_module(name)? } else { guest_bytes(name)? })
+    }
+    // The Wasm counterparts of the apps that scenarios deploy as native source (testdata/wasm-twins).
+    if asked == "wasm" {
+        for name in ["says-one", "says-two", "says-three", "says-large", "checked", "setup-fails", "notes-log"] { out.insert(name.clone(), guest_bytes(name)?) }
+    }
     out
 }
 
@@ -569,6 +596,7 @@ pub layer InProcess(buf: log.Ring.Buffer, guests: Map<str, Vec<u8>>): Driver nee
     fn as_processes() fails { bdd.Failed } {
         std.sync.Shared.with_mutex<Settings, ()>(limits, |mut s: Settings| -> () { s.children = true })
     }
+    fn mode() -> str fails { bdd.Failed } { "" }
     fn one_runtime_thread() fails { bdd.Failed } { only_binary()? }
     fn start_with(_options: Vec<str>) fails { bdd.Failed } { only_binary()? }
     fn printed() -> str fails { bdd.Failed } {
@@ -854,7 +882,18 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
         start_server(run, bin, root, limits_text(limits))?
     }
 
-    fn as_processes() fails { bdd.Failed } { fail bdd.Failed { msg: "needs the server in process" } }
+    fn as_processes() fails { bdd.Failed } {
+        let asked: str = mode()?
+        // The comparison asks every mode the same, with the server it has.
+        if asked.is_empty() { fail bdd.Failed { msg: "needs the server in process" } }
+    }
+    fn mode() -> str fails { bdd.Failed } {
+        let asked: str = mode()?
+        // Only a Wasm app leaves things unobserved, and only `run.sh`'s copy of the generated
+        // tests fails a scenario for them at its end.
+        if asked == "wasm" && (std.sys.Env.var("VEXXEL_UNSEEN") ?? "") != "continue" { fail bdd.Failed { msg: "the Wasm comparison runs from .github/modes/run.sh" } }
+        asked
+    }
     fn one_runtime_thread() fails { bdd.Failed } {
         let now: Running = running(run)
         now.one_thread = true
@@ -1054,8 +1093,16 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
     }
 }
 
-priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, root: str, limits: str) needs { std.sys.Fs, std.sys.Process } fails { bdd.Failed } {
+priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, root: str, limits: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { bdd.Failed } {
     let now: Running = running(run)
+    let flags: Vec<str> = []
+    if mode()? == "child" {
+        flags.push("--procs")
+        flags.push(env_of("PROCS_DIR")?)
+    } else if mode()? == "native" && !now.args.contains("--native") {
+        flags.push("--native")
+        flags.push(env_of("NATIVE_DIR")?)
+    }
     try {
         std.sys.write_text("$root/limits.json", limits)?
         // `env` keeps the setting to the server and what it starts, and becomes the server: one pid.
@@ -1063,6 +1110,7 @@ priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, ro
         if now.one_thread { for a in ["BLOOD_THREADS=1", bin.clone()] { cmd.args.push(a.clone()) } }
         for a in ["serve", "--data", now.data.clone(), "--public", "127.0.0.1:0", "--control", "127.0.0.1:0", "--https", "127.0.0.1:0", "--limits", "$root/limits.json"] { cmd.args.push(a.clone()) }
         for a in now.args { cmd.args.push(a.clone()) }
+        for a in flags { cmd.args.push(a.clone()) }
         let (pid, said) = spawn(cmd, true)?
         now.server = pid
         now.said = said.clone()
@@ -1283,9 +1331,56 @@ priv fn native_source_with(says: str, body: str, main: str) -> Vec<u8> {
     std.bytes.of_str("//vexxel:native 1\n//vexxel:file ${NATIVE_PACKAGE.len()} package.blood\n$NATIVE_PACKAGE\n//vexxel:file ${source.len()} main.blood\n$source\n")
 }
 
+/// Records what the comparison cannot observe in this mode and lets the scenario go on, so that
+/// what follows is still asked. `observed_all` (`.github/modes/unseen_tests.blood`) then fails it:
+/// it cannot pass. Only `run.sh` wires that in (`mode`).
+fn unseen(what: str) needs { Driver } {
+    let had: str = Driver.kept("unseen")
+    if !had.contains("$what;") { Driver.keep("unseen", "$had $what;") }
+}
+
+/// Whether `got` is a Wasm counterpart saying it cannot tell what `path` asks it, where that answer
+/// was wanted; it is then recorded.
+fn not_told(path: str, got: Answer, status: u64, text: str) -> bool needs { Driver } fails { bdd.Failed } {
+    if status != 200 || got.status != 200 || !got.body.starts_with("unavailable: ") { return false }
+    // Anywhere else those words are an ordinary answer, and have to be the expected one.
+    if Driver.mode()? != "wasm" { return false }
+    unseen("$path with '$text' (${got.body})")
+    true
+}
+
+/// Fails a step whose app no Wasm app can stand for, in the comparison's Wasm mode.
+priv fn native_only(why: str) needs { Driver } fails { bdd.Failed } {
+    if Driver.mode()? == "wasm" { fail bdd.Failed { msg: "no Wasm counterpart: a Wasm app cannot $why" } }
+}
+
+/// The native app that says `says`, or in the comparison its counterpart in Wasm. There a built
+/// program answers every path under the app, as the fake host and the counterpart do.
+priv fn says_app(says: str, move source: Vec<u8>) -> Vec<u8> needs { Driver } fails { bdd.Failed } {
+    let asked: str = Driver.mode()?
+    if asked == "wasm" { return Driver.guest("says-$says")? }
+    if asked.is_empty() { return source }
+    // The same number of bytes, as the packed file says its length.
+    std.bytes.of_str(std.text.from_utf8_lossy(source.view_of()).replace("http.get_route(\"/{name}\")", "http.get_route(\"/*names\")"))
+}
+
+/// `module`, a Wasm one, made `size` bytes longer by a custom section.
+priv fn padded(move module: Vec<u8>, size: u64) -> Vec<u8> {
+    module.push(0u8)
+    let n: u64 = size + 4
+    while n >= 128 {
+        module.push((n % 128).to_u8() | 128u8)
+        n /= 128
+    }
+    module.push(n.to_u8())
+    for b in [3u8, 112u8, 97u8, 100u8] { module.push(b) }
+    for _ in 0u64..size { module.push(0u8) }
+    module
+}
+
 /// @step a native app that says {string} is deployed to {string}
 pub fn native_deployed(says: str, app: str) needs { Driver } fails { bdd.Failed } {
-    let source: Vec<u8> = native_source(says, "{ \"$says\" }")
+    let source: Vec<u8> = says_app(says, native_source(says, "{ \"$says\" }"))?
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
     Driver.keep("reply", got.body)
@@ -1305,7 +1400,14 @@ fn through(f: () -> u32) -> u32 { f() }
 
 /// @step a native app that waits through a function value and says {string} is deployed to {string}
 pub fn native_deployed_indirect(says: str, app: str) needs { Driver } fails { bdd.Failed } {
-    let source: Vec<u8> = native_source_with(says, "{\n    let _ = through(nap)\n    \"$says\"\n}", "$NATIVE_PLAIN_MAIN$NATIVE_NAP")
+    // A Wasm app has no compiler to warn of the wait: its counterpart still says the word.
+    let wasm: bool = Driver.mode()? == "wasm"
+    Driver.keep("uncompiled", if wasm { "yes" } else { "" })
+    let source: Vec<u8> = if wasm {
+        Driver.guest("says-$says")?
+    } else {
+        native_source_with(says, "{\n    let _ = through(nap)\n    \"$says\"\n}", "$NATIVE_PLAIN_MAIN$NATIVE_NAP")
+    }
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
     Driver.keep("reply", got.body)
@@ -1313,7 +1415,7 @@ pub fn native_deployed_indirect(says: str, app: str) needs { Driver } fails { bd
 
 /// @step a native app whose main can fail, that says {string}, is deployed to {string}
 pub fn native_deployed_failing(says: str, app: str) needs { Driver } fails { bdd.Failed } {
-    let source: Vec<u8> = native_source_with(says, "{ \"$says\" }", NATIVE_FAILING_MAIN)
+    let source: Vec<u8> = says_app(says, native_source_with(says, "{ \"$says\" }", NATIVE_FAILING_MAIN))?
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
 }
@@ -1325,7 +1427,11 @@ pub fn native_deployed_sized(says: str, size: u64, app: str) needs { Driver } fa
     while filler.len() < size {
         for i in 0u64..line.len() { filler.push(line.byte(i)) }
     }
-    let source: Vec<u8> = native_source_with(says, "{ \"$says\" }", "$NATIVE_PLAIN_MAIN${std.text.from_utf8_lossy(filler.view_of())}")
+    let source: Vec<u8> = if Driver.mode()? == "wasm" {
+        padded(Driver.guest("says-$says")?, size)
+    } else {
+        says_app(says, native_source_with(says, "{ \"$says\" }", "$NATIVE_PLAIN_MAIN${std.text.from_utf8_lossy(filler.view_of())}"))?
+    }
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
 }
@@ -1342,7 +1448,9 @@ pub fn sends_back(app: str, size: u64) needs { Driver } fails { bdd.Failed } {
 
 /// @step a native app that does not build is refused for {string} with {int} {string}
 pub fn native_refused(app: str, status: u64, rule: str) needs { Driver } fails { bdd.Failed } {
-    refused_with(Driver.send(true, true, "/control/apps/$app/deploy", native_source("never", "{ 1 }"))?, status, rule)?
+    // A Wasm app that does not build is a module the server cannot load.
+    let source: Vec<u8> = if Driver.mode()? == "wasm" { [0u8, 97u8, 115u8, 109u8, 1u8, 0u8, 0u8, 0u8, 255u8, 255u8] } else { native_source("never", "{ 1 }") }
+    refused_with(Driver.send(true, true, "/control/apps/$app/deploy", source)?, status, rule)?
 }
 
 /// An app that listens on a port of its own and serves it with one loop.
@@ -1594,26 +1702,31 @@ priv fn deploys_helper(start: str, main: str, app: str) needs { Driver } fails {
 
 /// @step a native app with a worker pool that calls {string} from a helper of its own is deployed to {string}
 pub fn native_helper_pooled(start: str, app: str) needs { Driver } fails { bdd.Failed } {
+    native_only("call its own server from a helper")?
     deploys_helper(start, NATIVE_HELPER_POOL, app)?
 }
 
 /// @step a native app with no worker pool that calls {string} from a helper of its own is deployed to {string}
 pub fn native_helper_alone(start: str, app: str) needs { Driver } fails { bdd.Failed } {
+    native_only("call its own server from a helper")?
     deploys_helper(start, NATIVE_HELPER_ALONE, app)?
 }
 
 /// @step a native app that listens with listen_on and serve_on is deployed to {string}
 pub fn native_listening(app: str) needs { Driver } fails { bdd.Failed } {
+    native_only("listen for itself")?
     deploys(app, native_module(NATIVE_PACKAGE, NATIVE_LISTENING))?
 }
 
 /// @step a native app that binds its server and has a worker pool is deployed to {string}
 pub fn native_pooled(app: str) needs { Driver } fails { bdd.Failed } {
+    native_only("bind a server with a worker pool")?
     deploys(app, native_module(NATIVE_PACKAGE, NATIVE_POOLED))?
 }
 
 /// @step a native app with several serving loops is refused for {string} with the advice to use one
 pub fn native_loops_refused(app: str) needs { Driver } fails { bdd.Failed } {
+    native_only("start serving loops")?
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", native_module(NATIVE_PACKAGE, NATIVE_LOOPS))?
     refused_with(got, 400, "module.invalid")?
     bdd.expect_contains("answer", got.body, "starts a serving loop in a forked task")?
@@ -1621,6 +1734,7 @@ pub fn native_loops_refused(app: str) needs { Driver } fails { bdd.Failed } {
 
 /// @step a native app whose package leaves a folder unloaded is deployed to {string}
 pub fn native_unloaded(app: str) needs { Driver } fails { bdd.Failed } {
+    native_only("be a package with a folder left unloaded")?
     let package: str = NATIVE_PACKAGE.replace("    deps: [", "    unloaded: [\"scripts\"]\n    deps: [")
     let source: str = "namespace demo.web\n\nfn page() -> str { \"one\" }\n$NATIVE_MAIN$NATIVE_PLAIN_MAIN"
     let script: str = "namespace demo.tool\n\nfn main() -> u8 { this does not parse\n"
@@ -2010,11 +2124,13 @@ pub fn main() -> u8 {
 
 /// @step a native app with one worker route that sleeps in a task scope and one that sleeps in none is deployed to {string}
 pub fn native_scopes(app: str) needs { Driver } fails { bdd.Failed } {
+    native_only("sleep in a task scope")?
     deploys(app, native_module(NATIVE_PACKAGE, NATIVE_SCOPES))?
 }
 
 /// @step a native app whose worker routes wait is deployed to {string}
 pub fn native_waiting(app: str) needs { Driver } fails { bdd.Failed } {
+    native_only("wait on a worker route")?
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", native_module(NATIVE_PACKAGE, NATIVE_WAITS))?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
     Driver.keep("reply", got.body)
@@ -2023,6 +2139,7 @@ pub fn native_waiting(app: str) needs { Driver } fails { bdd.Failed } {
 
 /// @step a native app whose worker and ordinary routes wait through one call is deployed to {string}
 pub fn native_waiting_mixed(app: str) needs { Driver } fails { bdd.Failed } {
+    native_only("wait")?
     // One function makes the closure that waits, and both kinds of route call it: in the ordinary
     // one nothing can pause it.
     let napped: str = "\n@inline(never)\npriv fn napped() -> str needs { std.tasks.Tasks } {\n    through(|| -> str {\n        try { std.tasks.sleep(std.time.millis(100))? } catch { std.tasks.Cancelled => {} }\n        \"napped\"\n    })\n}\n"
@@ -2581,6 +2698,7 @@ pub fn answers_bytes(path: str, bytes: str) needs { Driver } fails { bdd.Failed 
 priv fn checked_answer(path: str, status: u64, text: str) -> Answer needs { Driver } fails { bdd.Failed } {
     let got: Answer = Driver.send(false, false, path, Vec.new<u8>())?
     Driver.keep("retry", got.retry)
+    if not_told(path, got, status, text)? { return move got }
     bdd.expect_eq("status of $path (${got.body})", got.status, status)?
     bdd.expect_contains("body of $path", got.body, text)?
     move got
@@ -2990,6 +3108,10 @@ priv fn last_reply() -> Deployed needs { Driver } fails { bdd.Failed } {
 
 /// @step the reply warns of {string}
 pub fn warns(text: str) needs { Driver } fails { bdd.Failed } {
+    if Driver.kept("uncompiled") == "yes" {
+        unseen("the warning of $text")
+        return
+    }
     bdd.expect_contains("warning", last_reply()?.warning, text)?
 }
 
@@ -3006,17 +3128,24 @@ pub fn does_not_warn_of(name: str) needs { Driver } fails { bdd.Failed } {
 
 /// @step the copy taken holds {string} for {string}
 pub fn copy_taken(rows: str, statement: str) needs { Driver } fails { bdd.Failed } {
-    bdd.expect_eq(statement, Driver.data_rows(last_reply()?.copy, statement)?, rows)?
+    let copy: str = last_reply()?.copy
+    if copy.is_empty() { fail bdd.Failed { msg: "the server took no copy of the data" } }
+    bdd.expect_eq(statement, Driver.data_rows(copy, statement)?, rows)?
 }
 
 /// @step the copy offered holds {string} for {string}
 pub fn copy_offered(rows: str, statement: str) needs { Driver } fails { bdd.Failed } {
-    bdd.expect_eq(statement, Driver.data_rows(last_reply()?.offered, statement)?, rows)?
+    let copy: str = last_reply()?.offered
+    if copy.is_empty() { fail bdd.Failed { msg: "the server offered no copy of the data" } }
+    bdd.expect_eq(statement, Driver.data_rows(copy, statement)?, rows)?
 }
 
 /// @step the data of {string} holds {string} for {string}
 pub fn data_holds(app: str, rows: str, statement: str) needs { Driver } fails { bdd.Failed } {
-    bdd.expect_eq(statement, Driver.data_rows("apps/$app/data.sqlite", statement)?, rows)?
+    // A native app keeps its own database, in its own folder.
+    let asked: str = Driver.mode()?
+    let file: str = if asked == "native" || asked == "child" { "apps/$app/files/notes.db" } else { "apps/$app/data.sqlite" }
+    bdd.expect_eq(statement, Driver.data_rows(file, statement)?, rows)?
 }
 
 /// @step the audit log of {string} says {string}
@@ -3034,7 +3163,7 @@ pub fn missing_setup_file(app: str) needs { Driver } fails { bdd.Failed } {
     let main: str = r###"
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Host, std.sys.Fs } fails { std.sys.IoError, http.RouteConflict } { let _ = std.sys.Fs.read("absent}")?; provide { Web } { http.serve(3000)?; 0u8 } }
 "###
-    let source: Vec<u8> = native_source_with("one", "{ \"one\" }", main)
+    let source: Vec<u8> = if Driver.mode()? == "wasm" { Driver.guest("setup-fails")? } else { native_source_with("one", "{ \"one\" }", main) }
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
 }
@@ -3083,6 +3212,7 @@ pub fn main() -> u8 {
 
 /// @step a native app that makes two calls at once is deployed to {string}
 pub fn native_calling_twice(app: str) needs { Driver } fails { bdd.Failed } {
+    native_only("call another app")?
     // The client takes a TLS layer, so the app depends on `tls` itself and grants `http` none.
     let package: str = NATIVE_PACKAGE
         .replace("deps: [", "deps: [\n        Dep { name: \"tls\", source: .Blood, caps: [.Fs] }")
@@ -3152,7 +3282,7 @@ pub fn native_notes(app: str) needs { Driver } fails { bdd.Failed } {
         .replace("deps: [", "deps: [\n        Dep { name: \"sql\", source: .Blood, caps: [.Clock] }\n        Dep { name: \"sql.sqlite\", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }\n        Dep { name: \"tls\", source: .Blood, caps: [.Fs] }")
         .replace("grants: [", "grants: [\n        Grant { source: .Blood, via: [\"sql.sqlite\", \"bsqlite\"], caps: [.Clock, .Fs, .Random, .Stdio] }")
         .replace("        Grant { source: .Blood, via: [\"http\", \"tls\"], caps: [.Fs] }\n", "")
-    deploys(app, native_module(package, NATIVE_NOTES))?
+    deploys(app, if Driver.mode()? == "wasm" { Driver.guest("notes-log")? } else { native_module(package, NATIVE_NOTES) })?
 }
 
 /// The answer to a request at the public door, as its status and body.

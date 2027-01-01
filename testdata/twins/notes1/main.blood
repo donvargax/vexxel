@@ -1,0 +1,65 @@
+/// The native twin of `testdata/notes1`. The first shape: a table of notes.
+/// A native app declares no shape: it sets up its own tables as it starts.
+namespace notes1
+
+/// Every method the public door forwards, at the root and at any path under it.
+priv fn every_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    let id: u32 = 0u32
+    for method in [http.Method.Get, http.Method.Head, http.Method.Post, http.Method.Put, http.Method.Delete, http.Method.Patch, http.Method.Options, http.Method.Trace, http.Method.Query] {
+        // No two routes may share an id, though no handler here reads one.
+        b.add(method, "/", id)?
+        b.add(method, "/*path", id + 1u32)?
+        id += 2u32
+    }
+}
+
+/// What follows the app's name, as a Wasm app's `request_read` gives it.
+priv fn asked(req: http.Request) -> str {
+    let path: str = std.text.from_utf8_lossy(req.path())
+    if path.starts_with("/") { path[1..path.len()].clone() } else { path }
+}
+
+@derive(std.Json)
+priv struct Answer { changes: i64, rows: Vec<Vec<str>> }
+
+pub layer Web: http.App needs { sql.Db } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { every_route(mut b)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let path: str = asked(req)
+        try {
+            if path.starts_with("add/") {
+                let text: str = path[4..path.len()].clone()
+                let changes: i64 = sql"INSERT INTO notes(body) VALUES($text)".exec()?
+                return http.Response.json(200u16, Answer { changes, rows: [] })
+            }
+            if path == "list" {
+                let rows: Vec<Vec<str>> = []
+                match sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Query, "SELECT body FROM notes ORDER BY id", [], 0)? {
+                    .Rows { rows: found } => {
+                        for r in found.items { rows.push([(r.vals[0].as_str() ?? "").to_owned()]) }
+                    },
+                    _ => {},
+                }
+                return http.Response.json(200u16, Answer { changes: 0, rows })
+            }
+            http.Response.text(200u16, "no such route")
+        } catch { _ => http.Response.text(500u16, "database error") }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { std.Log.Null } { provide { log.Stderr(log.Stderr.Config {}), std.tasks.PoolTasks, tls.Disabled } {
+            try {
+                provide { sql.sqlite.Open("notes.db", .{}) } {
+                    sql.Db.exec_script("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL DEFAULT '')")?
+                    provide { Web } {
+                        http.serve(3000)?
+                    }
+                }
+                0u8
+            } catch { _ => 1u8 }
+        } }
+    }
+}

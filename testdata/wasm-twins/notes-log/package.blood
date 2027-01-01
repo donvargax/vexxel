@@ -1,0 +1,6 @@
+Package {
+    name: "noteslog"
+    entry: "noteslog.main"
+    caps: []
+    ffi: Ffi { symbols: ["request_read", "respond", "response_status", "db_query", "db_exec"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

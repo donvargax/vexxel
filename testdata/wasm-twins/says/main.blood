@@ -1,0 +1,52 @@
+/// The Wasm counterpart of the scenarios' native app that says a word: `/NAME` answers the word
+/// and the name, `POST /echo` the body, `boom` reads past a list, `crash` runs out of stack and
+/// `count`, how many times this instance was asked, is unavailable. The build puts each word in `SAYS`.
+namespace says
+
+const SAYS: str = "WORD"
+
+pub extern service Request {
+    fn path(mut into: [u8]) -> u32 = "request_read"
+    fn method(mut into: [u8]) -> u32 = "request_method"
+    fn body(mut into: [u8]) -> u32 = "request_body"
+}
+
+pub extern service Reply { fn respond(data: [u8]) -> u32 = "respond" }
+
+pub fn main() -> u8 { provide { Request, Reply } { handle() } }
+
+/// Runs out of stack.
+priv fn deep(n: u64, seed: [u8]) -> u64 {
+    let pad: [u8; 512] = [0u8; 512]
+    pad[n % 512] = seed[n % seed.len()]
+    let below: u64 = deep(n + 1, pad[0..512])
+    below + pad[(n + 1) % 512].to_u64()
+}
+
+priv fn handle() -> u8 needs { Request, Reply } {
+    let path: [u8; 64] = [0; 64]
+    let n: u64 = Request.path(mut path).to_u64()
+    let name: str = std.text.from_utf8_lossy(path[..n])
+    let method: [u8; 16] = [0; 16]
+    let m: u64 = Request.method(mut method).to_u64()
+    if name == "echo" && std.bytes.eq(method[..m], b"POST") {
+        let none: [u8; 0] = []
+        let body: Vec<u8> = Vec.filled<u8>(Request.body(mut none).to_u64(), 0)
+        let _ = Request.body(mut body)
+        let _ = Reply.respond(body.view_of())
+        return 0
+    }
+    if name == "boom" {
+        let none: Vec<u8> = []
+        let _ = none[name.len()]
+    }
+    if name == "crash" {
+        let seed: [u8; 4] = [1u8; 4]
+        let _ = Reply.respond(std.bytes.of_str("${deep(0, seed[0..4])}").view_of())
+        return 0
+    }
+    // A Wasm app starts afresh for each request, so it has no count to tell.
+    let said: str = if name == "count" { "unavailable: no count of requests in Wasm" } else { "$SAYS $name" }
+    let _ = Reply.respond(std.bytes.of_str(said).view_of())
+    0
+}
