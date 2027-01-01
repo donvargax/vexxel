@@ -22,8 +22,13 @@ priv fn asked(req: http.Request) -> str {
 @derive(std.Json)
 priv struct Answer { changes: i64, rows: Vec<Vec<str>> }
 
-priv fn has(column: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"SELECT count(*) FROM pragma_table_info('notes') WHERE name = $column".scalar<i64>()? > 0
+/// Whether `notes` has `column`: selecting one it lacks fails. The SQL package refuses
+/// `pragma_table_info` (`Error.Usage`).
+priv fn has(column: str) -> bool needs { sql.Db } {
+    try {
+        let _ = sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Query, "SELECT $column FROM notes LIMIT 0", [], 0)?
+        true
+    } catch { _ => false }
 }
 
 pub layer Web: http.App needs { sql.Db } {
@@ -58,7 +63,7 @@ pub fn main() -> u8 {
             try {
                 provide { sql.sqlite.Open("notes.db", .{}) } {
                     sql.Db.exec_script("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL DEFAULT '')")?
-                    if !has("pinned")? { sql.Db.exec_script("ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")? }
+                    if !has("pinned") { sql.Db.exec_script("ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")? }
                     sql.Db.exec_script("CREATE TABLE IF NOT EXISTS tags(id INTEGER PRIMARY KEY, tag TEXT NOT NULL DEFAULT '')")?
                     provide { Web } {
                         http.serve(3000)?
