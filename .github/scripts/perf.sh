@@ -132,7 +132,7 @@ inside "$head_image" env BASE_SHA="$BASE_SHA" HEAD_SHA="$HEAD_SHA" SETUP_PROBLEM
     PERF_WHERE="$where" PERF_CPUS="${PERF_CPUS:-}" \
     bash -c 'bash /work/kit/perf-report.sh /work/out >/work/out/report.md' </dev/null
 # The report, every round's figures, and the builds', servers' and deploys' logs.
-inside "$head_image" sh -c 'cd /work/out && find report.md results problems */problems */*.log -type f 2>/dev/null | tar -cf - -T -' </dev/null |
+inside "$head_image" sh -c 'cd /work/out && find . -maxdepth 3 -type f \( -name report.md -o -name problems -o -name "*.log" -o -path "./results/*" \) | tar -cf - -T -' </dev/null |
     tar -xf - -C "$out"
 cat "$out/report.md"
 echo
