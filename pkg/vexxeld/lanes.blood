@@ -313,4 +313,6 @@ pub layer WokenGates: apps.Gate needs { apps.Gate, apps.NativeHost } {
     fn kept_native(app: str) -> Option<bool> { apps.Gate.kept_native(app) }
     fn kept_id(app: str) -> str { apps.Gate.kept_id(app) }
     fn keep(app: str, move version: Option<apps.Version>) { apps.Gate.keep(app, move version) }
+    fn switching() -> Option<apps.Switch> { apps.Gate.switching() }
+    fn switch_to(move next: Option<apps.Switch>) { apps.Gate.switch_to(move next) }
 }

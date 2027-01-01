@@ -42,6 +42,9 @@ pub shareable service Runner {
     fn warning(_app: str, _module: [u8]) -> str { "" }
     /// Whether the module asks for a database, and so declares its shape.
     fn stores(module: [u8]) -> bool
+    /// The program a native app's version runs as a process of its own, which is started before
+    /// it is served; `.None` for a module that runs in the server.
+    fn own_process(_app: str, _module: [u8]) -> Option<str> { .None }
     /// Runs a Wasm guest once. `path` is the request's path after the app's name, `request` the
     /// whole HTTP/1.1 request, that name taken out of its first line.
     fn run(module: [u8], path: str, request: [u8], bounds: Bounds) -> Ran

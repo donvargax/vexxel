@@ -277,6 +277,29 @@ priv fn point(data: str, app: str, id: str, want: Option<Schema>, built: str) ->
     .Ok(s)
 }
 
+/// Has `relay` stop the app's process and start `library`'s in its place; why not, when that did
+/// not start, and the one before it then runs again. Requests wait from the stop until
+/// `switch_over`, which has to follow.
+priv fn switch_process(app: str, library: str) -> Option<str> needs { Gate, std.sys.Clock } {
+    // The relay has yet to end the switch before this one.
+    while Gate.switching() is .Some(s) && !(s.phase is .Stopped) { std.sys.Clock.sleep(std.time.millis(1)) }
+    Gate.switch_to(.Some(Switch { app: app.clone(), library: library.clone(), phase: .Asked, why: "" }))
+    loop {
+        if Gate.switching() is .Some(s) {
+            if s.phase is .Stopped { return .Some("the server is stopping") }
+            if s.phase is .Answered { return if s.why.is_empty() { .None } else { .Some(s.why.clone()) } }
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+/// Lets the requests of a switched app go on, to the version kept by now.
+priv fn switch_over(app: str) needs { Gate } {
+    if Gate.switching() is .Some(s) && s.app == app && s.phase is .Answered {
+        Gate.switch_to(.Some(Switch { app: app.clone(), library: s.library.clone(), phase: .Over, why: "" }))
+    }
+}
+
 /// Keeps `module`, brings the app's database to the shape it declares and points the name at it.
 pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switched, Refusal> needs { Runner, Gate, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     if !valid_name(app) { return .Err(refusal("app.name-invalid", 400, "a name is 1 to 64 of a-z, 0-9 and -, not starting with -")) }
@@ -317,6 +340,19 @@ pub fn deploy(data: str, app: str, module: [u8], limits: Limits) -> Result<Switc
     }
     let added: bool = !std.sys.Fs.exists(path)?
     if added { std.sys.Fs.write(path, module.to_vec())? }
+    // Runs last: the requests that waited find the version kept by `refresh`.
+    defer switch_over(app)
+    // Before the gate closes: whatever is served goes on until the new process listens.
+    if Runner.own_process(app, module) is .Some(library) {
+        if switch_process(app, library) is .Some(why) {
+            // A refused version is to leave nothing. One kept before stays.
+            if added {
+                std.sys.Fs.remove(path)?
+                std.sys.Fs.remove(library)?
+            }
+            return refused_early(data, app, "deploy", refusal("start.failed", 409, "the new version did not start: $why. Nothing was deployed."))?
+        }
+    }
     close_app(app)
     defer Gate.open(app)
     // Runs first, on a failure too: what is kept is what the disk says.
@@ -337,7 +373,18 @@ pub fn rollback(data: str, app: str) -> Result<Switched, Refusal> needs { Runner
     // While the app is still served: a library of another interface is built again.
     let ahead: History = history_of(data, app)?
     let unbuilt: str = ""
-    if ahead.rollback() is .Some(_) { unbuilt = unbuildable(data, app, ahead.current())? ?? "" }
+    // Runs last, as in `deploy`.
+    defer switch_over(app)
+    if ahead.rollback() is .Some(_) {
+        unbuilt = unbuildable(data, app, ahead.current())? ?? ""
+        let module: Vec<u8> = module_of(data, app, ahead.current())?
+        if Runner.own_process(app, module) is .Some(library) {
+            let failed: Option<str> = if unbuilt.is_empty() { switch_process(app, library) } else { .Some(unbuilt.clone()) }
+            if failed is .Some(why) {
+                return refused_early(data, app, "rollback", refusal("start.failed", 409, "the earlier version did not start: $why. Nothing was rolled back."))?
+            }
+        }
+    }
     close_app(app)
     defer Gate.open(app)
     defer refresh(data, app)
