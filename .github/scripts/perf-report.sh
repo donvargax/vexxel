@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Writes perf-measure.sh's results as Markdown: for each load, main beside the change, and for a
-# native app that is a process of its own, through the server beside direct. Each figure is the
+# native app that is a process of its own, through the server beside direct, and built by the
+# shipping compiler beside the suspend compiler. Each figure is the
 # median of the rounds with the lowest and highest. It judges nothing. A round in which no request
 # completed has no latency: wrk writes 0 for it, which is not one.
 #
 # usage: perf-report.sh OUT
 #   BASE_SHA, HEAD_SHA    the two revisions, named in the report; no BASE_SHA when there is no main
 #   PERF_WHERE, PERF_CPUS where it ran and what it was pinned to
+#   COMPILERS             Markdown lines naming the compilers of each side
 set -euo pipefail
 out=$(cd "${1:?usage: perf-report.sh OUT}" && pwd)
 results=$out/results
@@ -48,6 +50,9 @@ values() {
                 if (done_ > 0) { print id, "p50", p50; print id, "p99", p99 }
                 used("", "ticks", "peak_kib")
                 used("app_", "app_ticks", "app_peak_kib")
+                if ("threads" in meta) print id, "threads", meta["threads"]
+                if ("app_threads" in meta) print id, "app_threads", meta["app_threads"]
+                if ("asked" in meta) print id, "asked", 1
                 if ("probe_s" in meta) print id, "probe", 1000 * meta["probe_s"]
             }
         ' seconds="$SECONDS_LOAD" "$run/meta" "$run/wrk.log"
@@ -66,6 +71,10 @@ echo 'Nothing here fails a build or blocks a merge. Each cell is the median of t
 echo 'highest). A shared machine is noisy: a difference inside the spread of the rounds says nothing.'
 echo 'The load runs on the same machine as what it loads, and every request has its own connection.'
 echo
+if [ -n "${COMPILERS:-}" ]; then
+    echo "$COMPILERS"
+    echo
+fi
 if [ -s "$results/settings" ]; then
     # shellcheck disable=SC1091
     . "$results/settings"
@@ -118,6 +127,7 @@ if [ -s "$results/settings" ]; then
                 if (n[cs[i] SUBSEP cd[i] SUBSEP metric]) any = 1
                 text = cell(cs[i] SUBSEP cd[i] SUBSEP metric)
                 if (latency && !n[cs[i] SUBSEP cd[i] SUBSEP metric] && empties(cs[i], cd[i])) { text = "no reply"; any = 1 }
+                if (metric == "probe" && !n[cs[i] SUBSEP cd[i] SUBSEP metric] && n[cs[i] SUBSEP cd[i] SUBSEP "asked"]) { text = "no answer"; any = 1 }
                 line = line " " text " |"
             }
             for (i = 1; i <= diffs; i++)
@@ -142,7 +152,9 @@ if [ -s "$results/settings" ]; then
             row("memory", "Vexxel server peak memory, MiB")
             row("cpu", "Vexxel server CPU, % of one CPU")
             row("cpu_request", "Vexxel server CPU per request, µs")
+            row("threads", "Vexxel server threads, halfway through the load")
             row("app_memory", "App process peak memory, MiB")
+            row("app_threads", "App process threads, halfway through the load")
             row("app_cpu", "App process CPU, % of one CPU")
             row("app_cpu_request", "App process CPU per request, µs")
             row("probe", "A quick request meanwhile, ms (one a round)")
@@ -162,6 +174,10 @@ if [ -s "$results/settings" ]; then
             }
             column("this change, through Vexxel", "relay-" kind, "candidate")
             column("this change, direct", "direct-" kind, "candidate")
+            column("suspend compiler, through Vexxel", "relay-" kind, "suspend")
+            column("suspend compiler, direct", "direct-" kind, "suspend")
+            compare("through Vexxel, suspend vs shipping", "relay-" kind, "candidate", "relay-" kind, "suspend")
+            compare("direct, suspend vs shipping", "direct-" kind, "candidate", "direct-" kind, "suspend")
             compare("through Vexxel vs direct", "direct-" kind, "candidate", "relay-" kind, "candidate")
             if (has_base) compare("through Vexxel, change vs main", "relay-" kind, "base", "relay-" kind, "candidate")
             table(title)
@@ -176,6 +192,8 @@ if [ -s "$results/settings" ]; then
             print ""
             print "Direct is the program the server built, run by itself and asked on its own port. The server"
             print "CPU of a child-process load is what Vexxel adds; the app process has its own row."
+            print "The suspend columns are the same app source under this change\047s server, built by the suspend"
+            print "compiler: a different fork, so its standard library and loop checks differ too, not only its waits."
             print "A 3 s wait caps requests/s at a third of the clients: read latency over 3,000 ms, memory and CPU."
             print "A load that completed no request did no work: its zero failures are no success."
         }
@@ -191,15 +209,17 @@ unanswered=$([ ! -s "$results/settings" ] || values | awk '
         for (key in none) {
             if (!none[key]) continue
             split(key, part, " ")
-            printf "%s: the %s load completed no request in %d of %d rounds, which have no latency\n", (part[1] == "base" ? "main" : "this change"), part[2], none[key], rounds[key]
+            who = part[1] == "base" ? "main" : part[1] == "suspend" ? "suspend child" : "this change"
+            printf "%s: the %s load completed no request in %d of %d rounds, which have no latency\n", who, part[2], none[key], rounds[key]
         }
     }' | sort)
 
 problems=$({
     printf '%s\n' "${SETUP_PROBLEMS:-}" "$unanswered"
-    sed 's/^base:/main:/; s/^candidate:/this change:/' "$out/problems" 2>/dev/null || :
+    sed 's/^base:/main:/; s/^candidate:/this change:/; s/^suspend:/suspend child:/' "$out/problems" 2>/dev/null || :
     sed 's/^/main: could not build or set up /' "$out/base/problems" 2>/dev/null || :
     sed 's/^/this change: could not build or set up /' "$out/candidate/problems" 2>/dev/null || :
+    sed 's/^/suspend child: could not build or set up /' "$out/suspend/problems" 2>/dev/null || :
 } | sed '/^$/d; s/^/- /')
 if [ -n "$problems" ]; then
     echo

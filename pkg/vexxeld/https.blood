@@ -108,9 +108,10 @@ pub struct HttpsDoor { all: std.sync.Shared<std.sync.Mutex<Doors>>, coming: std.
 
 /// A second descriptor of a socket.
 priv fn second(socket: std.os.Fd) -> std.os.Fd needs { apps.Descriptors } fails { std.sys.IoError } {
-    let raw: i32 = apps.Descriptors.second(socket.borrow().raw_fd())
-    if raw < 0 { fail std.sys.io(std.sys.IoKind.Invalid, "the HTTPS socket") }
-    std.os.from_raw(raw)
+    match apps.Descriptors.second(socket.borrow()) {
+        .Some(copy) => copy,
+        .None => fail std.sys.io(std.sys.IoKind.Invalid, "the HTTPS socket"),
+    }
 }
 
 /// Which socket a descriptor of this process is, as Linux names it; `.None` when it is closed.

@@ -103,6 +103,11 @@ The quick start uses ports 8080 and 8081 on `127.0.0.1`. If either is taken, pic
 example `export VEXXEL_PORT=18080 VEXXEL_CONTROL_PORT=18081`, and use them wherever this page names
 8080 or 8081.
 
+> [!WARNING]
+> **Have a `vexxel-data` volume from an image on Blood 0.0.28? Do not start a newer image on it.**
+> On Blood 0.0.29 the server exits as it starts, and live edits have to be exported with the old
+> image first: [upgrade a live store](docs/upgrading.md#a-server-with-a-live-store-from-blood-0028-to-0029).
+
 <!-- quick-start -->
 ```sh
 port=${VEXXEL_PORT:-8080} control=${VEXXEL_CONTROL_PORT:-8081}
@@ -810,6 +815,9 @@ The sample has a web app to change live (`web`) and a plain-socket program that 
 After the [quick start](#quick-start), in the same shell, start a server on a data volume of its own:
 a live store holds one workspace, and the quick start's already holds `greet`.
 
+The same break applies to `vexxel-procs-data` from an image on Blood 0.0.28
+([upgrade a live store](docs/upgrading.md#a-server-with-a-live-store-from-blood-0028-to-0029)).
+
 <!-- child-processes -->
 ```sh
 docker rm -f vexxel
@@ -1432,6 +1440,14 @@ way the image ships, each load is sent twice: through Vexxel, and straight to th
 run by itself and asked on its own port. The two use the same program and the same data, and take
 turns to go first. Inside the server's process (`--native`), `main` is compared with the change.
 
+The change's child loads are also run with the same app built by the state-machine compiler, the
+`suspend` branch of [the fork](https://github.com/donvargax/blood) named in
+[perf-suspend.pin](.github/scripts/perf-suspend.pin), through Vexxel and direct, in the same rounds.
+The server, its live compiler and LLVM are the shipping ones. That compiler is a fork of Blood 0.0.28
+with its own standard library and with loop checks off by default, so a difference is not all down to
+how it waits. It is measured only: the image ships none of it. The report names every compiler, and
+a column that could not be built or answered nothing stays in it.
+
 | Load | Clients | What answers |
 | --- | ---: | --- |
 | Native app, child process | 16 and 256 | `examples/todobackend`, reading one row from SQLite |
@@ -1440,8 +1456,8 @@ turns to go first. Inside the server's process (`--native`), `main` is compared 
 | Waiting route, inside the server | 1,000 | `testdata/perf-waits` |
 | Wasm app | 16 | `testdata/page`, a small HTML page |
 
-For each it shows requests a second, median and 99th percentile latency, peak memory and CPU, and
-failed requests. Memory and CPU of the Vexxel server and of the app's process are separate rows: for
+For each it shows requests a second, median and 99th percentile latency, peak memory, threads
+halfway through the load, CPU, and failed requests. Memory and CPU of the Vexxel server and of the app's process are separate rows: for
 a child process the server's rows are what Vexxel adds. The live compiler is a third process and is
 not counted. Each load runs 3 rounds of 16 s after 5 s of warm-up, and a cell is the median with the
 lowest and highest round. Every request has its own connection, as on Vexxel's plain door. The 3 s
@@ -1470,8 +1486,8 @@ bash .github/scripts/perf.sh
 
 The last lines name `report.md`, a Markdown report you can share as it is; it says the machine and
 that it was run by hand, not in CI. Beside it are every round's wrk output and the logs. The run
-builds two compilers' toolchains and then loads: the default rounds come to about 10 minutes of
-loading for one checkout and twice that for two. To compare with another checkout, as CI does:
+builds three compilers' toolchains and then loads: the default rounds come to about 16 minutes of
+loading for one checkout and 25 for two. To compare with another checkout, as CI does:
 
 ```sh
 git worktree add --detach ../vexxel-main origin/main

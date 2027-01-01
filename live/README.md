@@ -12,6 +12,11 @@ server (`pkg/vexxeld/source.blood` and `POST /control/more/{op}`), which does no
 Built from source, `blood build vexxeld.main` with that compiler makes the server without it; the server
 with the live way is built from here.
 
+> [!WARNING]
+> **A live store written on Blood 0.0.28 does not open on Blood 0.0.29, and the server exits as it
+> starts.** Do not start a newer image or server on that data: export your live edits with the old
+> one first ([upgrade a live store](../docs/upgrading.md#a-server-with-a-live-store-from-blood-0028-to-0029)).
+
 ## Build
 
 The image does all of this itself (see the [Dockerfile](../Dockerfile)). By hand, on x86-64 Linux,
@@ -185,6 +190,6 @@ job runs those, with that folder.
 - One compiler takes the writes for all apps, with no cap on its memory and no timeout. In earlier measurements, small apps took a few
   hundred MiB, and about 1.5 GiB at the peak of a first build. If it dies, restart the server.
 - A first Wasm build takes about 20 seconds with a cold cache.
-- The compiler is a fork of v0.0.28. Later Blood has removed the server that its live way builds on.
+- The compiler is a fork of v0.0.29. Later Blood has removed the server that its live way builds on.
 - `try` and `publish` print the compiler's own report as text, not a structured answer.
 - One compiler serves live and native apps, so its loop checks are compiled into live apps too.
