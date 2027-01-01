@@ -18,6 +18,14 @@
   `.github/workflows/ci.yml` says what CI runs when.
 - Write tests as [docs/engineering.md](docs/engineering.md#tests) says: scenarios first, run both
   ways, and stateful property tests for the domain.
+- The three modes (Wasm apps, native apps in the server's process, native child processes) run
+  exactly the same app behaviour tests with the same expectations. An exception for a mode exists
+  only when the project owner approved it, and is listed with its reason in
+  [.github/modes/exceptions.tsv](.github/modes/exceptions.tsv). It leaves out only what the reason
+  names. Never skip a mode silently or treat a failure as expected.
+- When work on native apps inside the server resumes, move `native/packages/serve.patch`, the HTTP
+  hosting hook included, to the Blood fork's `suspend` branch. Use that branch's runtime and
+  packages for in-process apps and stop patching them in Vexxel. Nothing moves before then.
 - Every bug fix must land with a regression test that would catch the bug if it returned. Fixes to
   CI configuration are exempt.
 - A change to a feature file or a step needs `mise run generate`; commit the generated test.
