@@ -1,0 +1,56 @@
+/// The Wasm stand-in for the scenarios' native apps that have routes of their own: only the
+/// answers a plain request gets. It does not listen, wait, hold a lock or keep memory; what needs
+/// those is an approved exception (.github/modes/exceptions.tsv) or fails. The build sets `SAYS`,
+/// `WORK_STATUS` and `WORK`.
+namespace routes
+
+const SAYS: str = "WORD"
+const WORK_STATUS: u32 = 201
+const WORK: str = "worked"
+
+pub extern service Http {
+    fn read(mut data: [u8]) -> u32 = "request_read"
+    fn respond(data: [u8]) -> u32 = "respond"
+    fn status(code: u32) -> u32 = "response_status"
+}
+
+pub fn main() -> u8 { provide { Http } { handle() } }
+
+priv fn say(code: u32, text: str) needs { Http } {
+    let _ = Http.status(code)
+    let _ = Http.respond(std.bytes.of_str(text).view_of())
+}
+
+priv fn plain() -> str { "plain wasm" }
+
+/// Calls what it is handed, which the compiler may not see through.
+@inline(never)
+priv fn through(f: () -> str) -> str { f() }
+
+priv fn handle() -> u8 needs { Http } {
+    let path: [u8; 64] = [0; 64]
+    let n: u64 = Http.read(mut path).to_u64()
+    let asked: str = std.text.from_utf8_lossy(path[..n])
+    if asked == "health" {
+        say(200, "up")
+    } else if asked == "work" {
+        say(WORK_STATUS, WORK)
+    } else if asked == "handed-plain" {
+        say(201, through(plain))
+    } else if asked == "fast" {
+        say(201, "fast")
+    } else if asked == "sleep" {
+        say(201, "answered without sleeping")
+    } else if asked == "sleepers" {
+        say(201, "no count of sleepers")
+    } else if asked == "ordinary" {
+        say(200, "ordinary done")
+    } else if asked.starts_with("hold/") {
+        say(200, "$SAYS holds ${asked[5..asked.len()]}")
+    } else if asked == "saved" {
+        say(200, "unavailable: a Wasm app keeps no memory to save")
+    } else {
+        say(501, "a Wasm app has no such route")
+    }
+    0
+}

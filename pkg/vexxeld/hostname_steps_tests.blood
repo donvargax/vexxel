@@ -2,6 +2,7 @@
 namespace vexxeld
 
 priv fn hosted_answer(host: str, path: str, status: u64, text: str) needs { Driver } fails { bdd.Failed } {
+    if held_for_restart(status, text) { return }
     let got: Answer = Driver.hosted(host, false, path, Vec.new<u8>())?
     if not_told("$host$path", got, status, text)? { return }
     bdd.expect_eq("status of $host$path (${got.body})", got.status, status)?

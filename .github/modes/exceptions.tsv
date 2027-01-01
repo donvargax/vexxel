@@ -1,0 +1,25 @@
+ID-CHECK-04	restart	No running copy to restart: restarts, the wait after a crash and saving memory on shutdown are not asked.
+ID-CHECK-06	restart	No running copy to restart: restarts, the wait after a crash and saving memory on shutdown are not asked.
+ID-CHECK-12	restart	No running copy to restart: restarts, the wait after a crash and saving memory on shutdown are not asked.
+ID-CHECK-16	restart	No running copy to restart: restarts, the wait after a crash and saving memory on shutdown are not asked.
+ID-HOST-14	restart	No running copy to restart: restarts, the wait after a crash and saving memory on shutdown are not asked.
+ID-NATIVE-03	restart	No running copy to restart: restarts, the wait after a crash and saving memory on shutdown are not asked.
+ID-NATIVE-23	restart	No running copy to restart: restarts, the wait after a crash and saving memory on shutdown are not asked.
+ID-CHECK-07	pool	No native worker pool or shared locks: a full pool, waits on a lock and start counts are not asked.
+ID-CHECK-08	pool	No native worker pool or shared locks: a full pool, waits on a lock and start counts are not asked.
+ID-CHECK-09	pool	No native worker pool or shared locks: a full pool, waits on a lock and start counts are not asked.
+ID-CHECK-13	pool	No native worker pool or shared locks: a full pool, waits on a lock and start counts are not asked.
+ID-CHECK-15	pool	No native worker pool or shared locks: a full pool, waits on a lock and start counts are not asked.
+ID-NATIVE-09	routes	No native worker routes or shared task state: worker scheduling, shared locks and signals between requests are not asked.
+ID-NATIVE-10	routes	No native worker routes or shared task state: worker scheduling, shared locks and signals between requests are not asked.
+ID-NATIVE-13	routes	No native worker routes or shared task state: worker scheduling, shared locks and signals between requests are not asked.
+ID-NATIVE-14	routes	No native worker routes or shared task state: worker scheduling, shared locks and signals between requests are not asked.
+ID-NATIVE-15	routes	No native worker routes or shared task state: worker scheduling, shared locks and signals between requests are not asked.
+ID-NATIVE-16	routes	No native worker routes or shared task state: worker scheduling, shared locks and signals between requests are not asked.
+ID-NATIVE-18	routes	No native worker routes or shared task state: worker scheduling, shared locks and signals between requests are not asked.
+ID-NATIVE-04	listener	The server owns the listener: an app opening its own listener or failing before it listens is not asked.
+ID-NATIVE-12	listener	The server owns the listener: an app opening its own listener or failing before it listens is not asked.
+ID-NATIVE-17	listener	The server owns the listener: an app opening its own listener or failing before it listens is not asked.
+ID-NATIVE-07	compiler	Wasm arrives already compiled: compiler warnings about waits in the source are not asked.
+ID-NATIVE-08	compiler	Wasm arrives already compiled: compiler warnings about waits in the source are not asked.
+ID-NATIVE-11	compiler	Wasm arrives already compiled: compiler warnings about waits in the source are not asked.

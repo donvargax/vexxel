@@ -146,7 +146,7 @@ pub fn all_guests() -> Map<str, Vec<u8>> needs { std.sys.Env, std.sys.Fs } fails
     }
     // The Wasm counterparts of the apps that scenarios deploy as native source (testdata/wasm-twins).
     if asked == "wasm" {
-        for name in ["says-one", "says-two", "says-three", "says-large", "checked", "setup-fails", "notes-log"] { out.insert(name.clone(), guest_bytes(name)?) }
+        for name in ["says-one", "says-two", "says-three", "says-large", "says-listened", "routes-one", "routes-two", "routes-pooled", "routes-alone", "checked", "setup-fails", "notes-log"] { out.insert(name.clone(), guest_bytes(name)?) }
     }
     out
 }
@@ -1357,13 +1357,48 @@ fn unseen(what: str) needs { Driver } {
     if !had.contains("$what;") { Driver.keep("unseen", "$had $what;") }
 }
 
+/// Whether the scenario is under the approved exception of `group`
+/// (`.github/modes/exceptions.tsv`). Only `run.sh`'s Wasm run says so; everywhere else it is not.
+pub fn excepted(group: str) -> bool needs { Driver } { Driver.kept("except") == group }
+
+/// Records what an approved exception leaves out. The scenario goes on and cannot pass.
+pub fn excused(what: str) needs { Driver } {
+    let had: str = Driver.kept("excused")
+    if !had.contains("$what;") { Driver.keep("excused", "$had $what;") }
+}
+
+/// Records a failure and lets a scenario under an exception ask what follows. It still fails.
+priv fn wrong(msg: str) needs { Driver } {
+    let had: str = Driver.kept("wrong")
+    Driver.keep("wrong", if had.is_empty() { msg.clone() } else { "$had; $msg" })
+}
+
+/// Whether the answer asked for is the one a server gives while it holds an app back to start it
+/// again, which is left out where there is no copy to restart.
+pub fn held_for_restart(status: u64, text: str) -> bool needs { Driver } {
+    if !excepted("restart") || status != 503 || !(text.contains("failed its liveness check") || text.contains("is restarting")) { return false }
+    excused("the traffic held for a restart ('$text')")
+    true
+}
+
 /// Whether `got` is a Wasm counterpart saying it cannot tell what `path` asks it, where that answer
 /// was wanted; it is then recorded.
 fn not_told(path: str, got: Answer, status: u64, text: str) -> bool needs { Driver } fails { bdd.Failed } {
     if status != 200 || got.status != 200 || !got.body.starts_with("unavailable: ") { return false }
     // Anywhere else those words are an ordinary answer, and have to be the expected one.
     if Driver.mode()? != "wasm" { return false }
-    unseen("$path with '$text' (${got.body})")
+    // The pool's exception names start counts. Where there is no copy to restart, the count after
+    // a restart is the restart, and the word asked of `saved` is the memory saved on shutdown. No
+    // other count, or other unavailable answer, is under an exception.
+    let starts: bool = path.ends_with("/starts") && (excepted("pool") || excepted("restart") && text == "started 2 times")
+    let saved: bool = excepted("restart") && path.ends_with("/saved") && got.body == "unavailable: a Wasm app keeps no memory to save"
+    if starts {
+        excused("the start count at $path ('$text')")
+    } else if saved {
+        excused("memory saved on shutdown ('$text')")
+    } else {
+        unseen("$path with '$text' (${got.body})")
+    }
     true
 }
 
@@ -1451,6 +1486,11 @@ pub fn main() -> u8 {
 
 /// @step a native app that saves what it holds when it stops, and says {string}, is deployed to {string}
 pub fn native_saving(says: str, app: str) needs { Driver } fails { bdd.Failed } {
+    if excepted("restart") {
+        excused("saving memory on shutdown")
+        deploys(app, Driver.guest("routes-$says")?)?
+        return
+    }
     native_only("hold a note in memory from one request to the next until it is replaced")?
     deploys(app, native_module(NATIVE_PACKAGE, NATIVE_SAVING.replace("WORD", says)))?
 }
@@ -1771,30 +1811,54 @@ priv fn deploys_helper(start: str, main: str, app: str) needs { Driver } fails {
 
 /// @step a native app with a worker pool that calls {string} from a helper of its own is deployed to {string}
 pub fn native_helper_pooled(start: str, app: str) needs { Driver } fails { bdd.Failed } {
+    if excepted("listener") {
+        excused("an app listening for itself")
+        deploys(app, Driver.guest("routes-pooled")?)?
+        return
+    }
     native_only("call its own server from a helper")?
     deploys_helper(start, NATIVE_HELPER_POOL, app)?
 }
 
 /// @step a native app with no worker pool that calls {string} from a helper of its own is deployed to {string}
 pub fn native_helper_alone(start: str, app: str) needs { Driver } fails { bdd.Failed } {
+    if excepted("listener") {
+        excused("an app listening for itself")
+        deploys(app, Driver.guest("routes-alone")?)?
+        return
+    }
     native_only("call its own server from a helper")?
     deploys_helper(start, NATIVE_HELPER_ALONE, app)?
 }
 
 /// @step a native app that listens with listen_on and serve_on is deployed to {string}
 pub fn native_listening(app: str) needs { Driver } fails { bdd.Failed } {
+    if excepted("listener") {
+        excused("an app listening for itself")
+        deploys(app, Driver.guest("says-listened")?)?
+        return
+    }
     native_only("listen for itself")?
     deploys(app, native_module(NATIVE_PACKAGE, NATIVE_LISTENING))?
 }
 
 /// @step a native app that binds its server and has a worker pool is deployed to {string}
 pub fn native_pooled(app: str) needs { Driver } fails { bdd.Failed } {
+    if excepted("listener") {
+        excused("an app listening for itself")
+        deploys(app, Driver.guest("routes-pooled")?)?
+        return
+    }
     native_only("bind a server with a worker pool")?
     deploys(app, native_module(NATIVE_PACKAGE, NATIVE_POOLED))?
 }
 
 /// @step a native app with several serving loops is refused for {string} with the advice to use one
 pub fn native_loops_refused(app: str) needs { Driver } fails { bdd.Failed } {
+    if excepted("listener") {
+        excused("an app with listeners of its own, refused for several serving loops")
+        return
+    }
     native_only("start serving loops")?
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", native_module(NATIVE_PACKAGE, NATIVE_LOOPS))?
     refused_with(got, 400, "module.invalid")?
@@ -1803,6 +1867,12 @@ pub fn native_loops_refused(app: str) needs { Driver } fails { bdd.Failed } {
 
 /// @step a native app whose package leaves a folder unloaded is deployed to {string}
 pub fn native_unloaded(app: str) needs { Driver } fails { bdd.Failed } {
+    if excepted("listener") {
+        // No exception covers a source package's unloaded folder.
+        wrong("no Wasm counterpart: a Wasm app cannot be a package with a folder left unloaded")
+        deploys(app, Driver.guest("says-one")?)?
+        return
+    }
     native_only("be a package with a folder left unloaded")?
     let package: str = NATIVE_PACKAGE.replace("    deps: [", "    unloaded: [\"scripts\"]\n    deps: [")
     let source: str = "namespace demo.web\n\nfn page() -> str { \"one\" }\n$NATIVE_MAIN$NATIVE_PLAIN_MAIN"
@@ -2193,12 +2263,22 @@ pub fn main() -> u8 {
 
 /// @step a native app with one worker route that sleeps in a task scope and one that sleeps in none is deployed to {string}
 pub fn native_scopes(app: str) needs { Driver } fails { bdd.Failed } {
+    if excepted("routes") {
+        deploys(app, Driver.guest("routes-pooled")?)?
+        return
+    }
     native_only("sleep in a task scope")?
     deploys(app, native_module(NATIVE_PACKAGE, NATIVE_SCOPES))?
 }
 
 /// @step a native app whose worker routes wait is deployed to {string}
 pub fn native_waiting(app: str) needs { Driver } fails { bdd.Failed } {
+    if excepted("routes") {
+        let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", Driver.guest("routes-pooled")?)?
+        bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
+        Driver.keep("reply", got.body)
+        return
+    }
     native_only("wait on a worker route")?
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", native_module(NATIVE_PACKAGE, NATIVE_WAITS))?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
@@ -2208,6 +2288,10 @@ pub fn native_waiting(app: str) needs { Driver } fails { bdd.Failed } {
 
 /// @step a native app whose worker and ordinary routes wait through one call is deployed to {string}
 pub fn native_waiting_mixed(app: str) needs { Driver } fails { bdd.Failed } {
+    if excepted("compiler") {
+        deployed_to("says-one", app)?
+        return
+    }
     native_only("wait")?
     // One function makes the closure that waits, and both kinds of route call it: in the ordinary
     // one nothing can pause it.
@@ -2362,21 +2446,38 @@ priv fn overlaps_socket(app: str, route: str) needs { Driver, std.sys.Net, std.s
 
 /// @step {string} answers a second request while the first waits for a byte it holds
 pub fn answers_during_socket_wait(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("a worker answering while another waits for a byte")
+        return
+    }
     overlaps_socket(app, "socket")?
 }
 
 /// @step {string} answers a second request while the first waits in a function value
 pub fn answers_during_handed_wait(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("a worker answering while another waits in a function value")
+        return
+    }
     overlaps_socket(app, "handed")?
 }
 
 /// @step {string} runs a function value that never waits through that same call
 pub fn handed_without_waiting(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("the worker thread that answers a function value that never waits")
+        answers("/$app/handed-plain", 201, "plain ")?
+        return
+    }
     bdd.expect_contains("the answer", quick(app, "handed-plain")?, "plain ")?
 }
 
 /// @step {string} answers a second request while the first sleeps its whole time
 pub fn answers_during_sleep(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("a worker answering while another sleeps")
+        return
+    }
     let slow: std.os.Fd = sent("/$app/sleep", "")?
     std.sys.Clock.sleep(std.time.millis(500))
     let second: str = seen(app, "fast")
@@ -2408,16 +2509,38 @@ priv fn cancels(app: str, route: str) needs { Driver, std.sys.Net, std.sys.Clock
 }
 
 /// @step {string} ends a sleep with Cancelled, once, when its scope is cancelled
-pub fn cancels_in_scope(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } { cancels(app, "scoped")? }
+pub fn cancels_in_scope(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("a worker's sleep cancelled by its scope")
+        return
+    }
+    cancels(app, "scoped")?
+}
 
 /// @step {string} ends a sleep with Cancelled, once, when a parent scope is cancelled
-pub fn cancels_in_parent(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } { cancels(app, "parent")? }
+pub fn cancels_in_parent(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("a worker's sleep cancelled by a parent scope")
+        return
+    }
+    cancels(app, "parent")?
+}
 
 /// @step {string} ends a sleep with Cancelled, once, when it is cancelled under Tasks.Deterministic
-pub fn cancels_deterministically(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } { cancels(app, "deterministic")? }
+pub fn cancels_deterministically(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("a worker's sleep cancelled under Tasks.Deterministic")
+        return
+    }
+    cancels(app, "deterministic")?
+}
 
 /// @step {string} lets a request sleep on when the task scope of another, in which it began, ends
 pub fn scopes_are_apart(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("one worker's task scope ending beside another's sleep")
+        return
+    }
     let first: std.os.Fd = sent("/$app/scoped", "")?
     std.sys.Clock.sleep(std.time.millis(200))
     let (scoped, asleep) = also_sent(move first, "/$app/asleep")?
@@ -2464,6 +2587,10 @@ priv fn held_workers(app: str) -> (bool, bool, str, str, str) needs { Driver, st
 
 /// @step while a resumed worker of {string} holds a mutex, neither a ready worker nor a new request runs
 pub fn resumed_mutex(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("a mutex shared by resumed and new workers")
+        return
+    }
     let (excluded, sent_last, answer, earlier, holder) = held_workers(app)?
     bdd.expect_eq("both stayed out", excluded, true)?
     bdd.expect_eq("the holder was released", sent_last, true)?
@@ -2485,6 +2612,20 @@ priv fn queued_requests(port: u64, path: str, count: u64, ordered: bool) -> Vec<
 
 /// @step {string} starts {int} queued requests in order
 pub fn queued_in_order(app: str, count: u64) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("the order queued worker requests start in")
+        let port: u64 = Driver.public_port()?
+        let busy: std.os.Fd = sent("/$app/ordinary", "")?
+        let jobs: Vec<std.os.Fd> = queued_requests(port, "/$app/fast", count, false)
+        let ordinary: str = replied(move busy)
+        let answered: u64 = 0
+        for fd in move jobs {
+            if replied(move fd).contains("201 Created | fast") { answered += 1 }
+        }
+        bdd.expect_contains("the first answer", ordinary, "ordinary done")?
+        bdd.expect_eq("requests answered", answered, count)?
+        return
+    }
     let port: u64 = Driver.public_port()?
     // Establish the owning lane, then keep it busy in an ordinary handler as the queue fills.
     let _ = quick(app, "starts")?
@@ -2504,6 +2645,20 @@ pub fn queued_in_order(app: str, count: u64) needs { Driver, std.sys.Net, std.sy
 
 /// @step {string} counts {int} sleeping workers before any of them finishes and answers them all
 pub fn many_sleepers(app: str, count: u64) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("that many workers sleep at once, and the probe that counts them")
+        let port: u64 = Driver.public_port()?
+        let jobs: Vec<std.os.Fd> = queued_requests(port, "/$app/sleep", count, false)
+        // Read without failing here: every connection of `jobs` still has to be read.
+        let probe: str = try { replied(sent("/$app/sleepers", "")?) } catch { bdd.Failed { msg } => msg }
+        let answered: u64 = 0
+        for fd in move jobs {
+            if replied(move fd).contains("201 Created | ") { answered += 1 }
+        }
+        bdd.expect_contains("the quick request beside them", probe, "201 Created | ")?
+        bdd.expect_eq("requests answered", answered, count)?
+        return
+    }
     let port: u64 = Driver.public_port()?
     let _ = quick(app, "starts")?
     let jobs: Vec<std.os.Fd> = queued_requests(port, "/$app/sleep", count, false)
@@ -2541,11 +2696,21 @@ priv fn mutex_holds(app: str, route: str, noted: str, other: str) needs { Driver
 
 /// @step {string} takes no request of its own while one waits holding a mutex, and {string} still answers
 pub fn mutex_holds_app(app: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("a mutex keeping the app's next request out")
+        answers("/$other/bo", 200, "hi bo")?
+        return
+    }
     mutex_holds(app, "locked", "note 2", other)?
 }
 
 /// @step {string} takes no request of its own while one waits in a function value holding a mutex, and {string} still answers
 pub fn mutex_holds_handed(app: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("a mutex held in a function value keeping the next request out")
+        answers("/$other/bo", 200, "hi bo")?
+        return
+    }
     // Two notes are there from the direct case.
     mutex_holds(app, "handed-locked", "note 4", other)?
 }
@@ -2577,6 +2742,11 @@ priv fn held_in_turn(app: str, first: str, second: str, done: str, other: str) n
 
 /// @step {string} answers a request wanting a held permit after its holder, and {string} still answers
 pub fn permit_holds_app(app: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("a shared permit keeping the next request out")
+        answers("/$other/bo", 200, "hi bo")?
+        return
+    }
     held_in_turn(app, "permit", "permitted", "permit done", other)?
     held_in_turn(app, "permitted", "permit", "permit done", other)?
     // Giving a permit to a second semaphore does not give back the first one's.
@@ -2585,6 +2755,11 @@ pub fn permit_holds_app(app: str, other: str) needs { Driver, std.sys.Net, std.s
 
 /// @step {string} answers a request wanting a permit held in a function value after its holder, and {string} still answers
 pub fn handed_permit_holds_app(app: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("a permit held in a function value keeping the next request out")
+        answers("/$other/bo", 200, "hi bo")?
+        return
+    }
     held_in_turn(app, "handed-permit", "permit", "permit done", other)?
     held_in_turn(app, "permit", "handed-permit", "permit done", other)?
 }
@@ -2603,13 +2778,32 @@ priv fn stops_with(app: str, route: str) needs { Driver, std.sys.Net, std.sys.Cl
 }
 
 /// @step the server stops when asked, while a request of {string} holds a permit
-pub fn stops_while_held(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } { stops_with(app, "permit")? }
+pub fn stops_while_held(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("a request holding a shared permit as the server stops")
+        bdd.expect_eq("the server stopped", Driver.stops()?, true)?
+        return
+    }
+    stops_with(app, "permit")?
+}
 
 /// @step the server stops when asked, while a request of {string} leads a flight
-pub fn stops_while_leading(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } { stops_with(app, "flight")? }
+pub fn stops_while_leading(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("a request leading a shared flight as the server stops")
+        bdd.expect_eq("the server stopped", Driver.stops()?, true)?
+        return
+    }
+    stops_with(app, "flight")?
+}
 
 /// @step {string} answers two requests for one key in turn, and {string} still answers
 pub fn flight_holds_app(app: str, other: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("two requests for one key of a shared flight")
+        answers("/$other/bo", 200, "hi bo")?
+        return
+    }
     held_in_turn(app, "flight", "flight", "flight done", other)?
 }
 
@@ -2627,6 +2821,10 @@ priv fn signalled(app: str, route: str, giver: str, says: str) needs { Driver, s
 
 /// @step {string} answers requests that wait for a channel, a latch and a flag once another request gives them
 pub fn signals_reach(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("signals between requests")
+        return
+    }
     signalled(app, "receive", "send", " given 7 ")?
     signalled(app, "latch", "count-down", " given latch ")?
     signalled(app, "flag", "notify", " given flag true ")?
@@ -2634,11 +2832,26 @@ pub fn signals_reach(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fail
 
 /// @step {string} flushes a file both ways and is told when a flush fails
 pub fn flushes(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        // No exception covers a file's flush.
+        wrong("no Wasm counterpart: a Wasm app cannot flush a file")
+        return
+    }
     bdd.expect_contains("flushes", quick(app, "sync")?, "ok ok error error ok")?
 }
 
 /// @step {string} keeps an ordinary route's requests one at a time
 pub fn ordinary_is_serial(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        excused("a worker waiting its turn behind the ordinary route")
+        let first: std.os.Fd = sent("/$app/ordinary", "")?
+        let (slow, fast) = also_sent(move first, "/$app/fast")?
+        let ordinary: str = replied(move slow)
+        let quick_one: str = replied(move fast)
+        bdd.expect_contains("the ordinary answer", ordinary, "ordinary done")?
+        bdd.expect_contains("the request sent beside it", quick_one, "201 Created | fast")?
+        return
+    }
     let first: std.os.Fd = sent("/$app/ordinary", "")?
     std.sys.Clock.sleep(std.time.millis(400))
     let (slow, fast) = also_sent(move first, "/$app/fast")?
@@ -2652,6 +2865,11 @@ pub fn ordinary_is_serial(app: str) needs { Driver, std.sys.Net, std.sys.Clock }
 
 /// @step {string} was started once for all of these
 pub fn started_once(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails { bdd.Failed } {
+    if excepted("routes") {
+        // No exception of this group names start counts.
+        unseen("that $app was started once")
+        return
+    }
     bdd.expect_contains("starts", quick(app, "starts")?, "starts x ")?
 }
 
@@ -2659,6 +2877,10 @@ pub fn started_once(app: str) needs { Driver, std.sys.Net, std.sys.Clock } fails
 pub fn crashes_and_is_held(path: str, app: str, seconds: u64) needs { Driver, std.sys.Clock } fails { bdd.Failed } {
     let before: u64 = std.sys.Clock.now()
     answers_from(path, 503, "the app crashed", app)?
+    if excepted("restart") {
+        excused("the wait of $seconds s after a crash")
+        return
+    }
     let got: Answer = Driver.send(false, false, "/$app/count", Vec.new<u8>())?
     // What is left of the wait is rounded up, and is short by no more than the time since before
     // the crash. A wait of half as long would not pass unless these two requests took as long.
@@ -2847,12 +3069,34 @@ pub fn head_has_no_body(path: str) needs { Driver, std.sys.Net } fails { bdd.Fai
 
 /// @step {string} answers {int} with {string}
 pub fn answers(path: str, status: u64, text: str) needs { Driver } fails { bdd.Failed } {
+    if held_for_restart(status, text) { return }
+    if excepted("listener") && text.contains("ended without serving") {
+        excused("an app failing before it listens ('$text')")
+        return
+    }
+    if excepted("listener") && text == "no streams" {
+        // No exception covers a stream.
+        wrong("no Wasm counterpart: a Wasm app cannot ask for a stream")
+        return
+    }
+    if excepted("restart") && text == "the app crashed" {
+        try { let _ = checked_answer(path, status, text)? } catch { bdd.Failed { msg } => wrong(msg) }
+        return
+    }
     let _ = checked_answer(path, status, text)?
 }
 
 /// @step {string} answers {int} with {string} from the current deployment of {string}
 pub fn answers_from(path: str, status: u64, text: str, app: str) needs { Driver } fails { bdd.Failed } {
     let (_, current) = listed(app)?
+    if excepted("restart") && text == "the app crashed" {
+        // The report of the crash is kept and asked for, part by part; what follows it is too.
+        let got: Answer = Driver.send(false, false, path, Vec.new<u8>())?
+        try { bdd.expect_eq("status of $path (${got.body})", got.status, status)? } catch { bdd.Failed { msg } => wrong(msg) }
+        try { bdd.expect_contains("body of $path", got.body, text)? } catch { bdd.Failed { msg } => wrong(msg) }
+        try { bdd.expect_eq("x-deployment of $path", got.deployment, current)? } catch { bdd.Failed { msg } => wrong(msg) }
+        return
+    }
     let got: Answer = checked_answer(path, status, text)?
     bdd.expect_eq("x-deployment of $path", got.deployment, current)?
 }
@@ -3177,6 +3421,10 @@ priv fn last_reply() -> Deployed needs { Driver } fails { bdd.Failed } {
 
 /// @step the reply warns of {string}
 pub fn warns(text: str) needs { Driver } fails { bdd.Failed } {
+    if excepted("compiler") {
+        excused("the warning of $text")
+        return
+    }
     if Driver.kept("uncompiled") == "yes" {
         unseen("the warning of $text")
         return

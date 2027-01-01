@@ -42,7 +42,16 @@ wire() {
     calls=$(grep -cE 'try \{ sc_[a-z0-9_]+\(mut bdd_at\)\? \} catch' "$tests")
     sed -i -E -e 's/try \{ (sc_[a-z0-9_]+\(mut bdd_at\)\?) \} catch \{/try { \1\n observed_all()? } catch {/' \
         -e 's/bdd_failure = "\$bdd_at: \$msg"/bdd_failure = "$bdd_at: $msg${unseen_note()}"/' "$tests"
-    [ "$calls" -gt 0 ] && [ "$(grep -c 'observed_all()? } catch' "$tests")" = "$calls" ]
+    [ "$calls" -gt 0 ] && [ "$(grep -c 'observed_all()? } catch' "$tests")" = "$calls" ] || return 1
+    # The approved exceptions are Wasm's alone: each listed scenario is told its group, and only
+    # the steps of that group leave anything out (excepted in steps_tests.blood).
+    [ "$mode" = wasm ] || return 0
+    local id group function
+    while IFS=$'\t' read -r id group _; do
+        function=sc_$(tr 'A-Z-' 'a-z_' <<<"$id")
+        sed -i -E "s/try \{ ($function\(mut bdd_at\)\?)/try { Driver.keep(\"except\", \"$group\")\n \1/" "$tests"
+        grep -A1 "Driver.keep(\"except\", \"$group\")" "$tests" | grep -q "$function(" || { echo "no scenario $id"; return 1; }
+    done <.github/modes/exceptions.tsv
 }
 step wire wire
 export VEXXEL_UNSEEN=continue

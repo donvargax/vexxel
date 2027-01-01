@@ -7,7 +7,7 @@ priv fn fixtures_deploy(asked: str) needs { Driver } fails { bdd.Failed } {
     // Each app, the path asked of it and the status that shows it is there.
     let apps: Vec<(str, str, u64)> = [("hello", "", 200), ("echo", "", 201), ("page", "", 200), ("hog", "", 200), ("warming", "", 200), ("notes1", "list", 200), ("notes2", "list", 200), ("notes3", "list", 200), ("notesbad", "list", 200)]
     if asked == "wasm" {
-        let more: Vec<(str, str, u64)> = [("says-one", "x", 200), ("says-two", "x", 200), ("says-three", "x", 200), ("says-large", "x", 200), ("checked", "starts", 200), ("setup-fails", "", 500), ("notes-log", "all", 200)]
+        let more: Vec<(str, str, u64)> = [("says-one", "x", 200), ("says-two", "x", 200), ("says-three", "x", 200), ("says-large", "x", 200), ("says-listened", "x", 200), ("routes-one", "health", 200), ("routes-two", "health", 200), ("routes-pooled", "health", 200), ("routes-alone", "health", 200), ("checked", "starts", 200), ("setup-fails", "", 500), ("notes-log", "all", 200)]
         for one in more { apps.push(one.clone()) }
     }
     Driver.start(false)?

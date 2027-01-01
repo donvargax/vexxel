@@ -10,11 +10,13 @@
 #   NO-APP   a gap in the test's apps: none of this mode's kind can do what the scenario needs, so
 #            the product was not asked
 #   UNSEEN   every step that could be observed held; something could not be observed
+#   EXCEPTION  Wasm only: every step that was asked held; what an exception the project owner
+#            approved leaves out (exceptions.tsv) was not asked. Not a pass.
 #   FIXTURE  the test's app did not build, or the test lacked what it needs: nothing was asked
 #   INFRA    the setup failed, so nothing was compared
 # A test stops at its first step that does not hold: the steps after it were not asked.
 # A cell of the table is `pass` when every example passed, and otherwise the gravest of them (in
-# the order FAIL, FIXTURE, FAIL (wording), NO-APP, UNSEEN), with how many did not pass.
+# the order FAIL, FIXTURE, FAIL (wording), NO-APP, UNSEEN, EXCEPTION), with how many did not pass.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 results=${1:?usage: report.sh RESULTS}
@@ -40,10 +42,13 @@ rows() { # MODE ID: one line a test of that ID
 }
 kind() { # OUTCOME TEXT: what one test that did not complete is
     local unseen_too=${2%%' [not observed:'*}
+    unseen_too=${unseen_too%%' [excepted:'*}
+    local asked=${2%%' [excepted:'*}
     if grep -qF 'everything else held [not observed:' <<< "$2"; then echo UNSEEN
+    elif grep -qF 'everything else held [excepted:' <<< "$2"; then echo EXCEPTION
     elif grep -qE 'no Wasm counterpart|a Wasm app cannot' <<< "$unseen_too"; then echo NO-APP
     elif grep -qE 'build failed|is not set|cannot read [^ ]*[.]wasm' <<< "$2"; then echo FIXTURE
-    elif grep -qE "the app's code trapped|main ended without serving|>(Native|WebAssembly)<|says \"(Native|WebAssembly)\" is its kind|guest[.]run" <<< "$2"; then echo 'FAIL (wording)'
+    elif grep -qE "the app's code trapped|main ended without serving|>(Native|WebAssembly)<|says \"(Native|WebAssembly)\" is its kind|guest[.]run" <<< "$asked"; then echo 'FAIL (wording)'
     else echo FAIL
     fi
 }
@@ -61,17 +66,29 @@ cell() { # MODE ID
     if [ "$all" -eq 0 ]; then echo INFRA; return; fi
     bad=$(failures "$1" "$2")
     if [ -z "$bad" ]; then echo pass; return; fi
-    for worst in FAIL FIXTURE 'FAIL (wording)' NO-APP UNSEEN; do
+    for worst in FAIL FIXTURE 'FAIL (wording)' NO-APP UNSEEN EXCEPTION; do
         if cut -f1 <<< "$bad" | grep -qxF "$worst"; then break; fi
     done
     if [ "$all" -eq 1 ]; then echo "$worst"; else echo "$worst, $(wc -l <<< "$bad") of $all"; fi
 }
 echo '## The same scenarios in the three modes'
 echo
-echo 'Reports only: nothing here blocks a merge. No exception has been approved.'
+echo 'Reports only: nothing here blocks a merge. An approved exception is not a pass.'
 for mode in wasm native child; do
     [ ! -f "$results/$mode/infrastructure" ] || echo "**Infrastructure failure, $mode:** $(cat "$results/$mode/infrastructure")"
     echo "- Apps of the $mode mode deploy and answer: $(cell "$mode" ID-FIXTURE-00) $(failures "$mode" ID-FIXTURE-00 | cut -f3)"
+done
+echo
+for mode in wasm native child; do
+    # Every example of the features, without ID-FIXTURE-00 above; what is neither a pass nor an
+    # approved exception failed.
+    passed=0 excepted=0 total=0
+    while read -r id _; do
+        total=$((total + $(rows "$mode" "$id" | wc -l)))
+        passed=$((passed + $(rows "$mode" "$id" | awk -F'\t' '$2 == "Complete"' | wc -l)))
+        excepted=$((excepted + $(failures "$mode" "$id" | awk -F'\t' '$1 == "EXCEPTION"' | wc -l)))
+    done < "$work/scenarios"
+    echo "- $mode: $passed passed, $excepted approved exceptions, $((total - passed - excepted)) failed of $total feature examples (ID-FIXTURE-00 is apart, above)"
 done
 echo
 echo '| Scenario | Wasm | In-process native | Child |'
@@ -88,6 +105,7 @@ while read -r id kind; do
             case $one in
                 FAIL | FIXTURE | 'FAIL (wording)') into=$work/failed ;;
                 NO-APP) into=$work/gaps ;;
+                EXCEPTION) continue ;;
                 *) into=$work/unasked ;;
             esac
             echo "- $name, $mode, $one: $text" >> "$into"
@@ -108,9 +126,26 @@ echo 'step. The product was not asked, there or in the steps after it. Each need
 echo
 cat "$work/gaps"
 echo
-echo '### Exceptions asked for, none approved'
+echo '### Approved exceptions (Wasm only), none of them a pass'
 echo
-echo 'Besides the fixture gaps above:'
+echo 'The project owner approved these. Only what the reason names is left out; the rest of each'
+echo 'case ran. The result is what that rest did.'
+echo
+while IFS=$'\t' read -r id _ reason; do
+    name=$(awk -F'\t' -v id="$id" 'index($4, id " ") { print $4; exit }' "$work/wasm")
+    name=${name#vexxeld.}
+    got=$(cell wasm "$id")
+    case $got in
+        EXCEPTION) rest='the rest held' ;;
+        INFRA) rest='not run' ;;
+        pass) rest='passed with nothing left out' ;;
+        UNSEEN) rest='the rest held where observed; something no exception names was not observed' ;;
+        *) rest="the rest did not hold: $got" ;;
+    esac
+    echo "- ${name:-$id}: $reason Result: $rest."
+done < .github/modes/exceptions.tsv
+echo
+echo '### Not observed, with no exception'
 echo
 cat "$work/unasked"
 echo
