@@ -237,7 +237,7 @@ asking() { # PATH FILE: a line of start and end in ms for each request, until th
     while [ "$last" = 0 ]; do
         [ ! -e "$scratch/switched" ] || last=1
         from=$(date +%s%3N)
-        curl -sS -o /dev/null "$public$1"
+        curl -fsS -o /dev/null "$public$1" # an HTTP error is no answer: it fails the test
         echo "$from $(date +%s%3N)"
         sleep 0.05
     done > "$2"
