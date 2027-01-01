@@ -179,6 +179,24 @@ is "the request under way was answered by the process it began on" \
     "$(tr -d '\r' < "$scratch/slow.head" | sed -n 's/^x-child-pid: //ip')" "$pid"
 is "a change to an app that holds a lock" "$(curl -sS -w ' %{http_code}' "$public/web/ana")" 'hey, ana 200'
 [ "$(header_of x-child-pid)" != "$pid" ]
+# --- same version again ---
+# Deploying the version that is served leaves its process as it is, while that still runs.
+redeploy() { control_api --data-binary '{"app":"web","file":"","label":"","dir":"","native":true}' "https://$control/control/more/deploy"; }
+pid=$(header_of x-child-pid)
+succeeded "$(redeploy)"
+is "the same version again keeps its process" "$(header_of x-child-pid)" "$pid"
+# One that listened and then ended is started again, and the deploy says when that fails: here its
+# lock file is made unusable between the two, with no request that would find the process gone.
+sidecar=/data/vexxel/apps/web/files/.only-one.lock
+docker exec vexxel bash -c "kill -KILL $pid"
+while docker exec vexxel bash -c "grep -q '^State:[[:space:]]*[^Z[:space:]]' /proc/$pid/status 2>/dev/null"; do sleep 0.1; done
+docker exec vexxel sh -c "rm $sidecar && mkdir $sidecar"
+answer=$(redeploy)
+docker exec vexxel rmdir "$sidecar"
+echo "$answer"
+grep -qF 'saved, deployment failed: start.failed' <<< "$answer" || { echo "an ended process was taken to serve" >&2; exit 1; }
+is "once the lock can be had" "$(curl -sS -w ' %{http_code}' "$public/web/ana")" 'hey, ana 200'
+# --- end of same version again ---
 # A version that ends before it listens is refused, and the one before it serves again.
 served=$(header_of x-deployment)
 answer=$(publish "$(op web/main.blood 'pub fn main' 'pub fn main() -> u8 { 1u8 }')")

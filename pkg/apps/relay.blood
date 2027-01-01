@@ -392,25 +392,30 @@ priv fn owing(r: Relay, app: str, library: str) -> bool {
     false
 }
 
-/// Kills each child of `app` that does not run `library`. Requests that waited for one to listen
-/// wait for the switch instead.
+/// Kills and reaps the child in `slot`. Requests that waited for it to listen wait for the switch
+/// instead.
+priv fn stop_child(mut r: Relay, slot: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } {
+    let pid: u32 = match r.children[slot] { .Some(child) => child.pid, .None => return }
+    for at in 0u64..r.conns.len() {
+        match move std.mem.replace<Option<Conn>>(mut r.conns[at], .None) {
+            .Some(c) => {
+                if c.pid == pid && c.phase == WAIT {
+                    c.child = .None
+                    c.pid = 0
+                }
+                empty_conn(mut r, at, std.mem.replace<Option<Conn>>(mut r.conns[at], .Some(move c)))
+            },
+            .None => (),
+        }
+    }
+    drop_child(mut r, slot)
+}
+
+/// Stops each child of `app` that does not run `library`.
 priv fn stop_others(mut r: Relay, app: str, library: str) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } {
     for slot in 0u64..r.children.len() {
-        let pid: u32 = match r.children[slot] { .Some(child) => if child.app == app && child.library != library { child.pid } else { 0 }, .None => 0 }
-        if pid == 0 { continue }
-        for at in 0u64..r.conns.len() {
-            match move std.mem.replace<Option<Conn>>(mut r.conns[at], .None) {
-                .Some(c) => {
-                    if c.pid == pid && c.phase == WAIT {
-                        c.child = .None
-                        c.pid = 0
-                    }
-                    empty_conn(mut r, at, std.mem.replace<Option<Conn>>(mut r.conns[at], .Some(move c)))
-                },
-                .None => (),
-            }
-        }
-        drop_child(mut r, slot)
+        let other: bool = match r.children[slot] { .Some(child) => child.app == app && child.library != library, .None => false }
+        if other { stop_child(mut r, slot) }
     }
 }
 
@@ -432,8 +437,10 @@ priv fn switching(mut r: Relay) needs { Gate, std.sys.Fs, std.sys.Process, std.s
     if !started {
         if owing(r, s.app, s.library) { return }
         let before: str = match current(r.data, r.program, s.app) { .Child { id: _, library } => library.clone(), _ => "" }
-        let ran: str = if r.by_library.lookup(before) is .Some(_) { before.clone() } else { "" }
+        let ran: str = if before != s.library && r.by_library.lookup(before) is .Some(_) { before.clone() } else { "" }
         stop_others(mut r, s.app, s.library)
+        // The version asked for may have a child that ended with no request to find that out.
+        if r.by_library.lookup(s.library) is .Some(slot) && exited(mut r, slot) { stop_child(mut r, slot) }
         r.hold = .Some(Hold { app: s.app.clone(), old: ran.clone(), started: true })
         if child_of(mut r, s.app, s.library) is .Err(why) { not_started(mut r, s, ran, why) }
         return
@@ -443,7 +450,10 @@ priv fn switching(mut r: Relay) needs { Gate, std.sys.Fs, std.sys.Process, std.s
         return
     }
     let listens: bool = match r.children[slot] { .Some(child) => child.port != 0, .None => false }
-    if listens {
+    if listens && exited(mut r, slot) {
+        stop_child(mut r, slot)
+        not_started(mut r, s, old, "its process ended as soon as it listened")
+    } else if listens {
         Gate.switch_to(.Some(Switch { app: s.app.clone(), library: s.library.clone(), phase: .Answered, why: "" }))
     }
 }
