@@ -1,0 +1,41 @@
+/// What `relay` and the server's checks say to each other about the child processes of the apps
+/// that have checks. `relay` owns the processes: it starts them, ends them and rests them before a
+/// restart. `pkg/vexxeld` has the checks: it asks each child, and orders one that fails ended
+/// (`pkg/vexxeld/child_checks.blood`). For an app without checks nothing here is used.
+namespace apps
+
+/// The process of a checked app that runs now.
+pub struct Running {
+    pub pid: u32,
+    /// The version it runs, which during a switch is not yet the one served.
+    pub id: str,
+    /// 0 until it listens.
+    pub port: u16,
+    /// Ordinary requests it has and has not begun to answer.
+    pub waiting: u64,
+    /// How many replies to ordinary requests it has begun.
+    pub answered: u64,
+}
+
+/// What `relay` last saw of a checked app.
+pub struct Seen {
+    pub running: Option<Running>,
+    /// How long it still rests before a restart, and why.
+    pub resting_ns: u64,
+    pub why: str,
+}
+
+/// An order to end the process `pid`, and to start it again after `wait`.
+pub struct Stop { pub pid: u32, pub why: str, pub wait: Backoff }
+
+pub shareable service Children {
+    /// The apps that have checks.
+    fn checked() -> Vec<str>
+    /// The whole reply for a request of an app that takes none yet; `.None` when it does.
+    /// `resting_ns` and `why` are what `relay` knows now, which the checks may not have seen yet.
+    fn withheld(app: str, resting_ns: u64, why: str) -> Option<str>
+    fn saw(app: str, move seen: Seen)
+    fn seen(app: str) -> Option<Seen>
+    fn order(app: str, move stop: Stop)
+    fn ordered(app: str) -> Option<Stop>
+}

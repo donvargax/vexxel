@@ -34,11 +34,12 @@ The aim is one server where:
 - `vexxel deploy` builds an app to WebAssembly on your machine and sends it to the server.
   `vexxel deploy --native` sends the source, and the server builds it and runs it as a
   [process of its own](#native-apps): the program Blood would build, listening on loopback, with the
-  server in front of it. A publish, deploy or rollback whose process ends before it listens is
-  refused, and the version before it serves again.
+  server in front of it. A publish, deploy or rollback whose process ends by itself before it
+  listens is refused, and the version before it serves again.
 - Deploy by hash, and roll back.
 - [Live editing](live/README.md) with a private try, for native apps too.
-- A native app's process that ends is started again at its next request, and its neighbours keep
+- A native app's process that ends is started again at its next request, or by its
+  [checks](#checks) when it has them, and its neighbours keep
   answering. Requests to one app overlap as the program itself allows.
 - Request traces and counters, and a Wasm app's logs, go to an OTLP/HTTP collector, and a
   [dashboard](#the-dashboard) reads them from Devour. A native app's output goes to the server's,
@@ -49,7 +50,7 @@ The aim is one server where:
   stays at `/APP/` over plain HTTP. A browser shows no warning once you have run `vexxel trust`.
   A native app is served at `/APP/` only.
 - A Wasm app can keep [its own data](#an-apps-data) in SQLite. A native app opens its own database.
-- Opt-in [liveness, readiness and startup checks](#checks) for each Wasm app.
+- Opt-in [liveness, readiness and startup checks](#checks) for each app.
 - One container image holds the server, Devour and the compiler.
 
 One compiler builds the server, checks and tries live edits, and builds each native app. It is
@@ -64,8 +65,8 @@ needs a compiler that turns waiting handlers into state machines. That way is in
 - It isn't multi-tenant, and **apps are not isolated**: a native app is a process of the server's
   user and can read and reach everything the server can, the shared key and every app's data
   included. There is one shared key.
-- A native app has no CPU or memory limit, and `--limits` does nothing for its requests: no checks,
-  `slots` or `fuel_per_sec`. The [planned policy](docs/designs/app-limits.md) is not built.
+- A native app has no CPU or memory limit, and of `--limits` only its [checks](#checks) and deploy
+  limits apply: no `slots` or `fuel_per_sec`. The [planned policy](docs/designs/app-limits.md) is not built.
 - A native app has no hostname of its own and no HTTPS: a request at its hostname answers 503.
 - The plain door carries one request on each connection, for every app, Wasm apps included.
 - The server runs on Linux only, and the image is for x86-64 Linux ([quick start](#quick-start)).
@@ -681,9 +682,8 @@ runner busy waits too, with no limit on the number unless you start the server w
 
 An app can have checks: requests the server makes itself, to tell when the app can take traffic and
 when it is stuck. An app without them is sent traffic as soon as it is deployed and is never
-restarted for its health. They are for Wasm apps, and for apps
-[in the server's process](#apps-inside-the-servers-process): none runs for a native app that is a
-process of its own. They go in the `--limits` file, for each app by name:
+restarted for its health. They are for Wasm apps and native apps. They go in the `--limits` file,
+for each app by name:
 
 ```json
 {"checks": {"web": {
@@ -767,6 +767,26 @@ A Wasm check runs on one of the 4 request threads until the guest ends or its `f
 beyond its `timeout_ms`: when only checks that had no answer in time are left, the server ends that
 copy, also if the deploy is then refused.
 
+**A native app that is [a process of its own](#native-apps)** is checked by the same rules, over
+loopback, with these differences that come from seeing it only from outside:
+
+- An app with checks is started when the server starts, before its first request. After a crash it
+  waits before it starts again, 10 s and doubling up to 300 s, as an app in the server's process
+  does. One without checks still starts at a request and waits for nothing.
+- It is busy when it has a request it has not begun to answer and begins no other reply: the clock of
+  its checks then stands still. A thread or lock of the app cannot be seen, so a check that still
+  answers passes, and `stuck_after_ms` counts only while a check gets no answer or a full pool turns
+  it away. One long request that holds nothing the check needs, such as a long poll, also stops the
+  clock while no other reply begins.
+- A restart kills the process. Requests it had not begun to answer get 503 with the reason, and
+  replies already begun are cut short.
+- A deploy or a rollback normally succeeds once the new process listens. A `startup` check also
+  judges a process that does not listen yet. When it fails first, the server ends the process, the
+  deploy or rollback is reported as done without a listener, and the check takes over the new
+  version's restarts. The version before is not brought back. Without a `startup` check a process
+  that never listens is left alone, and the deploy stays open. `liveness` and `readiness` begin once
+  it listens.
+
 ### Native apps
 
 **For a real app, use a native app.** The public door forwards any request to it as it came, with
@@ -838,13 +858,15 @@ docker volume rm vexxel-procs-data
 **What a process does.**
 
 - It starts when a publish, a deploy or a rollback switches to its version, and its `main` sets up
-  then. After a server restart it starts at the app's first request instead, so a `main` that fails
-  then shows in that request's answer, 503. It gets no arguments, and its
+  then. After a server restart it starts at the app's first request instead, or at once when the
+  app has [checks](#checks), so a `main` that fails shows in a request's answer, 503. It gets no arguments, and its
   folder is `DATA/apps/APP/files`. Its standard output and standard error are the server's.
 - An app has one process at a time, so a new version can take what only one process can hold, such
   as a lock on a file or a database. A publish, a deploy or a rollback builds the new version while
-  the old one serves, then stops the old process and starts the new one, and says it succeeded only
-  once the new one listens. Requests that arrive in between wait; none are refused.
+  the old one serves, then stops the old process and starts the new one. It normally says it
+  succeeded only once the new one listens. The exception is a [`startup` check](#checks) that ends
+  the new version first and takes over its restarts. Requests that arrive in between wait; none are
+  refused.
 - The old process is first left to finish each request it has not answered, and each reply that
   states its length. A reply that does not, such as a stream or an upgraded connection, is cut
   short. The process is then killed, not asked to stop: what it holds only in memory is lost, so an
@@ -855,17 +877,21 @@ docker volume rm vexxel-procs-data
   the old version is started again. A first deploy that fails so leaves no app. Deploying the version
   that is served starts it again if its process has ended, and fails the same way if it cannot
   start.
-- The server does not yet check that a process which listens also answers. If a new version listens
-  and then does not serve, roll it back (`vexxel rollback`).
-- A version that neither listens nor ends is not detected, and has no deadline: the publish or deploy
-  stays open and the app's requests wait. A rollback can be stuck behind that open call, so do not
-  count on it. End the new version's process (the call is then refused with `start.failed` and the
-  old version starts again), or restart the server (the old version is still the one deployed, and
-  starts at its next request). A live publish's change stays saved in the store either way.
+- Without [checks](#checks), the server does not find out whether a process that listens also
+  answers. If a new version listens and then does not serve, roll it back (`vexxel rollback`).
+- Without a [`startup` check](#checks), a version that neither listens nor ends is not detected, and
+  has no deadline: the publish or deploy stays open and the app's requests wait. A rollback can be
+  stuck behind that open call, so do not count on it. End the new version's process (the call is then
+  refused with `start.failed` and the old version starts again), or restart the server (the old
+  version is still the one deployed, and starts at its next request, or at once when the app has
+  checks). A live publish's change stays saved in the store either way.
+- With a `startup` check, the server ends a version that has failed it, also one that does not
+  listen yet. The publish, deploy or rollback is then reported as done, and the check restarts that
+  version from there on. The version before is not brought back.
 - One that ends is started again at the next request. A request it had not begun to answer gets
   503. A reply it had begun is cut short: the client has its status already, and can tell by the
   missing bytes only when the reply gave a length or was chunked. There is no growing delay before
-  the next start, unlike an app in the server's process.
+  the next start, unlike an app in the server's process, unless the app has [checks](#checks).
 - It is killed when the server ends, however the server ends. Processes it starts itself are not.
 
 **What works.** Live editing, try and publish; `vexxel deploy --native` and `vexxel rollback`;
@@ -882,8 +908,8 @@ set others. Wasm apps and their hostnames are served as before.
   is HTTPS as before.
 - **No keep-alive** on the plain door, for any app: one request on each connection. A client that
   closes its sending side is dropped.
-- **`--limits` does nothing for a native app's requests**: no checks, `slots` or `fuel_per_sec`.
-  Deploy limits (`max_native_source`, `max_deployments`) apply.
+- **No `slots` or `fuel_per_sec`** for a native app's requests. [Checks](#checks) apply, and deploy
+  limits (`max_native_source`, `max_deployments`) apply.
 - No figures or traces for native apps on the dashboard or in telemetry, and no log lines in Devour.
 - There is no launch or request timeout of the server's.
 - An app must serve plain HTTP on one TCP socket. One that serves TLS itself does not work, and only
@@ -901,7 +927,7 @@ needs `clang` and `setpriv`, and [the live way](live/README.md#build) shows the 
 
 The same data folder is taken. When the server starts it builds each native app it serves as a
 program, one after another, and opens its doors when they are done: allow some minutes for each.
-Its checks and per-app limits stop applying, its hostname answers 503, and what it prints goes to
+Its per-app limits stop applying, its hostname answers 503, and what it prints goes to
 the server's output. Its folder is its working folder for as long as its process runs.
 
 ### Apps inside the server's process

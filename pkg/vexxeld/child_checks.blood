@@ -1,0 +1,353 @@
+/// The checks of a native app that is a process of its own (`--procs`). The rules are those of
+/// `checks.blood`; what differs is that a check is a request over loopback to the app's child, and
+/// that `apps.relay` ends and starts the process (`apps.Children`).
+///
+/// From outside, a busy child is told from a stuck one by its ordinary requests: while it has one
+/// it has not begun to answer, and begins no other reply, the clock of its checks stands still, as
+/// `stuck_after_ms` says.
+namespace vexxeld
+
+/// A check's connection to the child.
+priv struct Wire { fd: std.os.Fd, out: std.bytes.Bytes, sent: u64, got: std.bytes.Bytes }
+
+/// A check in progress. It has no connection before the child listens.
+priv struct Probe {
+    app: str,
+    id: str,
+    pid: u32,
+    kind: apps.Kind,
+    spent_ns: u64,
+    /// Its time is over and it has failed; the app may still be at it.
+    late: bool,
+    wire: Option<Wire>,
+}
+
+/// What is kept from one look to the next.
+priv struct Probes {
+    all: Vec<Probe>,
+    /// The replies each app had begun.
+    answered: Map<str, u64>,
+    /// The process of each app that was last ordered ended.
+    stopped: Map<str, u32>,
+    at_ns: u64,
+}
+
+/// The side of `apps.relay` that the checks have.
+pub layer Supervised(site: Site): apps.Children needs { apps.Gate, Watch, Stats, std.sys.Clock } {
+    let seen_all: std.sync.Shared<std.sync.Mutex<Map<str, apps.Seen>>> = std.sync.Shared.new_mutex<Map<str, apps.Seen>>(Map.new<str, apps.Seen>())
+    let orders: std.sync.Shared<std.sync.Mutex<Map<str, apps.Stop>>> = std.sync.Shared.new_mutex<Map<str, apps.Stop>>(Map.new<str, apps.Stop>())
+
+    fn checked() -> Vec<str> {
+        let names: Vec<str> = []
+        if site.limits.checks is .Some(all) { for (app, _c) in all.entries() { names.push(app.clone()) } }
+        names
+    }
+
+    fn withheld(app: str, resting_ns: u64, why: str) -> Option<str> {
+        let id: str = apps.Gate.kept_id(app)
+        if resting_ns > 0 && !id.is_empty() && apps.checks_of(site.limits, app) is .Some(c) {
+            note_child(app, id, c, apps.Seen { running: .None, resting_ns, why: why.clone() })
+        }
+        match not_ready(site, app) {
+            .Some(res) => .Some(as_sent(res)),
+            .None => .None,
+        }
+    }
+
+    fn saw(app: str, move seen: apps.Seen) {
+        std.sync.Shared.with_mutex<Map<str, apps.Seen>, ()>(seen_all, |mut m: Map<str, apps.Seen>| -> () { m.insert(app.clone(), move seen) })
+    }
+
+    fn seen(app: str) -> Option<apps.Seen> {
+        std.sync.Shared.with_mutex<Map<str, apps.Seen>, Option<apps.Seen>>(seen_all, |mut m: Map<str, apps.Seen>| -> Option<apps.Seen> { m.lookup(app) })
+    }
+
+    fn order(app: str, move stop: apps.Stop) {
+        std.sync.Shared.with_mutex<Map<str, apps.Stop>, ()>(orders, |mut m: Map<str, apps.Stop>| -> () { m.insert(app.clone(), move stop) })
+    }
+
+    fn ordered(app: str) -> Option<apps.Stop> {
+        std.sync.Shared.with_mutex<Map<str, apps.Stop>, Option<apps.Stop>>(orders, |mut m: Map<str, apps.Stop>| -> Option<apps.Stop> { m.remove(app) })
+    }
+}
+
+/// A refusal of the server's as `relay` sends it.
+priv fn as_sent(res: http.Response) -> str {
+    let body: str = match res.body {
+        .Text(text) => text.clone(),
+        .Bytes(bytes) => std.text.from_utf8_lossy(bytes.view_of()),
+        _ => "",
+    }
+    "HTTP/1.1 ${res.status} Service Unavailable\r\nContent-Type: ${res.content_type}\r\n${res.headers}Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+}
+
+priv fn close_wire(move wire: Option<Wire>) needs { std.sys.Net } {
+    match move wire {
+        .Some(w) => {
+            let Wire { fd, out: _, sent: _, got: _ } = move w
+            std.sys.Net.close_quiet(move fd)
+        },
+        .None => (),
+    }
+}
+
+priv fn drop_probe(move probe: Probe) needs { std.sys.Net } {
+    let Probe { app: _, id: _, pid: _, kind: _, spent_ns: _, late: _, wire } = move probe
+    close_wire(move wire)
+}
+
+/// Drops the app's checks but those of the process `keep`.
+priv fn drop_probes(mut p: Probes, app: str, keep: u32) needs { std.sys.Net } {
+    let all: Vec<Probe> = std.mem.replace<Vec<Probe>>(mut p.all, Vec.new_linear<Probe>())
+    for one in move all {
+        if one.app == app && one.pid != keep { drop_probe(move one) } else { p.all.push_linear(move one) }
+    }
+}
+
+/// The reply in `got`, once enough of it has come: its head, and for a 503 its body too, which
+/// says whether the app's worker pool turned the check away.
+priv fn reply_in(got: [u8], ended: bool) -> Option<apps.Reply> {
+    let cut: u64 = 0
+    while cut + 4 <= got.len() && !(got[cut] == 13u8 && got[cut + 1] == 10u8 && got[cut + 2] == 13u8 && got[cut + 3] == 10u8) { cut += 1 }
+    if cut + 4 > got.len() || got.len() < 12 {
+        return if ended { .Some(apps.no_reply("the app closed the connection before it answered")) } else { .None }
+    }
+    let line: u64 = std.bytes.find_byte(got, 0, cut + 2, 10u8) + 1
+    let status: u16 = (got[9] - 48u8).to_u16() * 100 + (got[10] - 48u8).to_u16() * 10 + (got[11] - 48u8).to_u16()
+    let head: str = std.text.from_utf8_lossy(got[line..cut + 2])
+    let body: Vec<u8> = got[cut + 4..got.len()].to_vec()
+    if status == 503 && !ended {
+        // The pool's own refusal is short and says its length.
+        if !head.lower().contains("content-length: ${body.len()}\r\n") { return .None }
+    }
+    .Some(apps.Reply { status, head, body, fault: "" })
+}
+
+/// Moves one check on; what it was answered, once it was.
+priv fn pump_probe(mut wire: Wire) -> Option<apps.Reply> needs { std.sys.Net } {
+    try {
+        while wire.sent < wire.out.len() {
+            let n: u64 = std.sys.Net.send_from(wire.fd, wire.out, wire.sent)?
+            if n == 0 { break }
+            wire.sent += n
+        }
+        let ended: bool = std.sys.Net.recv(wire.fd, mut wire.got)? == 0
+        reply_in(wire.got.view_of(), ended)
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .WouldBlock { .None } else { .Some(apps.no_reply("the app did not take the check")) },
+    }
+}
+
+priv fn opened(port: u16, check: apps.Check) -> Option<Wire> needs { std.sys.Net } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(check_request(check).replace("Content-Length: 0\r\n", "Content-Length: 0\r\nConnection: close\r\n"))
+    try {
+        match std.sys.Net.connect_start(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port))? {
+            .Connected { fd } => .Some(Wire { fd: move fd, out: move out, sent: 0, got: std.bytes.Bytes.new() }),
+            .InProgress { fd } => .Some(Wire { fd: move fd, out: move out, sent: 0, got: std.bytes.Bytes.new() }),
+        }
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+/// Notes which process of the app runs, or why and until when none does.
+priv fn note_child(app: str, id: str, c: apps.Checks, seen: apps.Seen) needs { Watch, std.sys.Clock } {
+    let now: u64 = std.sys.Clock.now()
+    let until: u64 = std.u64.saturating_add(now, seen.resting_ns)
+    let copy: u64 = match seen.running { .Some(r) => r.pid.to_u64(), .None => 0 }
+    edit_watched(app, id, c, |mut w: Watched| -> () {
+        if w.copy != 0 && w.copy != copy {
+            w = renewed(w, c, copy, now)
+            w.why = seen.why.clone()
+        }
+        w.copy = copy
+        if seen.resting_ns == 0 { return }
+        if !seen.why.is_empty() { w.why = seen.why.clone() }
+        w.rests_until_ns = until
+        w.due_ns = [until; 3]
+    })
+}
+
+/// Orders the app's process ended.
+priv fn restart_child(app: str, id: str, c: apps.Checks, pid: u32, mut p: Probes, why: str, check: apps.Check) needs { apps.Children, Watch, Stats, std.Log, std.sys.Net, std.sys.Clock } {
+    apps.Children.order(app, apps.Stop { pid, why: why.clone(), wait: apps.backoff_of(check) })
+    p.stopped.insert(app.clone(), pid)
+    // Its checks count no more.
+    drop_probes(mut p, app, 0)
+    let now: u64 = std.sys.Clock.now()
+    edit_watched(app, id, c, |mut w: Watched| -> () {
+        w = renewed(w, c, 0, now)
+        w.why = why.clone()
+        // Until `relay` says how long it rests.
+        w.rests_until_ns = std.u64.saturating_add(now, apps.ns_of_ms(check.restart_ms))
+    })
+    Stats.checked(app, .Restarted)
+    tell_ready(app, id, c)
+    std.Log.log(.Error, app, "restarted: $why", [])
+}
+
+/// Orders the app's process ended when it has failed as often as it may; whether it had.
+priv fn restart_failed_child(app: str, id: str, c: apps.Checks, pid: u32, mut p: Probes, h: apps.Health) -> bool needs { apps.Children, Watch, Stats, std.Log, std.sys.Net, std.sys.Clock } {
+    if !apps.has_failed(c, h) { return false }
+    let kind: apps.Kind = if h.started { .Liveness } else { .Startup }
+    let .Some(check) = apps.check_of(c, kind) else { return false }
+    restart_child(app, id, c, pid, mut p, "the app failed its ${apps.name_of(kind)} check", check)
+    true
+}
+
+/// How many of the app's checks have had no answer in time and are still there.
+priv fn late_probes(p: Probes, app: str, kind: Option<apps.Kind>) -> u64 {
+    let n: u64 = 0
+    for i in 0u64..p.all.len() {
+        let wanted: bool = match kind { .Some(k) => p.all[i].kind == k, .None => true }
+        if p.all[i].app == app && p.all[i].late && wanted { n += 1 }
+    }
+    n
+}
+
+/// Moves the app's checks on, and adds `passed_ns` to those that it was `free` to answer.
+priv fn pump_app(app: str, id: str, c: apps.Checks, running: apps.Running, mut p: Probes, passed_ns: u64, free: bool) needs { apps.Children, Watch, Stats, std.Log, std.sys.Net, std.sys.Clock } {
+    let all: Vec<Probe> = std.mem.replace<Vec<Probe>>(mut p.all, Vec.new_linear<Probe>())
+    let failed: bool = false
+    for one in move all {
+        let check: Option<apps.Check> = apps.check_of(c, one.kind)
+        if one.app != app || failed || check is .None {
+            p.all.push_linear(move one)
+            continue
+        }
+        let .Some(check) = move check else {
+            p.all.push_linear(move one)
+            continue
+        }
+        let Probe { app: name, id: version, pid, kind, spent_ns, late, wire } = move one
+        let got: Option<apps.Reply> = .None
+        let link: Option<Wire> = match move wire {
+            .Some(w) => {
+                got = pump_probe(mut w)
+                .Some(move w)
+            },
+            .None => if running.port == 0 {
+                .None
+            } else {
+                let w: Option<Wire> = opened(running.port, check)
+                if w is .None { got = .Some(apps.no_reply("the app did not take the check")) }
+                move w
+            },
+        }
+        if got is .Some(reply) {
+            close_wire(move link)
+            // One that came late has been counted.
+            if late { continue }
+            if pool_is_full(reply) && running.waiting > 0 && late_probes(p, app, .None) == 0 {
+                turned_away(app, id, c, kind)
+                continue
+            }
+            let passed: bool = reply.fault.is_empty() && good_status(reply.status)
+            let h: apps.Health = check_result(app, id, c, kind, passed, if reply.fault.is_empty() { "status ${reply.status}" } else { reply.fault.clone() })
+            failed = restart_failed_child(app, id, c, pid, mut p, h)
+            continue
+        }
+        let spent: u64 = spent_ns + (if free && !late { std.num.min<u64>(passed_ns, apps.ns_of_ms(check.look_ms)) } else { 0u64 })
+        let over: bool = !late && spent >= apps.ns_of_ms(check.timeout_ms)
+        p.all.push_linear(Probe { app: move name, id: move version, pid, kind, spent_ns: spent, late: late || over, wire: move link })
+        if over {
+            failed = restart_failed_child(app, id, c, pid, mut p, check_result(app, id, c, kind, false, "no answer in ${check.timeout_ms} ms"))
+        }
+    }
+}
+
+/// Restarts an app whose own requests have kept its liveness check out for as long as the operator
+/// allows; whether they had.
+priv fn stuck_child(app: str, id: str, c: apps.Checks, running: apps.Running, mut p: Probes, passed_ns: u64, now: u64, free: bool) -> bool needs { apps.Children, Watch, Stats, std.Log, std.sys.Net, std.sys.Clock } {
+    let .Some(check) = c.liveness else { return false }
+    let .Some(most) = check.stuck_after_ms else { return false }
+    let w: Watched = watched(app, id, c)
+    let crowded: bool = w.crowded && running.waiting > 0
+    let kept_out: bool = crowded || (!free && (is_due(w, .Liveness, now) || w.running[place(.Liveness)]))
+    let total: u64 = if kept_out { w.kept_out_ns + std.num.min<u64>(passed_ns, apps.ns_of_ms(check.look_ms)) } else { 0 }
+    if total != w.kept_out_ns { edit_watched(app, id, c, |mut to: Watched| -> () { to.kept_out_ns = total }) }
+    if total < apps.ns_of_ms(most) { return false }
+    restart_child(app, id, c, running.pid, mut p, if crowded { "the app's workers stayed full while its liveness check waited" } else { "the app held a lock its liveness check waited for" }, check)
+    true
+}
+
+priv fn look_at_child(app: str, c: apps.Checks, mut p: Probes, passed_ns: u64, now: u64) needs { apps.Children, apps.Gate, Watch, Stats, std.Log, std.sys.Net, std.sys.Clock } {
+    let .Some(seen) = apps.Children.seen(app) else { return }
+    let running: apps.Running = match seen.running {
+        .Some(r) => r.clone(),
+        .None => {
+            drop_probes(mut p, app, 0)
+            let kept: str = apps.Gate.kept_id(app)
+            if seen.resting_ns > 0 && !kept.is_empty() { note_child(app, kept, c, seen) }
+            return
+        },
+    }
+    // Ordered ended, and `relay` has yet to end it.
+    if (p.stopped.lookup(app) ?? 0u32) == running.pid { return }
+    let id: str = running.id.clone()
+    drop_probes(mut p, app, running.pid)
+    note_child(app, id, c, seen)
+    let before: u64 = p.answered.lookup(app) ?? 0
+    p.answered.insert(app.clone(), running.answered)
+    if running.answered != before {
+        edit_watched(app, id, c, |mut w: Watched| -> () {
+            w.crowded = false
+            w.kept_out_ns = 0
+        })
+    }
+    let free: bool = running.waiting == 0 || running.answered != before
+    pump_app(app, id, c, running, mut p, passed_ns, free)
+    if (p.stopped.lookup(app) ?? 0u32) == running.pid { return }
+    if stuck_child(app, id, c, running, mut p, passed_ns, now, free) { return }
+    let has_one: bool = false
+    for i in 0u64..p.all.len() {
+        if p.all[i].app != app || p.all[i].late { continue }
+        has_one = true
+        let kind: apps.Kind = p.all[i].kind
+        let .Some(check) = apps.check_of(c, kind) else { continue }
+        // It waits for the app's own requests.
+        let counted: u64 = watched(app, id, c).counted_ns[place(kind)]
+        if !free && std.u64.saturating_add(counted, apps.ns_of_ms(check.interval_ms)) <= now { was_busy(app, id, c, kind, now) }
+    }
+    // One at a time: a check may hold the only worker the next one needs. That one stays due.
+    if has_one { return }
+    for kind in by_turn(watched(app, id, c)) {
+        let .Some(check) = apps.check_of(c, kind) else { continue }
+        // Only the startup check judges a child that does not listen yet.
+        if running.port == 0 && kind != .Startup { continue }
+        if !is_due(watched(app, id, c), kind, now) { continue }
+        // One more call would only be one more without an answer.
+        if late_probes(p, app, .Some(kind)) >= check.failures {
+            if !begun(app, id, c, kind, check, now) { continue }
+            if restart_failed_child(app, id, c, running.pid, mut p, check_result(app, id, c, kind, false, "earlier checks still have no answer")) { return }
+            continue
+        }
+        if !begun(app, id, c, kind, check, now) { continue }
+        p.all.push_linear(Probe { app: app.clone(), id: id.clone(), pid: running.pid, kind, spent_ns: 0, late: false, wire: .None })
+        return
+    }
+}
+
+/// Checks the children of the apps with checks until `stop`: every shortest `look_ms` of the file,
+/// and more often while a check is under way.
+pub fn check_children(site: Site, stop: std.sync.WaitFlag) needs { apps.Children, apps.Gate, Watch, Stats, std.Log, std.sys.Net, std.sys.Clock } {
+    let .Some(all) = site.limits.checks else { return }
+    let every: u64 = shortest_look(all)
+    if every == std.u64.MAX { return }
+    let p: Probes = Probes { all: Vec.new_linear<Probe>(), answered: Map.new<str, u64>(), stopped: Map.new<str, u32>(), at_ns: std.sys.Clock.now() }
+    // A reply is looked for after 1 ms, then less often, up to 16 ms, as `relay` looks for a port.
+    let nap: u64 = 1000000u64
+    loop {
+        let waiting: bool = for i in 0u64..p.all.len() { if !p.all[i].late { break true } } else { false }
+        if !waiting { nap = 1000000u64 }
+        if stop.wait_timeout(if waiting { nap } else { apps.ns_of_ms(every) }) { break }
+        if waiting { nap = std.num.min<u64>(nap * 2, 16000000u64) }
+        let now: u64 = std.sys.Clock.now()
+        let passed_ns: u64 = now - p.at_ns
+        p.at_ns = now
+        for (app, c) in all.entries() { look_at_child(app, c, mut p, passed_ns, now) }
+    }
+    let Probes { all: left, answered: _, stopped: _, at_ns: _ } = move p
+    for one in move left { drop_probe(move one) }
+}
