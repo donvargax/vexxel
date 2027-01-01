@@ -35,6 +35,17 @@ sed -i 's/ @only-in-process//' pkg/vexxeld/features/*.feature
 cp .github/modes/fixtures_tests.blood pkg/vexxeld/
 step packages blood pkg fetch
 step generate blood run vexxeldgen.main
+# A step that cannot observe something in a mode records it and goes on (steps_tests.blood). Each
+# scenario then ends by failing if any did; without that wiring such a step fails at once.
+wire() {
+    local tests=pkg/vexxeld/scenarios_tests.blood calls
+    calls=$(grep -cE 'try \{ sc_[a-z0-9_]+\(mut bdd_at\)\? \} catch' "$tests")
+    sed -i -E -e 's/try \{ (sc_[a-z0-9_]+\(mut bdd_at\)\?) \} catch \{/try { \1\n observed_all()? } catch {/' \
+        -e 's/bdd_failure = "\$bdd_at: \$msg"/bdd_failure = "$bdd_at: $msg${unseen_note()}"/' "$tests"
+    [ "$calls" -gt 0 ] && [ "$(grep -c 'observed_all()? } catch' "$tests")" = "$calls" ]
+}
+step wire wire
+export VEXXEL_UNSEEN=continue
 step server blood build vexxeld.main -o "$work/vexxeld"
 step guests bash .github/scripts/build-guests.sh "$work/guests"
 devour() { bash .github/scripts/fetch-devour.sh "$work/devour" >"$work/devour.path"; }

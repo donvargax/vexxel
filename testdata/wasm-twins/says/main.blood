@@ -1,6 +1,6 @@
 /// The Wasm counterpart of the scenarios' native app that says a word: `/NAME` answers the word
 /// and the name, `POST /echo` the body, `boom` reads past a list, `crash` runs out of stack and
-/// `count` says how many times this instance was asked. The build puts each word in `SAYS`.
+/// `count`, how many times this instance was asked, is unavailable. The build puts each word in `SAYS`.
 namespace says
 
 const SAYS: str = "WORD"
@@ -45,8 +45,8 @@ priv fn handle() -> u8 needs { Request, Reply } {
         let _ = Reply.respond(std.bytes.of_str("${deep(0, seed[0..4])}").view_of())
         return 0
     }
-    // A Wasm app starts afresh for each request, so this one is the first it was asked.
-    let said: str = if name == "count" { "1" } else { "$SAYS $name" }
+    // A Wasm app starts afresh for each request, so it has no count to tell.
+    let said: str = if name == "count" { "unavailable: no count of requests in Wasm" } else { "$SAYS $name" }
     let _ = Reply.respond(std.bytes.of_str(said).view_of())
     0
 }

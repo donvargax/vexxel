@@ -7,7 +7,7 @@
 #   FAIL     the server did not do what a step expects of it. FAIL (wording): the step that failed
 #            expects a text that only one way of running apps says.
 #   NO-APP   no app of this mode's kind can do what the scenario needs, so it was not asked
-#   PREMISE  the scenario starts from another mode, so it was not asked
+#   UNSEEN   every step that could be observed held; something could not be observed
 #   FIXTURE  the test's app did not build, or the test lacked what it needs: nothing was asked
 #   INFRA    the setup failed, so nothing was compared
 # A scenario stops at its first step that does not hold: the steps after it were not asked.
@@ -37,10 +37,11 @@ cell() { # MODE ID
     if [ ! -s "$work/$1" ]; then echo INFRA; return; fi
     local bad
     bad=$(failure "$1" "$2")
+    local unseen_too=${bad%%' [not observed:'*}
     if [ -z "$bad" ]; then echo pass
     elif [ "${bad%%$'\t'*}" = absent ]; then echo INFRA
-    elif grep -qE 'no Wasm counterpart|a Wasm app cannot' <<< "$bad"; then echo NO-APP
-    elif grep -qF 'premise:' <<< "$bad"; then echo PREMISE
+    elif grep -qF 'everything else held [not observed:' <<< "$bad"; then echo UNSEEN
+    elif grep -qE 'no Wasm counterpart|a Wasm app cannot' <<< "$unseen_too"; then echo NO-APP
     elif grep -qE 'build failed|is not set|cannot read [^ ]*[.]wasm' <<< "$bad"; then echo FIXTURE
     elif grep -qE "the app's code trapped|main ended without serving|>(Native|WebAssembly)<|says \"(Native|WebAssembly)\" is its kind|guest[.]run" <<< "$bad"; then echo 'FAIL (wording)'
     else echo FAIL

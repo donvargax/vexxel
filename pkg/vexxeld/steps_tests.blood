@@ -884,10 +884,16 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
 
     fn as_processes() fails { bdd.Failed } {
         let asked: str = mode()?
+        // The comparison asks every mode the same, with the server it has.
         if asked.is_empty() { fail bdd.Failed { msg: "needs the server in process" } }
-        if asked != "child" { fail bdd.Failed { msg: "premise: this scenario is about native apps that are child processes" } }
     }
-    fn mode() -> str fails { bdd.Failed } { mode()? }
+    fn mode() -> str fails { bdd.Failed } {
+        let asked: str = mode()?
+        // Only a Wasm app leaves things unobserved, and only `run.sh`'s copy of the generated
+        // tests fails a scenario for them at its end.
+        if asked == "wasm" && (std.sys.Env.var("VEXXEL_UNSEEN") ?? "") != "continue" { fail bdd.Failed { msg: "the Wasm comparison runs from .github/modes/run.sh" } }
+        asked
+    }
     fn one_runtime_thread() fails { bdd.Failed } {
         let now: Running = running(run)
         now.one_thread = true
@@ -1325,6 +1331,31 @@ priv fn native_source_with(says: str, body: str, main: str) -> Vec<u8> {
     std.bytes.of_str("//vexxel:native 1\n//vexxel:file ${NATIVE_PACKAGE.len()} package.blood\n$NATIVE_PACKAGE\n//vexxel:file ${source.len()} main.blood\n$source\n")
 }
 
+/// Records what the comparison cannot observe in this mode and lets the scenario go on, so that
+/// what follows is still asked. `observed_all` then fails it: it cannot pass. Only `run.sh` wires
+/// that in (`mode`).
+fn unseen(what: str) needs { Driver } fails { bdd.Failed } {
+    let had: str = Driver.kept("unseen")
+    if !had.contains("$what;") { Driver.keep("unseen", "$had $what;") }
+}
+
+/// Whether `got` is a Wasm counterpart saying it cannot tell what `path` asks it, where that answer
+/// was wanted; it is then recorded.
+fn not_told(path: str, got: Answer, status: u64, text: str) -> bool needs { Driver } fails { bdd.Failed } {
+    if status != 200 || got.status != 200 || !got.body.starts_with("unavailable: ") { return false }
+    unseen("$path with '$text' (${got.body})")?
+    true
+}
+
+pub fn unseen_note() -> str needs { Driver } {
+    let had: str = Driver.kept("unseen")
+    if had.is_empty() { "" } else { " [not observed:$had]" }
+}
+
+pub fn observed_all() needs { Driver } fails { bdd.Failed } {
+    if !Driver.kept("unseen").is_empty() { fail bdd.Failed { msg: "everything else held" } }
+}
+
 /// Fails a step whose app no Wasm app can stand for, in the comparison's Wasm mode.
 priv fn native_only(why: str) needs { Driver } fails { bdd.Failed } {
     if Driver.mode()? == "wasm" { fail bdd.Failed { msg: "no Wasm counterpart: a Wasm app cannot $why" } }
@@ -1376,8 +1407,14 @@ fn through(f: () -> u32) -> u32 { f() }
 
 /// @step a native app that waits through a function value and says {string} is deployed to {string}
 pub fn native_deployed_indirect(says: str, app: str) needs { Driver } fails { bdd.Failed } {
-    native_only("wait through a function value")?
-    let source: Vec<u8> = native_source_with(says, "{\n    let _ = through(nap)\n    \"$says\"\n}", "$NATIVE_PLAIN_MAIN$NATIVE_NAP")
+    // A Wasm app has no compiler to warn of the wait: its counterpart still says the word.
+    let wasm: bool = Driver.mode()? == "wasm"
+    Driver.keep("uncompiled", if wasm { "yes" } else { "" })
+    let source: Vec<u8> = if wasm {
+        Driver.guest("says-$says")?
+    } else {
+        native_source_with(says, "{\n    let _ = through(nap)\n    \"$says\"\n}", "$NATIVE_PLAIN_MAIN$NATIVE_NAP")
+    }
     let got: Answer = Driver.send(true, true, "/control/apps/$app/deploy", source)?
     bdd.expect_eq("deploy status (${got.body})", got.status, 200)?
     Driver.keep("reply", got.body)
@@ -2668,6 +2705,7 @@ pub fn answers_bytes(path: str, bytes: str) needs { Driver } fails { bdd.Failed 
 priv fn checked_answer(path: str, status: u64, text: str) -> Answer needs { Driver } fails { bdd.Failed } {
     let got: Answer = Driver.send(false, false, path, Vec.new<u8>())?
     Driver.keep("retry", got.retry)
+    if not_told(path, got, status, text)? { return move got }
     bdd.expect_eq("status of $path (${got.body})", got.status, status)?
     bdd.expect_contains("body of $path", got.body, text)?
     move got
@@ -3077,6 +3115,10 @@ priv fn last_reply() -> Deployed needs { Driver } fails { bdd.Failed } {
 
 /// @step the reply warns of {string}
 pub fn warns(text: str) needs { Driver } fails { bdd.Failed } {
+    if Driver.kept("uncompiled") == "yes" {
+        unseen("the warning of $text")?
+        return
+    }
     bdd.expect_contains("warning", last_reply()?.warning, text)?
 }
 

@@ -1,6 +1,6 @@
 /// The Wasm counterpart of the scenarios' app to check (`checks_steps_tests.blood`). It has no
-/// clock, so it is ready from the third time `/ready` is asked; it has no start to count, so it has
-/// started once. What a Wasm app cannot do answers 501 and says so.
+/// clock, so it is ready from the third time `/ready` is asked; it has no start to count, so
+/// `/starts` is unavailable. What a Wasm app cannot do answers 501 and says so.
 namespace checked
 
 pub extern service Http {
@@ -61,7 +61,7 @@ priv fn handle() -> u8 needs { Http, Kv } {
         let _ = one_more(b"jammed")
         say(200, "jammed")
     } else if asked == "starts" {
-        say(200, "started 1 times")
+        say(200, "unavailable: no count of starts in Wasm")
     } else if asked == "early" {
         say(200, "${kept(b"early")} early")
     } else if asked == "crash" {

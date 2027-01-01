@@ -112,7 +112,10 @@ pub layer Worker: http.WorkerHandler needs { std.tasks.Tasks } {
         } else if hung.load(.SeqCst) == 1u64 {
             nap(3600000)
         } else {
-            let _ = pulses.fetch_add(1u64, .SeqCst)
+            // The check takes the lock `/hold` keeps, so a held lock keeps it out.
+            held.with { mut _n =>
+                let _ = pulses.fetch_add(1u64, .SeqCst)
+            }
         }
         http.Outcome.Reply(http.Response.text(200u16, said))
     }
@@ -199,7 +202,7 @@ priv fn comes_to(path: str, status: u64, text: str, beside: str, says: str) need
     let got: Answer = Driver.send(false, false, path, Vec.new<u8>())?
     for _ in 0..400 {
         if !beside.is_empty() { let _ = checked_answer(beside, 200, says)? }
-        if got.status == status && got.body.contains(text) { return }
+        if not_told(path, got, status, text)? || got.status == status && got.body.contains(text) { return }
         std.sys.Clock.sleep(std.time.millis(50))
         got = Driver.send(false, false, path, Vec.new<u8>())?
     }
