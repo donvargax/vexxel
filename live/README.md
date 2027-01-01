@@ -183,6 +183,6 @@ job runs those, with that folder.
 - One compiler takes the writes for all apps, with no cap on its memory and no timeout. In earlier measurements, small apps took a few
   hundred MiB, and about 1.5 GiB at the peak of a first build. If it dies, restart the server.
 - A first Wasm build takes about 20 seconds with a cold cache.
-- The compiler is a fork of v0.0.28. Later Blood has removed the server that its live way builds on.
+- The compiler is a fork of v0.0.29. Later Blood has removed the server that its live way builds on.
 - `try` and `publish` print the compiler's own report as text, not a structured answer.
 - One compiler serves live and native apps, so its loop checks are compiled into live apps too.
