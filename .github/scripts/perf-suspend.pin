@@ -1,0 +1,5 @@
+# The state-machine compiler that perf.sh builds the measured child app with, beside the shipping
+# one: the `suspend` branch of github.com/donvargax/blood, a fork of Blood 0.0.28 (also published as
+# 0.0.28.28). It is measured only; the image ships none of it. In-process apps have their own pin,
+# native/suspend.pin.
+ghcr.io/donvargax/blood-suspend:1e442ec592b8469c3c60d2108ec097125adf9e81@sha256:e808b624908784ab970b2a3293f5bcad16ee45846c8cf5d659ac5c561f103345

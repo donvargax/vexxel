@@ -2,7 +2,8 @@
 # The performance measurement, as the Performance workflow runs it and as you can run it by hand:
 # it builds the checkout this script is in, loads it, and writes OUT/report.md. It judges nothing.
 # Everything is built and run in containers, on their own loopback: no port of the host is used,
-# and nothing is written into a checkout.
+# and nothing is written into a checkout. The child app is built twice: by the shipping compiler,
+# and by the suspend compiler that perf-suspend.pin names, which is measured only.
 #
 # usage: bash .github/scripts/perf.sh [--base CHECKOUT] [--out DIR]
 #   --base CHECKOUT   a second checkout, loaded in turns with this one and reported as "main"
@@ -109,9 +110,27 @@ build() {
     inside "$2" bash -c "cd /work/src/$1 && bash /work/kit/perf-build.sh /work/out $1" || problem "$1: the build did not run"
 }
 build candidate "$head_image"
+# The suspend compiler, copied out of its own image. Without it the other columns are still measured.
+suspend_child=$(grep -v '^#' "$here/.github/scripts/perf-suspend.pin")
+if inside "$(full "$suspend_child")" sh -c 'cp -R /opt/blood-suspend /work/suspend-compiler' </dev/null; then
+    inside "$head_image" bash -c "cd /work/src/candidate && bash /work/kit/perf-build.sh /work/out suspend /work/suspend-compiler" ||
+        problem "suspend child: the build did not run"
+else
+    problem "suspend child: could not get its compiler, $suspend_child"
+fi
+# CHECKOUT NAME: one line naming its compilers.
+compilers() {
+    echo "- $2: child app and its server built by \`$(sed -n 's/^ARG LIVE_COMPILER=//p' "$1/Dockerfile")\`;" \
+        "in-process app by \`$(grep -v '^#' "$1/native/suspend.pin")\`;" \
+        "the other programs by Blood $(sed -n 's/^ *toolchain: *"\([^"]*\)".*/\1/p' "$1/workspace.blood")."
+}
+used="$(compilers "$here" "This change")
+- Suspend child app: \`$suspend_child\`, under this change's server."
 BASE_SHA= HEAD_SHA=$(revision "$here")
 if [ -n "$base" ]; then
     BASE_SHA=$(revision "$base")
+    used="$(compilers "$base" main)
+$used"
     if base_image=$(tools "$base") && copy "$base" base "$base_image"; then
         build base "$base_image"
     else
@@ -131,7 +150,9 @@ where="by hand, not in CI"
     problem "the loads did not finish"
 
 inside "$head_image" env BASE_SHA="$BASE_SHA" HEAD_SHA="$HEAD_SHA" SETUP_PROBLEMS="$problems" \
-    PERF_WHERE="$where" PERF_CPUS="${PERF_CPUS:-}" \
+    PERF_WHERE="$where" PERF_CPUS="${PERF_CPUS:-}" COMPILERS="Compilers:
+
+$used" \
     bash -c 'bash /work/kit/perf-report.sh /work/out >/work/out/report.md' </dev/null
 # The report, every round's figures, and the builds', servers' and deploys' logs.
 inside "$head_image" sh -c 'cd /work/out && find . -maxdepth 3 -type f \( -name report.md -o -name problems -o -name "*.log" -o -path "./results/*" \) | tar -cf - -T -' </dev/null |

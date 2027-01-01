@@ -7,7 +7,9 @@
 #   vexxeld-live, procs/  the server and toolchain the image ships, for apps as processes (--procs)
 #   vexxel, page.wasm  the command and the Wasm app
 #
-# usage: perf-build.sh OUT SIDE    the apps are those beside this script, the same for both sides
+# usage: perf-build.sh OUT SIDE [COMPILER]    the apps are those beside this script, the same for
+# all sides. With COMPILER, a compiler's folder, only its toolchain for apps as processes is built:
+# perf-measure.sh runs it under the server of the candidate side.
 set -euo pipefail
 kit=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "${1:?usage: perf-build.sh OUT SIDE}"
@@ -24,6 +26,10 @@ step() {
         tail -n 40 "$out/$name.log"
     fi
 }
+if [ -n "${3:-}" ]; then
+    step child-toolchain env COMPILER="$3" sh native/procs.sh "$out/procs"
+    exit 0
+fi
 step packages blood pkg fetch
 step server blood build vexxeld.main --release -o "$out/vexxeld"
 step command blood build vexxel.main --release -o "$out/vexxel"
