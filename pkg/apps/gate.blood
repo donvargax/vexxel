@@ -15,6 +15,14 @@ pub struct Version {
     pub module: Vec<u8>,
 }
 
+/// The switch of one app's child process (`relay`), asked by a deploy or a rollback, which the
+/// server makes one at a time. `Asked` -> `Answered` (the relay: `why` is empty when the new
+/// version listens) -> `Over` (what is served is kept) -> none. `Stopped` stays: the relay ended.
+pub struct Switch { pub app: str, pub library: str, pub phase: Phase, pub why: str }
+
+@derive(Copy)
+pub enum Phase { Asked, Answered, Over, Stopped }
+
 @derive(Copy)
 struct Held { running: u64, closed: bool }
 
@@ -32,6 +40,10 @@ pub shareable service Gate {
     fn kept_id(_app: str) -> str { "" }
     /// Keeps `version` for the app, or with `.None` forgets the one kept.
     fn keep(app: str, move version: Option<Version>)
+    /// The switch under way.
+    fn switching() -> Option<Switch>
+    /// Moves the switch on, or ends it with `.None`. One that is `Stopped` stays.
+    fn switch_to(move next: Option<Switch>)
 }
 
 priv fn held(m: Map<str, Held>, app: str) -> Held { m.lookup(app) ?? Held { running: 0, closed: false } }
@@ -39,6 +51,22 @@ priv fn held(m: Map<str, Held>, app: str) -> Held { m.lookup(app) ?? Held { runn
 pub layer Gates: Gate {
     let all: std.sync.Shared<std.sync.Mutex<Map<str, Held>>> = std.sync.Shared.new_mutex<Map<str, Held>>(Map.new<str, Held>())
     let versions: std.sync.Shared<std.sync.Mutex<Map<str, Version>>> = std.sync.Shared.new_mutex<Map<str, Version>>(Map.new<str, Version>())
+    let switches: std.sync.Shared<std.sync.Mutex<Vec<Switch>>> = std.sync.Shared.new_mutex<Vec<Switch>>(Vec.new<Switch>())
+
+    fn switching() -> Option<Switch> {
+        std.sync.Shared.with_mutex<Vec<Switch>, Option<Switch>>(switches, |mut held: Vec<Switch>| -> Option<Switch> {
+            if held.is_empty() { return .None }
+            .Some(Switch { app: held[0].app.clone(), library: held[0].library.clone(), phase: held[0].phase, why: held[0].why.clone() })
+        })
+    }
+
+    fn switch_to(move next: Option<Switch>) {
+        std.sync.Shared.with_mutex<Vec<Switch>, ()>(switches, |mut held: Vec<Switch>| -> () {
+            if !held.is_empty() && held[0].phase is .Stopped { return }
+            held.clear()
+            if move next is .Some(s) { held.push(move s) }
+        })
+    }
 
     fn try_enter(app: str) -> bool {
         std.sync.Shared.with_mutex<Map<str, Held>, bool>(all, |mut m: Map<str, Held>| -> bool {

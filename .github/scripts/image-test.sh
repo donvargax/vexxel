@@ -154,3 +154,75 @@ control_api --retry 120 --retry-delay 1 --retry-all-errors -o /dev/null "https:/
 echo "ready $((SECONDS - restarted)) s after the restart"
 is "after a restart" "$(web)" 'hello, ana'
 is "the same version's id" "$(header_of x-deployment)" "$id"
+# --- child switch ---
+# One process at a time: an app may hold what only one process can. `web` now takes a lock in its
+# folder before it serves, and ends when it cannot have it.
+publish() { control_api --data-binary "$1" "https://$control/control/more/publish"; }
+op() { # FILE LABEL TEXT
+    printf '{"base":"","targets":[],"ops":[{"kind":"update","file":"%s","label":"%s","after":"","text":"%s\\n"}]}' "$1" "$2" "$3"
+}
+succeeded() { # ANSWER
+    echo "$1"
+    grep -qF '"error":""' <<< "$1" || { echo "the publish did not deploy" >&2; exit 1; }
+}
+locking=$(op web/main.blood 'pub fn main' 'pub fn main() -> u8 {\n    provide { std.sys.Host } {\n        provide { Web } {\n            try {\n                let .Some(held) = std.sys.Fs.try_lock_path(\"only-one\")? else { return 1u8 }\n                defer std.sys.Fs.Lock.release(move held)\n                http.serve(3000)?\n                0u8\n            } catch { _ => 1u8 }\n        }\n    }\n}')
+succeeded "$(publish "$locking")"
+is "the version with the lock" "$(web)" 'howdy, ana'
+pid=$(header_of x-child-pid)
+# A request the old process has not answered is answered by it: this one's body takes 5 s to come.
+{ printf a; sleep 5; printf b; } | curl -sS -X POST -T - -D "$scratch/slow.head" -o /dev/null "$public/web/ana" &
+slow=$!
+sleep 1
+succeeded "$(publish "$(op greeting/lib.blood 'pub fn word' 'pub fn word() -> str { \"hey\" }')")"
+wait "$slow"
+is "the request under way was answered by the process it began on" \
+    "$(tr -d '\r' < "$scratch/slow.head" | sed -n 's/^x-child-pid: //ip')" "$pid"
+is "a change to an app that holds a lock" "$(curl -sS -w ' %{http_code}' "$public/web/ana")" 'hey, ana 200'
+[ "$(header_of x-child-pid)" != "$pid" ]
+# --- same version again ---
+# Deploying the version that is served leaves its process as it is, while that still runs.
+redeploy() { control_api --data-binary '{"app":"web","file":"","label":"","dir":"","native":true}' "https://$control/control/more/deploy"; }
+pid=$(header_of x-child-pid)
+succeeded "$(redeploy)"
+is "the same version again keeps its process" "$(header_of x-child-pid)" "$pid"
+# One that listened and then ended is started again, and the deploy says when that fails: here its
+# lock file is made unusable between the two, with no request that would find the process gone.
+sidecar=/data/vexxel/apps/web/files/.only-one.lock
+docker exec vexxel bash -c "kill -KILL $pid"
+while docker exec vexxel bash -c "grep -q '^State:[[:space:]]*[^Z[:space:]]' /proc/$pid/status 2>/dev/null"; do sleep 0.1; done
+docker exec vexxel sh -c "rm $sidecar && mkdir $sidecar"
+answer=$(redeploy)
+docker exec vexxel rmdir "$sidecar"
+echo "$answer"
+grep -qF 'saved, deployment failed: start.failed' <<< "$answer" || { echo "an ended process was taken to serve" >&2; exit 1; }
+is "once the lock can be had" "$(curl -sS -w ' %{http_code}' "$public/web/ana")" 'hey, ana 200'
+# --- end of same version again ---
+# A version that ends before it listens is refused, and the one before it serves again.
+served=$(header_of x-deployment)
+answer=$(publish "$(op web/main.blood 'pub fn main' 'pub fn main() -> u8 { 1u8 }')")
+echo "$answer"
+grep -qF 'saved, deployment failed: start.failed' <<< "$answer" || { echo "the failed start was not told" >&2; exit 1; }
+is "after a version that does not start" "$(curl -sS -w ' %{http_code}' "$public/web/ana")" 'hey, ana 200'
+is "the version served" "$(header_of x-deployment)" "$served"
+control_api -o /dev/null -X POST "https://$control/control/apps/web/rollback"
+is "a rollback between versions that hold the lock" "$(curl -sS -w ' %{http_code}' "$public/web/ana")" 'howdy, ana 200'
+# A first deploy that cannot start leaves no app.
+file() { printf '//vexxel:file %s %s\n%s\n' "$(printf %s "$2" | wc -c)" "$1" "$2"; }
+{
+    printf '//vexxel:native 1\n'
+    file never/main.blood $'namespace never\npub fn main() -> u8 { 1u8 }\n'
+    file never/package.blood $'Package {\n    name: "never"\n    entry: "never.main"\n}\n'
+    file workspace.blood $'Workspace { members: ["never"] }\n'
+} > "$scratch/never"
+answer=$(control_api -w ' %{http_code}' --data-binary @"$scratch/never" "https://$control/control/apps/never/deploy")
+echo "$answer"
+[[ $answer == *start.failed*' 409' ]]
+is "the app that never started" "$(curl -sS -o /dev/null -w '%{http_code}' "$public/never/x")" 404
+# A stream does not hold up a switch: it is cut short.
+curl -sS -N -o "$scratch/stream" "$public/stream/slow/600" &
+stream=$!
+until grep -q first "$scratch/stream" 2>/dev/null; do sleep 0.1; done
+succeeded "$(publish "$(op stream/main.blood 'priv fn number' 'priv fn number(text: str) -> u64 {\n    try { std.text.parse_u64(text)? } catch { _ => 1u64 }\n}')")"
+ended=0
+wait "$stream" || ended=$?
+is "the stream cut by a switch, curl's exit code" "$ended" 18

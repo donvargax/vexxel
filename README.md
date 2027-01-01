@@ -34,8 +34,8 @@ The aim is one server where:
 - `vexxel deploy` builds an app to WebAssembly on your machine and sends it to the server.
   `vexxel deploy --native` sends the source, and the server builds it and runs it as a
   [process of its own](#native-apps): the program Blood would build, listening on loopback, with the
-  server in front of it. A native `main` that fails shows at the first request, after the deploy
-  succeeded.
+  server in front of it. A publish, deploy or rollback whose process ends before it listens is
+  refused, and the version before it serves again.
 - Deploy by hash, and roll back.
 - [Live editing](live/README.md) with a private try, for native apps too.
 - A native app's process that ends is started again at its next request, and its neighbours keep
@@ -837,11 +837,31 @@ docker volume rm vexxel-procs-data
 
 **What a process does.**
 
-- It starts at the app's first request, and its `main` sets up then. It gets no arguments, and its
+- It starts when a publish, a deploy or a rollback switches to its version, and its `main` sets up
+  then. After a server restart it starts at the app's first request instead, so a `main` that fails
+  then shows in that request's answer, 503. It gets no arguments, and its
   folder is `DATA/apps/APP/files`. Its standard output and standard error are the server's.
-- A new version gets a new process at its first request. The old one serves until the new one
-  listens, then ends once its requests have. A publish or a deploy that does not build leaves the
-  old version serving.
+- An app has one process at a time, so a new version can take what only one process can hold, such
+  as a lock on a file or a database. A publish, a deploy or a rollback builds the new version while
+  the old one serves, then stops the old process and starts the new one, and says it succeeded only
+  once the new one listens. Requests that arrive in between wait; none are refused.
+- The old process is first left to finish each request it has not answered, and each reply that
+  states its length. A reply that does not, such as a stream or an upgraded connection, is cut
+  short. The process is then killed, not asked to stop: what it holds only in memory is lost, so an
+  app has to have saved what it answered for. A request that never ends holds up the switch.
+- A version that does not build is refused (`module.invalid`) while the old process runs on,
+  untouched.
+- A version that builds, and whose process ends before it listens, is refused (`start.failed`), and
+  the old version is started again. A first deploy that fails so leaves no app. Deploying the version
+  that is served starts it again if its process has ended, and fails the same way if it cannot
+  start.
+- The server does not yet check that a process which listens also answers. If a new version listens
+  and then does not serve, roll it back (`vexxel rollback`).
+- A version that neither listens nor ends is not detected, and has no deadline: the publish or deploy
+  stays open and the app's requests wait. A rollback can be stuck behind that open call, so do not
+  count on it. End the new version's process (the call is then refused with `start.failed` and the
+  old version starts again), or restart the server (the old version is still the one deployed, and
+  starts at its next request). A live publish's change stays saved in the store either way.
 - One that ends is started again at the next request. A request it had not begun to answer gets
   503. A reply it had begun is cut short: the client has its status already, and can tell by the
   missing bytes only when the reply gave a length or was chunked. There is no growing delay before
@@ -865,8 +885,7 @@ set others. Wasm apps and their hostnames are served as before.
 - **`--limits` does nothing for a native app's requests**: no checks, `slots` or `fuel_per_sec`.
   Deploy limits (`max_native_source`, `max_deployments`) apply.
 - No figures or traces for native apps on the dashboard or in telemetry, and no log lines in Devour.
-- An app that never listens keeps its requests waiting, and there is no launch or request timeout of
-  the server's.
+- There is no launch or request timeout of the server's.
 - An app must serve plain HTTP on one TCP socket. One that serves TLS itself does not work, and only
   one of several listeners, or of several shards, is used.
 - The plain door is one thread. In an earlier experiment it used a whole core at a few thousand small

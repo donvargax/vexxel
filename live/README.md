@@ -117,9 +117,11 @@ then one for each app: the `revision` saved, the source's `id`, the `previous` a
 deployment, the time the deploy took in `ms`, any `warning`, and `error`. An app that fails to build
 keeps its old version serving, and its line says `saved, deployment failed`: publish a fix, or
 `deploy` again. A `try` runs the tests privately and replaces nothing; it cannot promise that the
-native build will succeed. The answer says the version switched: a failure to start shows on the
-next request. Several apps switch one at a time, with no group rollback. A rollback changes what
-runs, not the store.
+native build will succeed. With `--procs` an app that does not start says `saved, deployment
+failed: start.failed`, and its old version serves again ([what a switch does](../README.md#native-apps)).
+With `--native`, the answer says
+the version switched: a failure to start shows on the next request. Several apps switch one at a
+time, with no group rollback. A rollback changes what runs, not the store.
 
 The server gives the compiler its copy of the packages Blood ships, to check without a network a
 workspace that takes any. They are in the compiler's working folder, never in the store. Such a

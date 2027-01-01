@@ -18,6 +18,7 @@ pub fn program_name(stamp: str) -> str { "2.$stamp.proc" }
 /// before.
 pub layer ProcCompiler(toolchain: str, stamp: str, data: str, env: Vec<str>): NativeCompiler needs { std.sys.Fs, std.sys.Process } {
     fn kind() -> str { program_name(stamp) }
+    fn programs() -> bool { true }
 
     fn build(module: [u8], library: str) -> Option<str> {
         let .Some(files) = files_of(module) else { return .Some("the app's source is not packed as this server takes it") }

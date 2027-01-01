@@ -70,6 +70,8 @@ pub shareable service NativeCompiler {
     /// The end of the name of what `build` makes, after the version's id. What is made for another
     /// way of serving, or another interface, has another name, and is built when it is wanted.
     fn kind() -> str { "$INTERFACE.so" }
+    /// Whether what `build` makes is a program that runs as a process of its own.
+    fn programs() -> bool { false }
 }
 
 /// What came of a request handed to a lane: its answer, or its call suspended.
@@ -150,6 +152,11 @@ pub layer NativeRunner(data: str): Runner needs { NativeCompiler, NativeHost, st
         } catch {
             std.sys.IoError { .. } | std.Malformed { .. } => "the server cannot read what the build warned of",
         }
+    }
+
+    fn own_process(app: str, module: [u8]) -> Option<str> {
+        if !is_native(module) || !NativeCompiler.programs() { return .None }
+        .Some(library_of(data, app, hex(module), NativeCompiler.kind()))
     }
 
     /// A native app keeps its own tables: its `main` sets them up.
