@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Writes perf-measure.sh's results as Markdown: for each load, main beside the change, and for a
 # native app that is a process of its own, through the server beside direct. Each figure is the
-# median of the rounds with the lowest and highest. It judges nothing.
+# median of the rounds with the lowest and highest. It judges nothing. A round in which no request
+# completed has no latency: wrk writes 0 for it, which is not one.
 #
 # usage: perf-report.sh OUT
 #   BASE_SHA, HEAD_SHA    the two revisions, named in the report; no BASE_SHA when there is no main
@@ -32,8 +33,8 @@ values() {
                 if (done_ > 0) print id, prefix "cpu_request", 1000000 * cpu / done_
             }
             FNR == NR { split($0, kv, "="); meta[kv[1]] = kv[2]; next }
-            $1 == "50%" { print id, "p50", ms($2) }
-            $1 == "99%" { print id, "p99", ms($2) }
+            $1 == "50%" { p50 = ms($2) }
+            $1 == "99%" { p99 = ms($2) }
             $2 == "requests" && $3 == "in" { done_ = $1 }
             $1 == "Requests/sec:" { rps = $2 }
             /Non-2xx or 3xx responses:/ { errors += $NF }
@@ -43,6 +44,8 @@ values() {
                 if (!seen) exit
                 print id, "rps", rps
                 print id, "errors", errors + 0
+                print id, "empty", (done_ > 0 ? 0 : 1)
+                if (done_ > 0) { print id, "p50", p50; print id, "p99", p99 }
                 used("", "ticks", "peak_kib")
                 used("app_", "app_ticks", "app_peak_kib")
                 if ("probe_s" in meta) print id, "probe", 1000 * meta["probe_s"]
@@ -93,11 +96,29 @@ if [ -s "$results/settings" ]; then
         function compare(title, from_s, from_d, to_s, to_d) {
             diffs++; dhead[diffs] = title; fs[diffs] = from_s; fd[diffs] = from_d; ts[diffs] = to_s; td[diffs] = to_d
         }
-        function row(metric, label,    i, line, any) {
+        # How many of a column s rounds completed no request.
+        function empties(scenario, side,    key, i, c) {
+            key = scenario SUBSEP side SUBSEP "empty"
+            for (i = 1; i <= n[key]; i++) c += v[key, i]
+            return c + 0
+        }
+        function emptied(    i, line, any) {
+            line = "| Rounds that completed no request |"
+            for (i = 1; i <= cols; i++) {
+                if (empties(cs[i], cd[i])) any = 1
+                line = line " " (n[cs[i] SUBSEP cd[i] SUBSEP "empty"] ? empties(cs[i], cd[i]) " of " n[cs[i] SUBSEP cd[i] SUBSEP "empty"] : "—") " |"
+            }
+            for (i = 1; i <= diffs; i++) line = line " |"
+            if (any) print line
+        }
+        function row(metric, label,    i, line, any, latency, text) {
+            latency = metric == "p50" || metric == "p99"
             line = "| " label " |"
             for (i = 1; i <= cols; i++) {
                 if (n[cs[i] SUBSEP cd[i] SUBSEP metric]) any = 1
-                line = line " " cell(cs[i] SUBSEP cd[i] SUBSEP metric) " |"
+                text = cell(cs[i] SUBSEP cd[i] SUBSEP metric)
+                if (latency && !n[cs[i] SUBSEP cd[i] SUBSEP metric] && empties(cs[i], cd[i])) { text = "no reply"; any = 1 }
+                line = line " " text " |"
             }
             for (i = 1; i <= diffs; i++)
                 line = line " " diff(fs[i] SUBSEP fd[i] SUBSEP metric, ts[i] SUBSEP td[i] SUBSEP metric) " |"
@@ -115,6 +136,7 @@ if [ -s "$results/settings" ]; then
             print line
             print rule
             row("rps", "Requests/s (higher is better)")
+            emptied()
             row("p50", "Latency p50, ms")
             row("p99", "Latency p99, ms")
             row("memory", "Vexxel server peak memory, MiB")
@@ -124,7 +146,7 @@ if [ -s "$results/settings" ]; then
             row("app_cpu", "App process CPU, % of one CPU")
             row("app_cpu_request", "App process CPU per request, µs")
             row("probe", "A quick request meanwhile, ms (one a round)")
-            row("errors", "Failed replies and socket errors, per round")
+            row("errors", "Failed replies and socket errors, per round (a request still waiting is neither)")
             cols = diffs = 0
         }
         function inside(scenario, title) {
@@ -155,14 +177,26 @@ if [ -s "$results/settings" ]; then
             print "Direct is the program the server built, run by itself and asked on its own port. The server"
             print "CPU of a child-process load is what Vexxel adds; the app process has its own row."
             print "A 3 s wait caps requests/s at a third of the clients: read latency over 3,000 ms, memory and CPU."
+            print "A load that completed no request did no work: its zero failures are no success."
         }
     '
 else
     echo 'No load was run.'
 fi
 
+# The loads of which a round completed nothing, one line each.
+unanswered=$([ ! -s "$results/settings" ] || values | awk '
+    $4 == "empty" { rounds[$2 " " $1]++; none[$2 " " $1] += $5 }
+    END {
+        for (key in none) {
+            if (!none[key]) continue
+            split(key, part, " ")
+            printf "%s: the %s load completed no request in %d of %d rounds, which have no latency\n", (part[1] == "base" ? "main" : "this change"), part[2], none[key], rounds[key]
+        }
+    }' | sort)
+
 problems=$({
-    printf '%s\n' "${SETUP_PROBLEMS:-}"
+    printf '%s\n' "${SETUP_PROBLEMS:-}" "$unanswered"
     sed 's/^base:/main:/; s/^candidate:/this change:/' "$out/problems" 2>/dev/null || :
     sed 's/^/main: could not build or set up /' "$out/base/problems" 2>/dev/null || :
     sed 's/^/this change: could not build or set up /' "$out/candidate/problems" 2>/dev/null || :
