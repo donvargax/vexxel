@@ -4,9 +4,12 @@ namespace notes1
 
 /// Every method the public door forwards, at the root and at any path under it.
 priv fn every_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    let id: u32 = 0u32
     for method in [http.Method.Get, http.Method.Head, http.Method.Post, http.Method.Put, http.Method.Delete, http.Method.Patch, http.Method.Options, http.Method.Trace, http.Method.Query] {
-        b.add(method, "/", 0u32)?
-        b.add(method, "/*path", 0u32)?
+        // No two routes may share an id, though no handler here reads one.
+        b.add(method, "/", id)?
+        b.add(method, "/*path", id + 1u32)?
+        id += 2u32
     }
 }
 
