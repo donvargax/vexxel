@@ -1,5 +1,26 @@
 # Upgrading
 
+## A server with a live store: from Blood 0.0.29 to 0.0.30
+
+**A server on Blood 0.0.30 opens a live store written on Blood 0.0.29.** Nothing has to be exported
+or imported: back up the data volume, then start the new image on it. It builds native apps again as
+it starts.
+
+This was tried with three stores written by Vexxel 0.9.0, each holding sample apps and a change
+published only to the store: native child apps, Wasm apps, and native child apps whose
+`workspace.blood` says `toolchain: "0.0.29"`. A server on 0.0.30, built from source into the image,
+opened a copy of each. It served the published change, took another publish and rolled it back.
+
+It was not tried with stores written by Vexxel 0.7.0 or 0.8.0, with app databases or key-value data,
+assets, hostnames of your own or a large store, or with native apps inside the server. Going back to
+the old image after the new one has run on the data was not tried either.
+
+A `blood` on 0.0.30 that you run yourself refuses a checkout pinned to 0.0.29, which the server did
+not. Raise the pin, or, for a checkout you trust, put `BLOOD_TOOLCHAIN=0.0.29` before the command.
+
+From Blood 0.0.28, first follow the next section with Vexxel 0.9.0 as the new image. Going from
+0.0.28 straight to 0.0.30 was not tried.
+
 ## A server with a live store: from Blood 0.0.28 to 0.0.29
 
 > [!WARNING]
