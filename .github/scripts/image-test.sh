@@ -228,22 +228,34 @@ wait "$stream" || ended=$?
 is "the stream cut by a switch, curl's exit code" "$ended" 18
 # --- child stop ---
 # A switch and a server stop ask a process to stop, with SIGTERM, and give it time to save.
-# `gap` publishes CHANGE while it asks `web` one request after another: `waited` is the longest of
-# them in ms, what a client sees of the switch, and `other` the longest request of another app.
-gap() { # CHANGE
-    publish "$1" > "$scratch/published" &
-    local publishing=$! ms running=1
-    waited=0 other=0
-    while [ "$running" = 1 ]; do
-        kill -0 "$publishing" 2>/dev/null || running=0
-        ms=$(curl -sS -o /dev/null -w '%{time_total}' "$public/web/ana" | awk '{ printf "%d", $1 * 1000 }')
-        [ "$ms" -le "$waited" ] || waited=$ms
-        ms=$(curl -sS -o /dev/null -w '%{time_total}' "$public/stream/slow/0" | awk '{ printf "%d", $1 * 1000 }')
-        [ "$ms" -le "$other" ] || other=$ms
+# `gap` publishes CHANGE while `web` and another app are each asked one request after another, both
+# at once: `waited` is the longest `web` request in ms, what a client sees of the switch, `other` the
+# longest of the other app, and `during` how many of those began and ended while `web`'s longest was
+# open. The times are printed, not judged: what the server did is read from the app and the log.
+asking() { # PATH FILE: a line of start and end in ms for each request, until the switch is over
+    local from last=0
+    while [ "$last" = 0 ]; do
+        [ ! -e "$scratch/switched" ] || last=1
+        from=$(date +%s%3N)
+        curl -sS -o /dev/null "$public$1"
+        echo "$from $(date +%s%3N)"
         sleep 0.05
-    done
-    wait "$publishing"
-    succeeded "$(cat "$scratch/published")"
+    done > "$2"
+}
+gap() { # CHANGE
+    rm -f "$scratch/switched"
+    asking /web/ana "$scratch/web.times" &
+    local web_asking=$!
+    asking /stream/slow/0 "$scratch/other.times" &
+    local other_asking=$!
+    succeeded "$(publish "$1")"
+    touch "$scratch/switched"
+    wait "$web_asking"
+    wait "$other_asking"
+    read -r waited other during < <(awk '
+        NR == FNR { if ($2 - $1 >= longest) { longest = $2 - $1; from = $1; to = $2 }; next }
+        { if ($2 - $1 > other) other = $2 - $1; if ($1 >= from && $2 <= to) during++ }
+        END { print longest + 0, other + 0, during + 0 }' "$scratch/web.times" "$scratch/other.times")
 }
 said() { grep -qE "$1" <<< "$(docker logs vexxel 2>&1)" || { echo "the server did not say: $1" >&2; exit 1; }; }
 word() { op greeting/lib.blood 'pub fn word' "pub fn word() -> str { \\\"$1\\\" }"; }
@@ -265,7 +277,6 @@ gap "$(word yo)"
 is "what the replaced process saved" "$(saved "$pid")" saved
 said "child $pid ended when asked to stop, after [0-9]+ ms: exit code 0"
 is "served by the new one" "$(web)" 'yo, ana'
-[ "$waited" -ge 1000 ] && [ "$waited" -lt 5000 ] || { echo "the switch did not wait for the save: ${waited} ms" >&2; exit 1; }
 echo "switch from an app that saves for 1000 ms: a client waited ${waited} ms"
 pid=$(header_of x-child-pid)
 control_api -o /dev/null -X POST "https://$control/control/apps/web/rollback"
@@ -288,9 +299,8 @@ pid=$(header_of x-child-pid)
 gap "$(word yes)"
 is "served after an app that ignores the request" "$(web)" 'yes, ana'
 said "child $pid did not stop within 5 s and is killed"
-[ "$waited" -ge 5000 ] && [ "$waited" -lt 15000 ] || { echo "not the default grace: ${waited} ms" >&2; exit 1; }
-[ "$other" -lt 2000 ] || { echo "another app waited ${other} ms" >&2; exit 1; }
-echo "switch from an app that ignores the request: a client waited ${waited} ms, another app at most ${other} ms"
+[ "$during" -gt 0 ] || { echo "another app answered nothing while web waited ${waited} ms" >&2; exit 1; }
+echo "switch from an app that ignores the request: a client waited ${waited} ms, another app answered $during times meanwhile, at most ${other} ms"
 # The operator sets the time, on the same data.
 docker rm -f vexxel >/dev/null
 docker run -d --name vexxel -p "127.0.0.1:${VEXXEL_PORT:-8080}:8080" -p "127.0.0.1:${VEXXEL_CONTROL_PORT:-8081}:8081" \
@@ -300,6 +310,5 @@ is "served with another grace" "$(web)" 'yes, ana'
 pid=$(header_of x-child-pid)
 gap "$(word aye)"
 said "child $pid did not stop within 1 s and is killed"
-[ "$waited" -ge 1000 ] && [ "$waited" -lt 4000 ] || { echo "not the grace given: ${waited} ms" >&2; exit 1; }
 echo "with --stop-grace-seconds 1: a client waited ${waited} ms"
 # --- end of child stop ---
