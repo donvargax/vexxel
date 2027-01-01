@@ -1,0 +1,90 @@
+/// The Wasm counterpart of the scenarios' app to check (`checks_steps_tests.blood`). It has no
+/// clock, so it is ready from the third time `/ready` is asked; it has no start to count, so
+/// `/starts` is unavailable. What a Wasm app cannot do answers 501 and says so.
+namespace checked
+
+pub extern service Http {
+    fn read(mut data: [u8]) -> u32 = "request_read"
+    fn respond(data: [u8]) -> u32 = "respond"
+    fn status(code: u32) -> u32 = "response_status"
+}
+
+pub extern service Kv {
+    fn get(key: [u8], mut into: [u8]) -> u32 = "kv_get"
+    fn put(key: [u8], value: [u8]) -> u32 = "kv_put"
+}
+
+pub fn main() -> u8 { provide { Http, Kv } { handle() } }
+
+/// The byte kept under `key`, 0 when none is.
+priv fn kept(key: [u8]) -> u8 needs { Kv } {
+    let count: [u8; 1] = [0; 1]
+    if Kv.get(key, mut count) != 1 { return 0 }
+    count[0]
+}
+
+/// One more under `key`, up to nine, so that it is one digit.
+priv fn one_more(key: [u8]) -> u8 needs { Kv } {
+    let had: u8 = kept(key)
+    let count: [u8; 1] = [if had < 9 { had + 1 } else { 9 }]
+    let _ = Kv.put(key, count[..])
+    count[0]
+}
+
+priv fn say(code: u32, text: str) needs { Http } {
+    let _ = Http.status(code)
+    let _ = Http.respond(std.bytes.of_str(text).view_of())
+}
+
+/// Runs out of stack.
+priv fn deep(n: u64, seed: [u8]) -> u64 {
+    let pad: [u8; 512] = [0u8; 512]
+    pad[n % 512] = seed[n % seed.len()]
+    let below: u64 = deep(n + 1, pad[0..512])
+    below + pad[(n + 1) % 512].to_u64()
+}
+
+priv fn handle() -> u8 needs { Http, Kv } {
+    let path: [u8; 16] = [0; 16]
+    let n: u64 = Http.read(mut path).to_u64()
+    let asked: str = std.text.from_utf8_lossy(path[..n])
+    if asked == "alive" {
+        if kept(b"jammed") == 0 { say(200, "alive") } else { say(500, "jammed") }
+        return 0
+    }
+    if asked == "ready" {
+        if one_more(b"looks") < 3 { say(503, "warming up") } else { say(200, "ready") }
+        return 0
+    }
+    if kept(b"looks") < 3 && asked != "pulse" && asked != "breath" { let _ = one_more(b"early") }
+    if asked == "jam" {
+        let _ = one_more(b"jammed")
+        say(200, "jammed")
+    } else if asked == "starts" {
+        say(200, "unavailable: no count of starts in Wasm")
+    } else if asked == "early" {
+        say(200, "${kept(b"early")} early")
+    } else if asked == "crash" {
+        let seed: [u8; 4] = [1u8; 4]
+        say(200, "${deep(0, seed[0..4])}")
+    } else if asked == "hang" {
+        let _ = one_more(b"hung")
+        say(200, "hung")
+    } else if asked == "pulse" {
+        if kept(b"hung") != 0 {
+            // Never ends: the instruction limit stops it.
+            let i: u64 = 0
+            while i != 1 { i = (i + 2) & 65535 }
+        }
+        let _ = one_more(b"pulses")
+        say(200, "alive")
+    } else if asked == "breath" {
+        let _ = one_more(b"breaths")
+        say(200, "alive")
+    } else if asked == "seen" {
+        say(200, if kept(b"breaths") >= 5 && kept(b"pulses") >= 5 { "both ended often" } else { "not yet" })
+    } else {
+        say(501, "a Wasm app cannot wait, sleep or hold a lock")
+    }
+    0
+}

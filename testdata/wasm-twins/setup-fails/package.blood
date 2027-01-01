@@ -1,0 +1,6 @@
+Package {
+    name: "setupfails"
+    entry: "setupfails.main"
+    caps: []
+    ffi: Ffi { symbols: [], common: Link { ld_flags: ["--allow-undefined"] } }
+}

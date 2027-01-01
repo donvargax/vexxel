@@ -1,0 +1,6 @@
+Package {
+    name: "says"
+    entry: "says.main"
+    caps: []
+    ffi: Ffi { symbols: ["request_read", "request_method", "request_body", "respond"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

@@ -1,0 +1,5 @@
+/// The Wasm counterpart of the native app whose setup needs a missing file: it ends with an error
+/// before it answers.
+namespace setupfails
+
+pub fn main() -> u8 { 1 }
