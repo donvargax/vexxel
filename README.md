@@ -1405,8 +1405,8 @@ bash .github/scripts/perf.sh
 
 The last lines name `report.md`, a Markdown report you can share as it is; it says the machine and
 that it was run by hand, not in CI. Beside it are every round's wrk output and the logs. The run
-builds two compilers' toolchains and then loads for about a quarter of an hour. To compare with
-another checkout, as CI does:
+builds two compilers' toolchains and then loads: the default rounds come to about 10 minutes of
+loading for one checkout and twice that for two. To compare with another checkout, as CI does:
 
 ```sh
 git worktree add --detach ../vexxel-main origin/main
