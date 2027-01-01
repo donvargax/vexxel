@@ -32,7 +32,7 @@ mkdir "$work/src"
 tar -c --exclude=./.git --exclude=./.blood . | tar -x -C "$work/src"
 cd "$work/src"
 sed -i 's/ @only-in-process//' pkg/vexxeld/features/*.feature
-cp .github/modes/fixtures_tests.blood pkg/vexxeld/
+cp .github/modes/fixtures_tests.blood .github/modes/unseen_tests.blood pkg/vexxeld/
 step packages blood pkg fetch
 step generate blood run vexxeldgen.main
 # A step that cannot observe something in a mode records it and goes on (steps_tests.blood). Each
