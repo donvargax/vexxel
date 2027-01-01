@@ -30,8 +30,10 @@ its apps again at start. Raise the number in `program_name` (`pkg/apps/procs.blo
 server expects of a built program changed.
 
 The compiler for apps run inside the server (`--native`) is another, which the image does not have:
-the fork's published image, named in `native/suspend.pin` by its commit and digest, and a fork of the
-version `workspace.blood` pins. CI builds that commit from source. To move it, change both there, then
+the fork's published image, named in `native/suspend.pin` by its commit and digest. It is a fork of
+Blood 0.0.28, which may be older than the version `workspace.blood` pins. CI builds that commit from
+source with the stock Blood it forks. To move it, change both there and `base` in
+`.github/scripts/native-compiler.sh`, then
 carry the patches in `native/packages/` over to the fork's `std` and `pkg` at that commit;
 `native/build.sh` stops when one does not fit. `sqlite-paths.patch` keeps a database that an app
 opens by a relative name in the app's folder; scenario `ID-NATIVE-21` fails without it. A patch that
