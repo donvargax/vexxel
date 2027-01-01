@@ -167,11 +167,17 @@ pub fn is_checked(app: str, kind: str, path: str, interval: u64) needs { Driver 
 pub fn check_has(kind: str, app: str, field: str, value: u64) needs { Driver } { Driver.check(app, kind, field, "$value") }
 
 /// @step a native app to check is deployed to {string}
-pub fn native_checked(app: str) needs { Driver } fails { bdd.Failed } { deploys(app, native_module(NATIVE_PACKAGE, NATIVE_CHECKED))? }
+pub fn native_checked(app: str) needs { Driver } fails { bdd.Failed } { deploys(app, if Driver.mode()? == "wasm" { Driver.guest("checked")? } else { native_module(NATIVE_PACKAGE, NATIVE_CHECKED) })? }
 
 /// @step a native app to check with one worker is deployed to {string}
 pub fn native_one_worker(app: str) needs { Driver } fails { bdd.Failed } {
-    deploys(app, native_module(NATIVE_PACKAGE, NATIVE_CHECKED.replace("workers: 2, offload: http.OffloadOptions { max_in_flight: 2u64 }", "workers: 1, offload: http.OffloadOptions { max_in_flight: 1u64 }")))?
+    // A Wasm app has no workers to number: its counterpart is the same one.
+    let source: Vec<u8> = if Driver.mode()? == "wasm" {
+        Driver.guest("checked")?
+    } else {
+        native_module(NATIVE_PACKAGE, NATIVE_CHECKED.replace("workers: 2, offload: http.OffloadOptions { max_in_flight: 2u64 }", "workers: 1, offload: http.OffloadOptions { max_in_flight: 1u64 }"))
+    }
+    deploys(app, source)?
 }
 
 /// @step {string} answers {int} with {string} for {int} ms

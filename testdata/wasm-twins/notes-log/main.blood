@@ -1,0 +1,68 @@
+/// The Wasm counterpart of the scenarios' native app that keeps notes in a database: `add/WORD`,
+/// `all` and `checkpoint`.
+namespace noteslog
+
+pub extern service Http {
+    fn read(mut data: [u8]) -> u32 = "request_read"
+    fn respond(data: [u8]) -> u32 = "respond"
+    fn status(code: u32) -> u32 = "response_status"
+}
+
+pub extern service Db {
+    fn query(ask: [u8], mut into: [u8]) -> u32 = "db_query"
+    fn exec(ask: [u8], mut into: [u8]) -> u32 = "db_exec"
+}
+
+const SCHEMA: str = "{\"tables\":[{\"name\":\"notes\",\"columns\":[{\"name\":\"word\",\"decl\":\"TEXT NOT NULL DEFAULT ''\"}]}]}"
+
+@derive(std.Json)
+struct Ask { sql: str, args: Vec<str> }
+
+@derive(std.Json)
+struct Answer { error: str, changes: i64, rows: Vec<Vec<str>> }
+
+pub fn main() -> u8 { provide { Http, Db } { handle() } }
+
+priv fn say(code: u32, text: str) needs { Http } {
+    let _ = Http.status(code)
+    let _ = Http.respond(std.bytes.of_str(text).view_of())
+}
+
+/// Runs one statement and answers `done`, or for a query its first cell.
+priv fn run(query: bool, sql: str, args: Vec<str>, done: str) needs { Http, Db } {
+    let out: [u8; 4096] = [0; 4096]
+    let request: str = std.json.encode(Ask { sql: sql.clone(), args: args.clone() })
+    let n: u64 = if query { Db.query(std.bytes.of_str(request).view_of(), mut out) } else { Db.exec(std.bytes.of_str(request).view_of(), mut out) }.to_u64()
+    try {
+        if n > 4096 {
+            say(500, "database error: the answer is cut off")
+        } else {
+            let got: Answer = std.json.decode<Answer>(std.text.from_utf8_lossy(out[..n]))?
+            if !got.error.is_empty() {
+                say(500, "database error: ${got.error}")
+            } else if query {
+                say(200, got.rows[0][0].clone())
+            } else {
+                say(200, done)
+            }
+        }
+    } catch { std.json.Bad { .. } => say(500, "database error: no JSON") }
+}
+
+priv fn handle() -> u8 needs { Http, Db } {
+    let buf: [u8; 64] = [0; 64]
+    let n: u64 = Http.read(mut buf).to_u64()
+    let path: str = std.text.from_utf8_lossy(buf[..n])
+    if path == "__schema" {
+        say(200, SCHEMA)
+    } else if path.starts_with("add/") {
+        run(false, "INSERT INTO notes(word) VALUES(?)", [path[4..path.len()].clone()], "added")
+    } else if path == "all" {
+        run(true, "SELECT coalesce(group_concat(word), '') FROM notes", [], "")
+    } else if path == "checkpoint" {
+        run(false, "PRAGMA wal_checkpoint(TRUNCATE)", [], "emptied")
+    } else {
+        say(404, "no such route")
+    }
+    0
+}

@@ -26,7 +26,15 @@ step() {
         exit 3
     fi
 }
+# The scenarios that in this repository run only against fakes (@only-in-process) get a variant
+# against the built server here, in a copy, so that the comparison asks them too.
+mkdir "$work/src"
+tar -c --exclude=./.git --exclude=./.blood . | tar -x -C "$work/src"
+cd "$work/src"
+sed -i 's/ @only-in-process//' pkg/vexxeld/features/*.feature
+cp .github/modes/fixtures_tests.blood pkg/vexxeld/
 step packages blood pkg fetch
+step generate blood run vexxeldgen.main
 step server blood build vexxeld.main -o "$work/vexxeld"
 step guests bash .github/scripts/build-guests.sh "$work/guests"
 devour() { bash .github/scripts/fetch-devour.sh "$work/devour" >"$work/devour.path"; }
@@ -36,7 +44,7 @@ DEVOUR_BIN=$(cat "$work/devour.path")
 export DEVOUR_BIN
 unset NATIVE_DIR PROCS_DIR
 case $mode in
-wasm) ;;
+wasm) step wasm-twins bash .github/modes/build-wasm-twins.sh "$work/guests" ;;
 native)
     step native-compiler env COMPILER=/opt/blood-suspend sh native/build.sh "$work/native"
     export NATIVE_DIR=$work/native

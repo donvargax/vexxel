@@ -54,7 +54,7 @@ pub fn main() -> u8 {
         provide { std.Log.Null } { provide { log.Stderr(log.Stderr.Config {}), std.tasks.PoolTasks, tls.Disabled } {
             try {
                 provide { sql.sqlite.Open("notes.db", .{}) } {
-                    sql.Db.exec_script("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL DEFAULT '')")?
+                    sql.Db.exec_script("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL)")?
                     if !has("owner")? { sql.Db.exec_script("ALTER TABLE notes ADD COLUMN owner TEXT NOT NULL")? }
                     provide { Web } {
                         http.serve(3000)?
