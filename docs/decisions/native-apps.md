@@ -34,6 +34,45 @@ A process is not isolation: each runs as the server's user and can reach the sha
 app's data, and there is no [CPU or memory limit](../designs/app-limits.md). A native app has no
 hostname, checks or per-app limits, and the plain door closes each connection.
 
+## Threat model
+
+**The two guards below are approved but not built. Vexxel 0.6.0 has neither:** a native app runs
+with the server user's access, and no rule limits what its process can do. The model was approved on
+31 December 2026. The approval covers the model, not the start of work on either guard.
+
+**Protected:** the other apps' data, the shared key, the [hostnames authority's
+key](app-hostnames.md#threat-model), the server's files, and what the server's machine can reach that
+the app did not declare: other hosts, the server's own ports and a cloud metadata address.
+
+**Attacker:** an outsider who finds a flaw in an app its owner deployed, such as a request that
+steers a path, a URL or a shell command, or a memory bug in a C library the app calls. The owner,
+the operator, their machine, the code they deploy and whoever holds the shared key are trusted.
+
+**Way in and gain:** a request to the app's public door. Without the guards the attacker gains
+everything the server's user has: the key, every app's data, any host and any program.
+
+**Guards, neither built:**
+
+1. A kernel filter for each app's process, using seccomp and Landlock, written by
+   [the fork's compiler](compiler.md) from what the app declares. Even when the attacker runs code
+   inside the app, it would stop connections from an app that declared no network, the start of a
+   program by an app that declared none, and file access outside what the app declared.
+2. Reach rules in the app's own copy of the library: its folder, the hosts it declared and no
+   programs. They would stop a steered path or URL from reaching another app's data, the key, the
+   server's files, undeclared hosts, the server's own ports and the metadata address. They would not
+   hold once the attacker runs code.
+
+**Accepted for now,** also once both guards are built:
+
+- Exhaustion of CPU and memory: there are no limits.
+- An app that declared too much, and anything a declared right allows: an app with network access
+  can send its data anywhere.
+- The app's own memory and secrets.
+- Kernel bugs.
+- Native apps [inside the server's process](../../README.md#apps-inside-the-servers-process) and
+  Wasm apps, which stay as they are.
+- One shared key.
+
 ## Held by
 
 The fake tests of `pkg/apps` (`procs_tests.blood`) and the image's
