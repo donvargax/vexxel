@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Writes perf-measure.sh's results as Markdown: for each load, main beside the change, the median
-# of the rounds with the lowest and highest. It judges nothing.
+# Writes perf-measure.sh's results as Markdown: for each load, main beside the change, and for a
+# native app that is a process of its own, through the server beside direct. Each figure is the
+# median of the rounds with the lowest and highest. It judges nothing.
 #
 # usage: perf-report.sh OUT
-#   BASE_SHA, HEAD_SHA    the two revisions, named in the report
+#   BASE_SHA, HEAD_SHA    the two revisions, named in the report; no BASE_SHA when there is no main
+#   PERF_WHERE, PERF_CPUS where it ran and what it was pinned to
 set -euo pipefail
 out=$(cd "${1:?usage: perf-report.sh OUT}" && pwd)
 results=$out/results
@@ -22,6 +24,13 @@ values() {
                 if (t ~ /m$/) return t * 60000
                 return t * 1000
             }
+            function used(prefix, ticks, peak) {
+                if (!(ticks in meta)) return
+                cpu = meta[ticks] / meta["hz"]
+                print id, prefix "memory", meta[peak] / 1024
+                print id, prefix "cpu", 100 * cpu / seconds
+                if (done_ > 0) print id, prefix "cpu_request", 1000000 * cpu / done_
+            }
             FNR == NR { split($0, kv, "="); meta[kv[1]] = kv[2]; next }
             $1 == "50%" { print id, "p50", ms($2) }
             $1 == "99%" { print id, "p99", ms($2) }
@@ -32,34 +41,34 @@ values() {
             /Latency Distribution/ { seen = 1 }
             END {
                 if (!seen) exit
-                cpu = meta["ticks"] / meta["hz"]
                 print id, "rps", rps
                 print id, "errors", errors + 0
-                print id, "memory", meta["peak_kib"] / 1024
-                print id, "cpu", 100 * cpu / seconds
-                if (done_ > 0) print id, "cpu_request", 1000000 * cpu / done_
+                used("", "ticks", "peak_kib")
+                used("app_", "app_ticks", "app_peak_kib")
                 if ("probe_s" in meta) print id, "probe", 1000 * meta["probe_s"]
             }
         ' seconds="$SECONDS_LOAD" "$run/meta" "$run/wrk.log"
     done
 }
 
-echo '## Performance: main and this change'
+echo '## Performance'
 echo
-echo "main: \`${BASE_SHA:-unknown}\`. This change: \`${HEAD_SHA:-unknown}\`."
+[ -z "${BASE_SHA:-}" ] || echo "main: \`$BASE_SHA\`."
+echo "This change: \`${HEAD_SHA:-unknown}\`."
 echo
 cpu_model=$(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -n 1)
-echo "Runner: ${cpu_model:-unknown CPU}, $(nproc) logical CPUs, $(awk '/^MemTotal:/{printf "%.1f", $2 / 1048576}' /proc/meminfo) GiB."
+echo "Run ${PERF_WHERE:-by hand, not in CI}, $(date -u +%Y-%m-%d). ${cpu_model:-unknown CPU}, $(nproc --all) logical CPUs, $(awk '/^MemTotal:/{printf "%.1f", $2 / 1048576}' /proc/meminfo) GiB.${PERF_CPUS:+ Pinned to CPUs $PERF_CPUS.}"
 echo
 echo 'Nothing here fails a build or blocks a merge. Each cell is the median of the rounds (lowest to'
-echo 'highest). Shared runners are noisy: a change inside the spread of the rounds says nothing.'
+echo 'highest). A shared machine is noisy: a difference inside the spread of the rounds says nothing.'
+echo 'The load runs on the same machine as what it loads, and every request has its own connection.'
 echo
 if [ -s "$results/settings" ]; then
     # shellcheck disable=SC1091
     . "$results/settings"
     export SECONDS_LOAD
-    echo "$ROUNDS rounds of $SECONDS_LOAD s after $SECONDS_WARM s of warm-up, a fresh server each time."
-    values | awk -v clients="$CLIENTS" -v waiting="$WAITING_CLIENTS" '
+    echo "$ROUNDS rounds of $SECONDS_LOAD s after $SECONDS_WARM s of warm-up, a fresh process each time."
+    values | awk -v clients="$CLIENTS" -v busy="$BUSY_CLIENTS" -v waiting="$WAITING_CLIENTS" -v has_base="${BASE_SHA:+1}" '
         { key = $1 SUBSEP $2 SUBSEP $4; n[key]++; v[key, n[key]] = $5 + 0; have[$1] = 1 }
         function sorted(key,    i, j, t) {
             for (i = 2; i <= n[key]; i++)
@@ -71,56 +80,98 @@ if [ -s "$results/settings" ]; then
         }
         function num(x) { if (x == 0) return "0"; return sprintf(x >= 1000 ? "%.0f" : x >= 10 ? "%.1f" : "%.3f", x) }
         function cell(key) {
-            if (!n[key]) return "not measured"
+            if (!n[key]) return "—"
             sorted(key)
             return num(median(key)) " (" num(v[key, 1]) " to " num(v[key, n[key]]) ")"
         }
-        function row(s, metric, label,    b, c, change) {
-            b = s SUBSEP "base" SUBSEP metric
-            c = s SUBSEP "candidate" SUBSEP metric
-            if (!n[b] && !n[c]) return
-            left = cell(b); right = cell(c)
-            change = "n/a"
-            if (n[b] && n[c] && median(b) != 0) change = sprintf("%+.1f%%", 100 * (median(c) - median(b)) / median(b))
-            print "| " label " | " left " | " right " | " change " |"
+        # How much more `to` is than `from`.
+        function diff(from, to) {
+            if (!n[from] || !n[to] || median(from) == 0) return "n/a"
+            return sprintf("%+.1f%%", 100 * (median(to) - median(from)) / median(from))
         }
-        function table(s, title) {
+        function column(title, scenario, side) { cols++; head[cols] = title; cs[cols] = scenario; cd[cols] = side }
+        function compare(title, from_s, from_d, to_s, to_d) {
+            diffs++; dhead[diffs] = title; fs[diffs] = from_s; fd[diffs] = from_d; ts[diffs] = to_s; td[diffs] = to_d
+        }
+        function row(metric, label,    i, line, any) {
+            line = "| " label " |"
+            for (i = 1; i <= cols; i++) {
+                if (n[cs[i] SUBSEP cd[i] SUBSEP metric]) any = 1
+                line = line " " cell(cs[i] SUBSEP cd[i] SUBSEP metric) " |"
+            }
+            for (i = 1; i <= diffs; i++)
+                line = line " " diff(fs[i] SUBSEP fd[i] SUBSEP metric, ts[i] SUBSEP td[i] SUBSEP metric) " |"
+            if (any) print line
+        }
+        function table(title,    i, line, rule, measured) {
             print ""
             print "### " title
             print ""
-            if (!have[s]) { print "Not measured: see below."; return }
-            print "| | main | this change | change |"
-            print "| --- | ---: | ---: | ---: |"
-            row(s, "rps", "Requests/s (higher is better)")
-            row(s, "p50", "Latency p50, ms")
-            row(s, "p99", "Latency p99, ms")
-            row(s, "memory", "Server peak memory, MiB")
-            row(s, "cpu", "Server CPU, % of one CPU")
-            row(s, "cpu_request", "Server CPU per request, µs")
-            row(s, "probe", "A quick request meanwhile, ms (one a round)")
-            row(s, "errors", "Failed replies and socket errors, per round")
-            if (s == "waiting") {
-                print ""
-                print "The 3 s wait caps requests/s at a third of the clients: read latency over 3,000 ms, memory and CPU."
+            for (i = 1; i <= cols; i++) if (have[cs[i]]) measured = 1
+            if (!measured) { print "Not measured."; cols = diffs = 0; return }
+            line = "| |"; rule = "| --- |"
+            for (i = 1; i <= cols; i++) { line = line " " head[i] " |"; rule = rule " ---: |" }
+            for (i = 1; i <= diffs; i++) { line = line " " dhead[i] " |"; rule = rule " ---: |" }
+            print line
+            print rule
+            row("rps", "Requests/s (higher is better)")
+            row("p50", "Latency p50, ms")
+            row("p99", "Latency p99, ms")
+            row("memory", "Vexxel server peak memory, MiB")
+            row("cpu", "Vexxel server CPU, % of one CPU")
+            row("cpu_request", "Vexxel server CPU per request, µs")
+            row("app_memory", "App process peak memory, MiB")
+            row("app_cpu", "App process CPU, % of one CPU")
+            row("app_cpu_request", "App process CPU per request, µs")
+            row("probe", "A quick request meanwhile, ms (one a round)")
+            row("errors", "Failed replies and socket errors, per round")
+            cols = diffs = 0
+        }
+        function inside(scenario, title) {
+            if (has_base) column("main", scenario, "base")
+            column("this change", scenario, "candidate")
+            if (has_base) compare("change", scenario, "base", scenario, "candidate")
+            table(title)
+        }
+        function child(kind, title) {
+            if (has_base) {
+                column("main, through Vexxel", "relay-" kind, "base")
+                column("main, direct", "direct-" kind, "base")
             }
+            column("this change, through Vexxel", "relay-" kind, "candidate")
+            column("this change, direct", "direct-" kind, "candidate")
+            compare("through Vexxel vs direct", "direct-" kind, "candidate", "relay-" kind, "candidate")
+            if (has_base) compare("through Vexxel, change vs main", "relay-" kind, "base", "relay-" kind, "candidate")
+            table(title)
         }
         END {
-            table("native", "Native app: one row read from SQLite, " clients " clients")
-            table("wasm", "Wasm app: a small page, " clients " clients")
-            table("waiting", "Waiting route: a 3 s wait each, " waiting " clients")
+            child("native", "Native app as a child process: one row read from SQLite, " clients " clients")
+            child("busy", "Native app as a child process: one row read from SQLite, " busy " clients")
+            child("waiting", "Native app as a child process: a 3 s wait each, " waiting " clients")
+            inside("native", "Native app inside the server: one row read from SQLite, " clients " clients")
+            inside("waiting", "Native app inside the server: a 3 s wait each, " waiting " clients")
+            inside("wasm", "Wasm app: a small page, " clients " clients")
+            print ""
+            print "Direct is the program the server built, run by itself and asked on its own port. The server"
+            print "CPU of a child-process load is what Vexxel adds; the app process has its own row."
+            print "A 3 s wait caps requests/s at a third of the clients: read latency over 3,000 ms, memory and CPU."
         }
     '
 else
     echo 'No load was run.'
 fi
 
-problems=$(cat "$out/problems" "$out"/base/problems 2>/dev/null | sed "s/^base:/main:/; s/^candidate:/this change:/; s/^\(server\|command\|packages\|wasm-app\|native-compiler\)$/main: could not build or set up \1/" || :)
-problems_new=$(sed 's/^/this change: could not build or set up /' "$out/candidate/problems" 2>/dev/null || :)
-if [ -n "$problems$problems_new${SETUP_PROBLEMS:-}" ]; then
+problems=$({
+    printf '%s\n' "${SETUP_PROBLEMS:-}"
+    sed 's/^base:/main:/; s/^candidate:/this change:/' "$out/problems" 2>/dev/null || :
+    sed 's/^/main: could not build or set up /' "$out/base/problems" 2>/dev/null || :
+    sed 's/^/this change: could not build or set up /' "$out/candidate/problems" 2>/dev/null || :
+} | sed '/^$/d; s/^/- /')
+if [ -n "$problems" ]; then
     echo
     echo '### What was not measured'
     echo
-    printf '%s\n%s\n%s\n' "${SETUP_PROBLEMS:-}" "$problems" "$problems_new" | sed '/^$/d; s/^/- /'
+    echo "$problems"
     echo
-    echo "The job's log has the output of each failure."
+    echo "The run's output and logs have each failure."
 fi
