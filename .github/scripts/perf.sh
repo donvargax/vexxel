@@ -82,10 +82,12 @@ inside() {
     "$engine" run --rm -i --name "$run" -v "$run:/work" "$image" "$@"
 }
 
-# CHECKOUT NAME IMAGE: its files, uncommitted ones too, to /work/src/NAME.
+# CHECKOUT NAME IMAGE: its files, uncommitted ones too, to /work/src/NAME. tar is kept from
+# changing modes, as in perf.Dockerfile.
 copy() {
     (cd "$1" && git ls-files -z --cached --others --exclude-standard | tar --null --ignore-failed-read -T - -cf -) |
-        inside "$3" sh -c "mkdir -p /work/src/$2 && tar -xf - -C /work/src/$2"
+        inside "$3" sh -c "umask 000 && mkdir -p /work/src/$2 &&
+            tar --no-same-owner --no-same-permissions -xf - -C /work/src/$2 && chmod -R go-w /work/src"
 }
 
 # CHECKOUT: its commit, and whether its files differ from it.

@@ -1414,6 +1414,17 @@ git worktree add --detach ../vexxel-main origin/main
 bash .github/scripts/perf.sh --base ../vexxel-main
 ```
 
+Where Podman has no systemd user session to use, as under WSL or a bare SSH login, it warns that it
+falls back to `cgroupfs`. To ask for `cgroupfs` for one run, without changing your settings:
+
+```sh
+conf=$(mktemp)
+printf '[engine]\ncgroup_manager="cgroupfs"\n' >"$conf"
+CONTAINERS_CONF=$conf PERF_ENGINE=podman bash .github/scripts/perf.sh
+```
+
+While `CONTAINERS_CONF` is set, Podman reads that file in place of your `containers.conf`.
+
 `--out DIR` chooses where the results go. `PERF_CPUS=8-11` pins the run to those CPUs,
 `PERF_ENGINE=podman` picks Podman when both are there, and `ROUNDS`, `SECONDS_LOAD` and the other
 settings at the top of [perf-measure.sh](.github/scripts/perf-measure.sh) change the loads. The tool
