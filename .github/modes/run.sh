@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Runs every scenario of pkg/vexxeld against the built server in one mode, inside the image of
+# image.sh. The scenarios, their steps and what they expect are the same in every mode; only the
+# server's flag and each app's packaging differ (steps_tests.blood).
+#
+# usage: run.sh wasm|native|child OUT
+#   OUT/test.log          what `blood test` said
+#   OUT/infrastructure    why nothing could be compared, when the setup failed
+# Exit 0 when the scenarios ran, whatever they found; 3 when they could not run.
+set -euo pipefail
+mode=${1:?usage: run.sh wasm|native|child OUT}
+mkdir -p "${2:?usage: run.sh wasm|native|child OUT}"
+out=$(cd "$2" && pwd)
+cd "$(dirname "$0")/../.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+rm -f "$out/infrastructure" "$out/test.log"
+step() {
+    local name=$1
+    shift
+    echo "== $name"
+    if ! "$@" >"$out/$name.log" 2>&1; then
+        tail -n 60 "$out/$name.log"
+        echo "$name failed" >"$out/infrastructure"
+        echo "INFRASTRUCTURE FAILURE ($mode): $name" >&2
+        exit 3
+    fi
+}
+step packages blood pkg fetch
+step server blood build vexxeld.main -o "$work/vexxeld"
+step guests bash .github/scripts/build-guests.sh "$work/guests"
+devour() { bash .github/scripts/fetch-devour.sh "$work/devour" >"$work/devour.path"; }
+step devour devour
+export VEXXELD_BIN=$work/vexxeld GUESTS_DIR=$work/guests TWINS_DIR=$PWD/testdata/twins VEXXEL_MODE=$mode
+DEVOUR_BIN=$(cat "$work/devour.path")
+export DEVOUR_BIN
+unset NATIVE_DIR PROCS_DIR
+case $mode in
+wasm) ;;
+native)
+    step native-compiler env COMPILER=/opt/blood-suspend sh native/build.sh "$work/native"
+    export NATIVE_DIR=$work/native
+    ;;
+child)
+    step child-toolchain env COMPILER=/opt/blood-live sh native/procs.sh "$work/procs"
+    export PROCS_DIR=$work/procs
+    ;;
+*) echo "run.sh: no mode $mode" >&2; exit 2 ;;
+esac
+# The scenarios' code must compile before a failure can mean anything about a mode.
+step scenarios-compile blood test pkg/vexxeld --tag binary --list
+echo "== scenarios ($mode)"
+# No cached verdicts: the modes differ only in the environment. The timeout is full-tests.sh's for
+# native builds, the same in every mode.
+rc=0
+BLOOD_NO_VERDICT_CACHE=1 BLOOD_TEST_TIMEOUT_MS=${BLOOD_TEST_TIMEOUT_MS:-1800000} \
+    blood test pkg/vexxeld --tag binary 2>&1 | tee "$out/test.log" || rc=${PIPESTATUS[0]}
+echo "$rc" >"$out/exit"

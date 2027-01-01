@@ -118,9 +118,28 @@ pub fn guest_bytes(name: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails
     }
 }
 
+/// The mode the built program's scenarios run in: `VEXXEL_MODE` is `wasm`, as when it is unset,
+/// `native` (inside the server's process) or `child`. `.github/modes/run.sh` runs the same
+/// scenarios in all three; the mode decides only the server's flag and how each app is packed.
+priv fn mode() -> str needs { std.sys.Env } fails { bdd.Failed } {
+    let asked: str = std.sys.Env.var("VEXXEL_MODE") ?? "wasm"
+    if !["wasm", "native", "child"].contains(asked) { fail bdd.Failed { msg: "VEXXEL_MODE is wasm, native or child, not $asked" } }
+    asked
+}
+
+/// The native twin of the guest `name`, in `TWINS_DIR` (`testdata/twins`), packed as a deploy
+/// sends it.
+priv fn twin_module(name: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails { bdd.Failed } {
+    let dir: str = "${env_of("TWINS_DIR")?}/$name"
+    native_module(file_text("$dir/package.blood")?, file_text("$dir/main.blood")?)
+}
+
 pub fn all_guests() -> Map<str, Vec<u8>> needs { std.sys.Env, std.sys.Fs } fails { bdd.Failed } {
+    let native: bool = mode()? != "wasm"
     let out: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>()
-    for name in ["hello", "echo", "hog", "page", "warming", "notes1", "notes2", "notes3", "notesbad"] { out.insert(name.clone(), guest_bytes(name)?) }
+    for name in ["hello", "echo", "hog", "page", "warming", "notes1", "notes2", "notes3", "notesbad"] {
+        out.insert(name.clone(), if native { twin_module(name)? } else { guest_bytes(name)? })
+    }
     out
 }
 
@@ -1054,8 +1073,16 @@ pub layer Built(bin: str, devour: str, root: str, guests: Map<str, Vec<u8>>, run
     }
 }
 
-priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, root: str, limits: str) needs { std.sys.Fs, std.sys.Process } fails { bdd.Failed } {
+priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, root: str, limits: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { bdd.Failed } {
     let now: Running = running(run)
+    let flags: Vec<str> = []
+    if mode()? == "child" {
+        flags.push("--procs")
+        flags.push(env_of("PROCS_DIR")?)
+    } else if mode()? == "native" && !now.args.contains("--native") {
+        flags.push("--native")
+        flags.push(env_of("NATIVE_DIR")?)
+    }
     try {
         std.sys.write_text("$root/limits.json", limits)?
         // `env` keeps the setting to the server and what it starts, and becomes the server: one pid.
@@ -1063,6 +1090,7 @@ priv fn start_server(run: std.sync.Shared<std.sync.Mutex<Running>>, bin: str, ro
         if now.one_thread { for a in ["BLOOD_THREADS=1", bin.clone()] { cmd.args.push(a.clone()) } }
         for a in ["serve", "--data", now.data.clone(), "--public", "127.0.0.1:0", "--control", "127.0.0.1:0", "--https", "127.0.0.1:0", "--limits", "$root/limits.json"] { cmd.args.push(a.clone()) }
         for a in now.args { cmd.args.push(a.clone()) }
+        for a in flags { cmd.args.push(a.clone()) }
         let (pid, said) = spawn(cmd, true)?
         now.server = pid
         now.said = said.clone()

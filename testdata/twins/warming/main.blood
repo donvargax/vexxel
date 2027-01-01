@@ -1,0 +1,58 @@
+/// The native twin of `testdata/warming`: `ready` answers with an error the first two times,
+/// `alive` always does, `state?down` answers 503, and anything else answers "warm, N early".
+namespace warming
+
+/// Every method the public door forwards, at the root and at any path under it.
+priv fn every_route(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    for method in [http.Method.Get, http.Method.Head, http.Method.Post, http.Method.Put, http.Method.Delete, http.Method.Patch, http.Method.Options, http.Method.Trace, http.Method.Query] {
+        b.add(method, "/", 0u32)?
+        b.add(method, "/*path", 0u32)?
+    }
+}
+
+/// What follows the app's name, as a Wasm app's `request_read` gives it.
+priv fn asked(req: http.Request) -> str {
+    let path: str = std.text.from_utf8_lossy(req.path())
+    if path.starts_with("/") { path[1..path.len()].clone() } else { path }
+}
+
+/// The count kept under `key` in the app's folder, 0 when none is.
+priv fn kept(key: str) -> u64 needs { std.sys.Fs } {
+    try { std.sys.Fs.read(key)?.len() } catch { std.sys.IoError { .. } => 0u64 }
+}
+
+priv fn one_more(key: str) -> u64 needs { std.sys.Fs } {
+    let had: u64 = kept(key)
+    let count: u64 = if had < 9 { had + 1 } else { 9 }
+    try { std.sys.Fs.write(key, Vec.filled<u8>(count, 1u8))? } catch { std.sys.IoError { .. } => {} }
+    count
+}
+
+pub layer Web: http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { every_route(mut b)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let path: str = asked(req)
+        if path == "alive" { return http.Response.text(500u16, "") }
+        if path == "ready" { return http.Response.text(if one_more("looks") < 3 { 500u16 } else { 200u16 }, "") }
+        if path == "state" {
+            let down: bool = std.text.from_utf8_lossy(req.query()).starts_with("d")
+            return http.Response.text(if down { 503u16 } else { 200u16 }, "")
+        }
+        let early: u64 = if kept("looks") < 3 { one_more("early") } else { kept("early") }
+        http.Response.text(200u16, "warm, $early early")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { log.Stderr(log.Stderr.Config {}) } {
+            provide { Web } {
+                try {
+                    http.serve(3000)?
+                    0u8
+                } catch { _ => 1u8 }
+            }
+        }
+    }
+}
