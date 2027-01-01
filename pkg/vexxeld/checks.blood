@@ -1,6 +1,7 @@
 /// Runs the checks an operator gave an app (`pkg/apps/checks.blood`) and does what they ask for:
 /// keeps ordinary requests out of an app that is not ready, and restarts a native app that is
-/// stuck. A server whose limits file has no `checks` does none of this.
+/// stuck. A server whose limits file has no `checks` does none of this. A native app that is a
+/// process of its own is checked in `child_checks.blood`, by the same rules.
 ///
 /// How a busy app is told from a stuck one:
 /// - A check goes ahead of the app's queue, and past its slots and its budget.
@@ -268,6 +269,15 @@ priv fn was_busy(app: str, id: str, c: apps.Checks, kind: apps.Kind, now: u64) n
     })
 }
 
+/// Whether the app is being switched to a child process. The version still kept is no longer to
+/// be checked: that would forget what the checks of the new one found.
+priv fn becomes_child(app: str) -> bool needs { apps.Gate } {
+    match apps.Gate.switching() {
+        .Some(s) => s.app == app && !(s.phase is .Stopped),
+        .None => false,
+    }
+}
+
 /// Counts the checks that should have begun an interval ago and could not.
 priv fn count_waiting(site: Site) needs { apps.Gate, Watch, Stats, std.sys.Clock } {
     let .Some(all) = site.limits.checks else { return }
@@ -275,6 +285,8 @@ priv fn count_waiting(site: Site) needs { apps.Gate, Watch, Stats, std.sys.Clock
     for (app, c) in all.entries() {
         let id: str = apps.Gate.kept_id(app)
         if id.is_empty() { continue }
+        // A child is not kept waiting on a lane: `child_checks.blood` counts those.
+        if site.children && (apps.Gate.kept_native(app) ?? false) || becomes_child(app) { continue }
         // Kept from here on, so that how long it has been due is known.
         edit_watched(app, id, c, |mut _w: Watched| -> () {})
         for kind in apps.KINDS {
@@ -288,13 +300,19 @@ priv fn count_waiting(site: Site) needs { apps.Gate, Watch, Stats, std.sys.Clock
     }
 }
 
-/// Has the lanes look at the checks until `stop`: every shortest `look_ms` of the file.
-pub fn keep_looking(site: Site, stop: std.sync.WaitFlag) needs { apps.Gate, apps.NativeHost, Watch, Stats, std.sys.Clock } {
-    let .Some(all) = site.limits.checks else { return }
+/// The shortest `look_ms` of the file; the largest number when it has no check.
+priv fn shortest_look(all: Map<str, apps.Checks>) -> u64 {
     let every: u64 = std.u64.MAX
     for (_app, c) in all.entries() {
         for kind in apps.KINDS { if apps.check_of(c, kind) is .Some(check) { every = std.num.min<u64>(every, check.look_ms) } }
     }
+    every
+}
+
+/// Has the lanes look at the checks until `stop`: every shortest `look_ms` of the file.
+pub fn keep_looking(site: Site, stop: std.sync.WaitFlag) needs { apps.Gate, apps.NativeHost, Watch, Stats, std.sys.Clock } {
+    let .Some(all) = site.limits.checks else { return }
+    let every: u64 = shortest_look(all)
     if every == std.u64.MAX { return }
     while !stop.wait_timeout(apps.ns_of_ms(every)) {
         count_waiting(site)
@@ -387,16 +405,21 @@ priv fn restart_failed(app: str, id: str, c: apps.Checks, lane: u64, mut l: Look
     true
 }
 
+/// A full worker pool turned the check away while the app had requests in progress: busy.
+priv fn turned_away(app: str, id: str, c: apps.Checks, kind: apps.Kind) needs { Watch, Stats, std.sys.Clock } {
+    was_busy(app, id, c, kind, std.sys.Clock.now())
+    edit_watched(app, id, c, |mut w: Watched| -> () {
+        w.running[place(kind)] = false
+        w.crowded = true
+    })
+}
+
 /// What a native app's check was answered. `others` is how many ordinary requests of the app are
 /// in progress.
 priv fn answered_check(app: str, id: str, c: apps.Checks, kind: apps.Kind, l: Looks, others: u64, got: apps.Reply) -> apps.Health needs { Watch, Stats, std.Log, std.sys.Clock } {
     // Checks that hang fill the pool too: then it is not the app's requests that do.
     if pool_is_full(got) && others > 0 && unanswered_checks(l, app, .None) == 0 {
-        was_busy(app, id, c, kind, std.sys.Clock.now())
-        edit_watched(app, id, c, |mut w: Watched| -> () {
-            w.running[place(kind)] = false
-            w.crowded = true
-        })
+        turned_away(app, id, c, kind)
         return watched(app, id, c).health
     }
     let passed: bool = got.fault.is_empty() && good_status(got.status)
@@ -507,7 +530,7 @@ pub fn look(site: Site, lane: u64, mut ticket: u64, mut l: Looks, held: Map<str,
         let home: u64 = at % apps.LANES
         at += 1
         let id: str = apps.Gate.kept_id(app)
-        if id.is_empty() { continue }
+        if id.is_empty() || becomes_child(app) { continue }
         if !(apps.Gate.kept_native(app) ?? false) {
             look_at_wasm(site, app, id, c, now)
         } else if !site.children && apps.Runner.claim(app, home) == lane {

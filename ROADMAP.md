@@ -28,8 +28,9 @@ is built, and its limits, are in the [README](README.md#what-works-today).
 ## The server
 
 - **Native apps as processes: what is missing.** Hostnames and HTTPS, keep-alive on the plain door,
-  checks and per-app limits, figures on the dashboard, and a delay between restarts of an app that
-  keeps ending ([what works](README.md#native-apps)). Measure before choosing a launch
+  per-app limits, figures on the dashboard, and a delay between restarts of an app without checks
+  that keeps ending ([what works](README.md#native-apps)). Its [checks](README.md#checks) cannot see
+  a lock or a busy thread. Measure before choosing a launch
   or request timeout, or a cap on requests under way: there is none. Measure the door's one thread,
   and whether the 210 MB an app's compiler database takes can be shared or trimmed.
 - **A native server on macOS and Windows.** The server does not link on either: `pkg/apps` calls C
